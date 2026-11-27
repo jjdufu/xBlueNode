@@ -130,6 +130,7 @@ export interface SystemInfoResponse {
   uptime_s: number;
   data_root: string;
   template_packs_count: number;
+  demo_enabled?: boolean;
 }
 
 export interface RetentionPolicyRecord {
@@ -549,6 +550,9 @@ export interface ShowcaseLoadResponse {
   node_count?: number;
   link_count?: number;
   dataset_count?: number;
+  lake_total_rows?: number;
+  metric_points_24h?: number;
+  elapsed_ms?: number;
   [key: string]: unknown;
 }
 

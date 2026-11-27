@@ -81,19 +81,13 @@ const EMPTY_CATALOG: AnalyticsCatalogResponse = {
 
 function pickInitialDatasetSql(datasets: CatalogDatasetNode[]): string {
   if (datasets.length === 0) {
-    return "SELECT * FROM demo_orders LIMIT 20";
-  }
-  const demoOrders = datasets.find((d) => d.name === "demo_orders");
-  if (demoOrders) {
-    return "SELECT * FROM demo_orders LIMIT 20";
+    return "";
   }
   const smallNonBench = datasets.find(
     (d) => !/bench|10m|million/i.test(d.name) && d.row_count <= 100_000
   );
   const chosen = smallNonBench ?? datasets[0];
-  return chosen
-    ? `SELECT * FROM ${chosen.name} LIMIT 20`
-    : "SELECT * FROM demo_orders LIMIT 20";
+  return chosen ? `SELECT * FROM ${chosen.name} LIMIT 20` : "";
 }
 
 export function AnalyticsStudioPage() {
@@ -114,7 +108,7 @@ export function AnalyticsStudioPage() {
   const [historyEntries, setHistoryEntries] = useState<QueryHistoryEntry[]>([]);
 
   // SQL workspace state
-  const [sqlText, setSqlText] = useState("SELECT * FROM demo_orders LIMIT 20");
+  const [sqlText, setSqlText] = useState("");
   const [sqlRunning, setSqlRunning] = useState(false);
   const [sqlExplaining, setSqlExplaining] = useState(false);
   const [explainResult, setExplainResult] = useState<ExplainResult | null>(
@@ -456,10 +450,11 @@ export function AnalyticsStudioPage() {
               panes={[
                 {
                   id: "catalog",
-                  defaultSize: 20,
+                  defaultSize: 16,
+                  defaultPx: 210,
                   minSize: 12,
                   minPx: 210,
-                  maxSize: 38,
+                  maxSize: 32,
                 collapsible: true,
                 handleTestId: "resizable-handle-left",
                 className: "pr-1",
@@ -476,8 +471,8 @@ export function AnalyticsStudioPage() {
               },
               {
                 id: "main",
-                defaultSize: 80,
-                minSize: 55,
+                defaultSize: 84,
+                minSize: 60,
                 className: "pl-1 overflow-y-auto",
                 children: (
                   <div className="flex flex-1 min-h-0 flex-col h-full">

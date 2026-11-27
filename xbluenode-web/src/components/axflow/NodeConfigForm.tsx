@@ -243,7 +243,7 @@ export function NodeConfigForm({
                 key={expr}
                 type="button"
                 onClick={() => onUpdateEdge(index, { ...edge, when: expr })}
-                className="rounded border border-border bg-muted px-2 py-0.5 font-mono-tech text-[10px] hover:border-xblue cursor-pointer"
+                className="rounded-md border border-border bg-muted px-2 py-0.5 font-mono-tech text-[10px] hover:border-xblue cursor-pointer"
               >
                 {expr}
               </button>
@@ -786,7 +786,7 @@ export function NodeConfigForm({
                           type="button"
                           disabled={!canEdit}
                           onClick={() => insertTemplatePlaceholder(token)}
-                          className="rounded border border-border bg-card px-1.5 py-0.5 font-mono-tech text-[10px] hover:border-xblue cursor-pointer disabled:opacity-50"
+                          className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono-tech text-[10px] hover:border-xblue cursor-pointer disabled:opacity-50"
                         >
                           {token}
                         </button>
@@ -815,7 +815,7 @@ export function NodeConfigForm({
               type="button"
               disabled={!canEdit}
               onClick={() => insertTemplatePlaceholder(ctxToken)}
-              className="rounded border border-border bg-card px-1.5 py-0.5 font-mono-tech text-[10px] text-muted-foreground hover:text-foreground hover:border-xblue cursor-pointer disabled:opacity-50"
+              className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono-tech text-[10px] text-muted-foreground hover:text-foreground hover:border-xblue cursor-pointer disabled:opacity-50"
             >
               {ctxToken}
             </button>

@@ -570,7 +570,7 @@ export function SharePage() {
             onClick={toggleLocale}
             aria-label={tx("切换语言", "Switch language")}
             title={tx("切换为 English", "Switch to 简体中文")}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-hover-bg transition-colors cursor-pointer"
           >
             <Languages className="h-3.5 w-3.5 text-xblue" />
             <span className="font-mono-tech">{isZh ? "中文" : "EN"}</span>

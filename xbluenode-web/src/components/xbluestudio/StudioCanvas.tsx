@@ -352,7 +352,7 @@ function StudioCanvasInner({
   const [newNodeName, setNewNodeName] = useState("");
   const [newNodeDisplay, setNewNodeDisplay] = useState("");
   const [quickAddEdgeOpen, setQuickAddEdgeOpen] = useState(false);
-  const [newEdgeName, setNewEdgeName] = useState("SUPPLIES");
+  const [newEdgeName, setNewEdgeName] = useState("");
   const [newEdgeSrc, setNewEdgeSrc] = useState("");
   const [newEdgeDst, setNewEdgeDst] = useState("");
   const [layoutRunning, setLayoutRunning] = useState(false);
@@ -1558,7 +1558,7 @@ function StudioCanvasInner({
                     onSelectEdge(idx);
                   }}
                   className={cn(
-                    "rounded border px-1.5 py-0.5 font-mono-tech text-[10px] cursor-pointer",
+                    "rounded-md border px-1.5 py-0.5 font-mono-tech text-[10px] cursor-pointer",
                     selectedEdgeIndex === idx
                       ? "border-xblue bg-xblue-soft text-xblue"
                       : "border-border bg-muted text-foreground"

@@ -139,8 +139,10 @@ export function RuleEditor({
   const [scopeKind, setScopeKind] = useState<RuleScopeKind>("METRIC");
 
   // Scope target fields
-  const [targetTypeName, setTargetTypeName] = useState("Warehouse");
-  const [targetMetric, setTargetMetric] = useState("inventory");
+  const [targetTypeName, setTargetTypeName] = useState(
+    () => knownTypeNames[0] ?? ""
+  );
+  const [targetMetric, setTargetMetric] = useState("");
   const [targetNodeFilter, setTargetNodeFilter] = useState("");
   const [targetDatasetId, setTargetDatasetId] = useState("");
   const [targetTopic, setTargetTopic] = useState<string>("dataset.synced");
@@ -1110,7 +1112,7 @@ export function RuleEditor({
                         disabled={!canEdit}
                         data-testid={`template-chip-${chip.token}`}
                         onClick={() => insertTemplateChip(chip.token)}
-                        className="rounded border border-border bg-muted/60 px-1.5 py-0.5 text-[10px] font-mono-tech text-foreground hover:border-xblue hover:text-xblue disabled:opacity-40 cursor-pointer"
+                        className="rounded-md border border-border bg-muted/60 px-1.5 py-0.5 text-[10px] font-mono-tech text-foreground hover:border-xblue hover:text-xblue disabled:opacity-40 cursor-pointer"
                       >
                         {chip.label}
                       </button>
@@ -1245,7 +1247,7 @@ export function RuleEditor({
                               )
                             }
                             className={cn(
-                              "rounded px-2 py-1 text-[11px] border transition-colors cursor-pointer disabled:opacity-50",
+                              "rounded-md px-2 py-1 text-[11px] border transition-colors cursor-pointer disabled:opacity-50",
                               active
                                 ? "border-xblue bg-xblue-soft text-xblue font-medium"
                                 : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -1285,7 +1287,7 @@ export function RuleEditor({
                               )
                             }
                             className={cn(
-                              "rounded px-2 py-1 text-[11px] border transition-colors cursor-pointer disabled:opacity-50",
+                              "rounded-md px-2 py-1 text-[11px] border transition-colors cursor-pointer disabled:opacity-50",
                               active
                                 ? "border-xblue bg-xblue-soft text-xblue font-medium"
                                 : "border-border bg-background text-muted-foreground hover:text-foreground"

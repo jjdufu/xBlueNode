@@ -165,7 +165,7 @@ export function IssueList({
                 type="button"
                 data-testid={`validation-issue-${idx}`}
                 onClick={() => onLocateIssue(issue)}
-                className="w-full flex items-start justify-between gap-2 px-2.5 py-2 text-left hover:bg-muted/50 transition-colors cursor-pointer"
+                className="w-full flex items-start justify-between gap-2 px-2.5 py-2 text-left hover:bg-hover-bg transition-colors cursor-pointer"
               >
                 <div className="flex items-start gap-2 min-w-0">
                   {isErr ? (

@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { Navigate, useSearchParams } from "react-router";
 import {
   Activity,
-  Bell,
   ChevronDown,
   ChevronsRight,
   ChevronUp,
@@ -16,7 +15,6 @@ import {
   Trash2,
   UserCheck,
   Webhook,
-  Workflow,
   X,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
@@ -77,15 +75,12 @@ import {
   Input,
   Modal,
   PageHeader,
-  SegmentedControl,
   Select,
   StatText,
   Tabs,
 } from "@/components/ui/primitives";
 import { ResizableWorkspace } from "@/components/ui/ResizableWorkspace";
-import { AxAlertsPage } from "@/pages/AxAlertsPage";
 
-type FlowViewMode = "workflows" | "alerts";
 type InspectorTab = "node" | "version";
 
 function buildDefaultConfigFromSpec(
@@ -124,10 +119,10 @@ function generateUniqueNodeId(
 
 export function AxFlowPage() {
   const { isZh, tx, tEnum } = useI18n();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const tabParam = (searchParams.get("tab") ?? "").trim().toLowerCase();
-  const flowMode: FlowViewMode =
-    tabParam === "alerts" || tabParam === "rules" ? "alerts" : "workflows";
+  const isLegacyAlertsRedirect =
+    tabParam === "alerts" || tabParam === "rules";
   const { me, can } = usePrincipal();
   const canEdit = can("FLOW_EDIT");
   const canRun = can("FLOW_RUN");
@@ -160,7 +155,7 @@ export function AxFlowPage() {
 
   const flowHistory = useCanvasHistory<FlowGraphDef>({
     currentDoc: { nodes: draftNodes, edges: draftEdges },
-    enabled: flowMode === "workflows" && canEdit,
+    enabled: !isLegacyAlertsRedirect && canEdit,
     limit: 50,
     onApplySnapshot: (snap) => {
       setDraftNodes(snap.nodes);
@@ -255,16 +250,6 @@ export function AxFlowPage() {
       setApprovalDrawerOpen(true);
     }
   }, [tabParam]);
-
-  const handleFlowModeChange = (next: FlowViewMode) => {
-    const updated = new URLSearchParams(searchParams);
-    if (next === "alerts") {
-      updated.set("tab", "alerts");
-    } else {
-      updated.delete("tab");
-    }
-    setSearchParams(updated, { replace: true });
-  };
 
   // Feedback banners
   const [error, setError] = useState<string | null>(null);
@@ -1207,6 +1192,15 @@ export function AxFlowPage() {
     </>
   );
 
+  if (isLegacyAlertsRedirect) {
+    return (
+      <Navigate
+        to={tabParam === "rules" ? "/alerts?tab=rules" : "/alerts"}
+        replace
+      />
+    );
+  }
+
   return (
     <div
       className={cn(
@@ -1221,36 +1215,14 @@ export function AxFlowPage() {
         title={tx(MODULE_META.axflow.label, MODULE_META.axflow.enLabel)}
         badges={
           <div className="flex items-center gap-2.5 pl-1">
-            {flowMode === "workflows" && (
-              <StatText
-                label={tx("流水线", "Flows")}
-                value={flows.length}
-              />
-            )}
-            <SegmentedControl<FlowViewMode>
-              value={flowMode}
-              onChange={handleFlowModeChange}
-              items={[
-                {
-                  key: "workflows",
-                  label: tx("流程编排", "Workflows"),
-                  icon: <Workflow className="h-3.5 w-3.5" />,
-                  testId: "axflow-mode-workflows",
-                },
-                {
-                  key: "alerts",
-                  label: tx("规则告警", "Alerts"),
-                  icon: <Bell className="h-3.5 w-3.5" />,
-                  testId: "axflow-mode-alerts",
-                },
-              ]}
+            <StatText
+              label={tx("流水线", "Flows")}
+              value={flows.length}
             />
           </div>
         }
         actions={
           <>
-            {flowMode === "workflows" && (
-              <>
                 <Select
                   data-testid="axflow-flow-select"
                   value={selectedFlowId ?? ""}
@@ -1355,22 +1327,9 @@ export function AxFlowPage() {
                   </>
                 )}
               </>
-            )}
-          </>
-        }
-      />
-      )}
-
-      {!isCanvasFullscreen && flowMode === "alerts" ? (
-        <div className="flex-1 min-h-0 overflow-y-auto pr-1">
-          <AxAlertsPage
-            embedded
-            initialTab={tabParam === "rules" ? "rules" : "alerts"}
+            }
           />
-        </div>
-      ) : (
-        <>
-
+        )}
       {/* Compact Single-Row Flow Metadata + Trigger Popover Strip */}
       {!isCanvasFullscreen && selectedFlowId && (
         <div className="shrink-0 relative rounded-md border border-border bg-card px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1467,7 +1426,7 @@ export function AxFlowPage() {
                 <button
                   type="button"
                   onClick={() => setTriggerPopoverOpen(false)}
-                  className="rounded p-1 text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+                  className="rounded-md p-1 text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
                   aria-label={tx("关闭触发器设置", "Close trigger settings")}
                 >
                   <X className="h-3.5 w-3.5" />
@@ -1539,9 +1498,11 @@ export function AxFlowPage() {
               ? [
                   {
                     id: "palette",
-                    defaultSize: 18,
+                    defaultSize: 15,
+                    defaultPx: 210,
                     minSize: 12,
-                    maxSize: 32,
+                    minPx: 200,
+                    maxSize: 28,
                     handleTestId: "resizable-handle-left",
                     className: "pr-1",
                     children: (
@@ -1557,7 +1518,7 @@ export function AxFlowPage() {
               id: "canvas",
               defaultSize: isCanvasFullscreen
                 ? 100
-                : 100 - (paletteOpen ? 18 : 0) - (inspectorOpen ? 28 : 0),
+                : 100 - (paletteOpen ? 15 : 0) - (inspectorOpen ? 21 : 0),
               minSize: 30,
               handleTestId: "resizable-handle-right",
               className: isCanvasFullscreen
@@ -1577,9 +1538,11 @@ export function AxFlowPage() {
               ? [
                   {
                     id: "inspector",
-                    defaultSize: 28,
-                    minSize: 18,
-                    maxSize: 45,
+                    defaultSize: 21,
+                    defaultPx: 280,
+                    minSize: 16,
+                    minPx: 280,
+                    maxSize: 42,
                     className: "pl-1",
                     children: (
                       <Card className="w-full h-full min-h-0 p-3 flex flex-col gap-2.5 overflow-hidden">
@@ -1606,7 +1569,7 @@ export function AxFlowPage() {
           ) : (
             <Card
               data-testid="axflow-fs-inspector-drawer"
-              className="fixed right-4 top-14 bottom-4 z-45 w-[356px] max-w-[calc(100vw-2rem)] p-3 flex flex-col gap-2.5 overflow-hidden backdrop-blur-md bg-card/92 shadow-2xl rounded-xl border border-border"
+              className="fixed right-4 top-14 bottom-4 z-45 w-[320px] max-w-[calc(100vw-2rem)] p-3 flex flex-col gap-2.5 overflow-hidden backdrop-blur-md bg-card/92 shadow-2xl rounded-xl border border-border"
             >
               <div
                 onClick={() => setFsInspectorCollapsed(true)}
@@ -1647,7 +1610,7 @@ export function AxFlowPage() {
               ? tx("展开运行监控", "Expand run monitor")
               : tx("收起运行监控", "Collapse run monitor")
           }
-          className="flex items-center justify-between gap-2 bg-muted/25 hover:bg-muted/45 transition-colors px-3 py-1 cursor-pointer select-none"
+          className="flex items-center justify-between gap-2 bg-muted/25 hover:bg-hover-bg transition-colors px-3 py-1 cursor-pointer select-none"
         >
           <div className="flex items-center gap-2 text-xs font-medium">
             <Activity className="h-3.5 w-3.5 text-xblue" />
@@ -1809,8 +1772,6 @@ export function AxFlowPage() {
           </div>
         </div>
       </Modal>
-        </>
-      )}
     </div>
   );
 }

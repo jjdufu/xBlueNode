@@ -35,6 +35,7 @@ export interface GraphPatternBarProps {
   fallbackNodeTypes: readonly string[];
   fallbackEdgeTypes: readonly string[];
   loading?: boolean;
+  hideSubgraphSelect?: boolean;
   onApplyPattern: (pattern: GraphPatternFilterValues) => void;
   onResetPattern: () => void;
 }
@@ -47,6 +48,7 @@ export function GraphPatternBar({
   fallbackNodeTypes,
   fallbackEdgeTypes,
   loading = false,
+  hideSubgraphSelect = false,
   onApplyPattern,
   onResetPattern,
 }: GraphPatternBarProps) {
@@ -343,7 +345,7 @@ export function GraphPatternBar({
             ]}
           />
 
-          {subgraphOptions.length > 1 && (
+          {!hideSubgraphSelect && subgraphOptions.length > 1 && (
             <Select
               value={subgraph}
               onChange={(e) => onSubgraphChange(e.target.value)}

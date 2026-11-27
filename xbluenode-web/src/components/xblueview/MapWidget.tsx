@@ -754,7 +754,7 @@ export function MapWidget({
           <button
             type="button"
             onClick={() => setShowConvexHull((prev) => !prev)}
-            className={`rounded border px-2 py-0.5 text-[11px] cursor-pointer ${
+            className={`rounded-md border px-2 py-0.5 text-[11px] cursor-pointer ${
               showConvexHull
                 ? "border-xblue bg-xblue-soft text-xblue font-medium"
                 : "border-border bg-background/90 text-muted-foreground hover:text-foreground"

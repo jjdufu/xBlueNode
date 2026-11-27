@@ -362,7 +362,7 @@ export function StudioCanvasNodeCard({ data }: NodeProps<StudioFlowNode>) {
                     onToggleTierFold(spec.name);
                   }}
                   onDoubleClick={(e) => e.stopPropagation()}
-                  className="nodrag nopan inline-flex items-center gap-0.5 rounded border border-xblue/40 bg-xblue-soft/60 px-1.5 py-0.5 text-[10px] font-medium text-xblue hover:bg-xblue-soft cursor-pointer"
+                  className="nodrag nopan inline-flex items-center gap-0.5 rounded-md border border-xblue/40 bg-xblue-soft/60 px-1.5 py-0.5 text-[10px] font-medium text-xblue hover:bg-xblue-soft cursor-pointer"
                 >
                   <Layers className="h-2.5 w-2.5" />
                   {tierFolded
@@ -379,7 +379,7 @@ export function StudioCanvasNodeCard({ data }: NodeProps<StudioFlowNode>) {
                     onConfirmNode(spec.name);
                   }}
                   onDoubleClick={(e) => e.stopPropagation()}
-                  className="nodrag nopan inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                  className="nodrag nopan inline-flex items-center gap-0.5 rounded-md border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
                 >
                   <Check className="h-2.5 w-2.5" />
                   {tx("确认", "Confirm")}
@@ -453,7 +453,7 @@ export function StudioCanvasNodeCard({ data }: NodeProps<StudioFlowNode>) {
                   onSelectFoldedSpec?.(dep.name);
                 }}
                 onDoubleClick={(e) => e.stopPropagation()}
-                className="nodrag nopan w-full flex items-center justify-between gap-1.5 rounded border border-border bg-card px-2 py-1 text-[10px] hover:border-xblue cursor-pointer"
+                className="nodrag nopan w-full flex items-center justify-between gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-[10px] hover:border-xblue cursor-pointer"
               >
                 <span className="truncate font-medium text-foreground">
                   {dep.display_name || dep.name}
@@ -476,7 +476,7 @@ export function StudioCanvasNodeCard({ data }: NodeProps<StudioFlowNode>) {
                 onOpenAppPackaging?.(spec.name);
               }}
               onDoubleClick={(e) => e.stopPropagation()}
-              className="nodrag nopan inline-flex items-center gap-1 rounded-full bg-muted/80 hover:bg-xblue-soft hover:text-xblue px-2 py-0.5 text-[10px] font-mono-tech text-muted-foreground transition-colors cursor-pointer"
+              className="nodrag nopan inline-flex items-center gap-1 rounded-md border border-border bg-muted/60 hover:bg-xblue-soft hover:border-xblue/60 hover:text-xblue px-2 py-0.5 text-[10px] font-mono-tech text-muted-foreground transition-colors cursor-pointer"
             >
               {tx(
                 `${consumption?.agent_count ?? 0} 智能体 · ${consumption?.dashboard_count ?? 0} 看板`,
@@ -710,7 +710,7 @@ export function NodeTypeCard({
                   disabled={!canEdit}
                   onClick={() => onChange({ ...nodeType, color: hex })}
                   className={cn(
-                    "h-6 w-6 rounded border cursor-pointer disabled:opacity-50",
+                    "h-6 w-6 rounded-md border cursor-pointer disabled:opacity-50",
                     nodeType.color === hex
                       ? "ring-2 ring-foreground border-background"
                       : "border-border"
@@ -752,7 +752,7 @@ export function NodeTypeCard({
             type="button"
             disabled={!canEdit}
             onClick={() => appendTemplateToken("{node_key}")}
-            className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-mono-tech hover:border-xblue cursor-pointer disabled:opacity-50"
+            className="rounded-md border border-border bg-muted px-1.5 py-0.5 text-[10px] font-mono-tech hover:border-xblue cursor-pointer disabled:opacity-50"
           >
             {"{node_key}"}
           </button>
@@ -762,7 +762,7 @@ export function NodeTypeCard({
               type="button"
               disabled={!canEdit}
               onClick={() => appendTemplateToken(`{prop.${attr}}`)}
-              className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-mono-tech hover:border-xblue cursor-pointer disabled:opacity-50"
+              className="rounded-md border border-border bg-muted px-1.5 py-0.5 text-[10px] font-mono-tech hover:border-xblue cursor-pointer disabled:opacity-50"
             >
               {`{prop.${attr}}`}
             </button>
@@ -815,7 +815,7 @@ export function NodeTypeCard({
             type="button"
             data-testid="inspector-node-consumption-badge"
             onClick={() => onOpenAppPackaging?.(nodeType.name)}
-            className="inline-flex items-center gap-1 rounded-full bg-muted/80 hover:bg-xblue-soft hover:text-xblue px-2.5 py-0.5 text-[11px] font-mono-tech text-muted-foreground transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/60 hover:bg-xblue-soft hover:border-xblue/60 hover:text-xblue px-2.5 py-0.5 text-[11px] font-mono-tech text-muted-foreground transition-colors cursor-pointer"
           >
             {tx(
               `${consumption?.agent_count ?? 0} 智能体 · ${consumption?.dashboard_count ?? 0} 看板`,

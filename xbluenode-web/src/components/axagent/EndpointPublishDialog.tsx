@@ -321,7 +321,7 @@ export function EndpointPublishDialog({
                     "text-left rounded-md border p-3 transition-colors cursor-pointer space-y-1",
                     selected
                       ? "border-xblue bg-xblue-soft/40"
-                      : "border-border bg-background hover:bg-muted/50"
+                      : "border-border bg-background hover:bg-hover-bg"
                   )}
                 >
                   <div className="font-semibold text-foreground">

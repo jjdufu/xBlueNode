@@ -1,13 +1,34 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ListTree, Pause, Play, Search, X } from "lucide-react";
-import { useI18n } from "@/i18n";
-import { useTheme } from "@/lib/theme";
-import type { BlueNode, NodeSearchHit } from "@/lib/api/xblue";
-import { Badge, Button, Card, Input, Select } from "@/components/ui/primitives";
+import { useMemo, useState } from "react";
 import {
-  resolveNodeTypeColor,
+  Filter,
+  Focus,
+  GitFork,
+  Layers,
+  LayoutGrid,
+  Minimize2,
+  Pause,
+  Play,
+  Search,
+  SlidersHorizontal,
+} from "lucide-react";
+import { useI18n } from "@/i18n";
+import type { BlueNode, NodeSearchHit, SubgraphInfo } from "@/lib/api/xblue";
+import type { ConnectedComponentSummary } from "@/components/xbluegraph/graphLayout";
+import {
+  ActionChip,
+  Badge,
+  Button,
+  Card,
+  Input,
+  Popover,
+  SegmentedControl,
+  Select,
+  type SelectOptionItem,
+} from "@/components/ui/primitives";
+import {
   translateNodeTypeLabel,
   type GraphColorMode,
+  type GraphLayoutMode,
 } from "./SigmaCanvas";
 
 export interface GraphToolbarProps {
@@ -22,6 +43,11 @@ export interface GraphToolbarProps {
   typeFilter: string;
   onTypeFilterChange: (val: string) => void;
   distinctTypes: string[];
+  subgraph?: string;
+  subgraphs?: readonly SubgraphInfo[];
+  onSubgraphChange?: (nextSubgraph: string) => void;
+  patternOpen?: boolean;
+  onTogglePattern?: () => void;
   colorMode: GraphColorMode;
   onColorModeChange: (mode: GraphColorMode) => void;
   colorMetricKey: string;
@@ -29,6 +55,14 @@ export interface GraphToolbarProps {
   availableMetrics: string[];
   fa2Running: boolean;
   onToggleFa2: () => void;
+  layoutMode?: GraphLayoutMode;
+  onLayoutModeChange?: (mode: GraphLayoutMode) => void;
+  foldLeaves?: boolean;
+  onToggleFoldLeaves?: () => void;
+  foldedLeafCount?: number;
+  components?: readonly ConnectedComponentSummary[];
+  selectedComponentId?: string;
+  onSelectComponentId?: (id: string) => void;
   visibleNodes: BlueNode[];
   visibleEdgeCount: number;
   selectedNodeId: string | null;
@@ -49,7 +83,11 @@ export function GraphToolbar({
   onPickSearchHit,
   typeFilter,
   onTypeFilterChange,
-  distinctTypes,
+  subgraph,
+  subgraphs = [],
+  onSubgraphChange,
+  patternOpen = false,
+  onTogglePattern,
   colorMode,
   onColorModeChange,
   colorMetricKey,
@@ -57,266 +95,284 @@ export function GraphToolbar({
   availableMetrics,
   fa2Running,
   onToggleFa2,
-  visibleNodes,
-  selectedNodeId,
-  onSelectNode,
-  onExpandNode,
+  layoutMode,
+  onLayoutModeChange,
+  foldLeaves,
+  onToggleFoldLeaves,
+  foldedLeafCount = 0,
+  components = [],
+  selectedComponentId = "",
+  onSelectComponentId,
   hideColorModeControls = false,
 }: GraphToolbarProps) {
   const { isZh, tx } = useI18n();
-  const { isDark } = useTheme();
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
 
-  const [outlineOpen, setOutlineOpen] = useState(false);
-  const [outlineFilter, setOutlineFilter] = useState("");
-  const outlineRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!outlineOpen) return;
-    const onDown = (ev: MouseEvent) => {
-      if (
-        outlineRef.current &&
-        !outlineRef.current.contains(ev.target as Node)
-      ) {
-        setOutlineOpen(false);
+  const subgraphOptions = useMemo<SelectOptionItem[]>(() => {
+    const items: SelectOptionItem[] = [
+      { value: "main", label: "main", text: "main" },
+    ];
+    for (const sg of subgraphs) {
+      if (sg.slug && sg.slug !== "main") {
+        items.push({
+          value: sg.slug,
+          label: sg.slug,
+          text: `${sg.slug} ${sg.display_name}`,
+        });
       }
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") setOutlineOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [outlineOpen]);
+    }
+    return items;
+  }, [subgraphs]);
 
-  const focusedNode = useMemo(
-    () =>
-      visibleNodes.find((n) => n.id === selectedNodeId) ??
-      visibleNodes[0] ??
-      null,
-    [visibleNodes, selectedNodeId]
-  );
-
-  const filteredOutlineNodes = useMemo(() => {
-    const q = outlineFilter.trim().toLowerCase();
-    if (!q) return visibleNodes;
-    return visibleNodes.filter(
-      (n) =>
-        n.title.toLowerCase().includes(q) ||
-        n.node_key.toLowerCase().includes(q) ||
-        n.type_name.toLowerCase().includes(q)
-    );
-  }, [visibleNodes, outlineFilter]);
+  const hasCustomViewSettings = colorMode !== "TYPE" || fa2Running;
 
   return (
-    <Card className="shrink-0 px-3 py-2 space-y-2">
+    <Card className="shrink-0 px-2.5 py-1.5 space-y-1.5" data-testid="graph-toolbar">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <form
           onSubmit={onSearchSubmit}
-          className="flex flex-wrap items-center gap-2 min-w-0"
+          className="flex flex-wrap items-center gap-1.5 min-w-0"
         >
-          <div className="relative w-52 sm:w-64">
-            <Search className="pointer-events-none absolute left-2.5 top-2.25 h-3.5 w-3.5 text-muted-foreground" />
+          {onSubgraphChange && subgraph && subgraphOptions.length > 1 && (
+            <Select
+              value={subgraph}
+              onChange={(e) => onSubgraphChange(e.target.value)}
+              options={subgraphOptions}
+              aria-label={tx("子图", "Subgraph")}
+              className="w-28 font-mono-tech text-xs"
+              data-testid="pattern-subgraph-select"
+            />
+          )}
+
+          <div className="relative w-44 sm:w-52">
             <Input
               value={searchQuery}
               onChange={(e) => onSearchQueryChange(e.target.value)}
-              placeholder={tx(
-                "搜索节点名称或主键 (如 华东仓)",
-                "Search node title or key"
-              )}
-              className="pl-8"
+              placeholder={tx("搜索节点或主键", "Search node or key")}
+              className="pr-8"
               data-testid="graph-search-input"
             />
+            <button
+              type="submit"
+              disabled={searching}
+              aria-label={tx("检索", "Search")}
+              title={tx("检索", "Search")}
+              data-testid="graph-search-btn"
+              className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg transition-colors cursor-pointer disabled:opacity-40"
+            >
+              <Search className="h-3.5 w-3.5" />
+            </button>
           </div>
 
-          <Select
-            value={typeFilter}
-            onChange={(e) => onTypeFilterChange(e.target.value)}
-            className="w-40"
-            data-testid="graph-type-filter"
-          >
-            <option value="">{tx("全部节点类型", "All Types")}</option>
-            {distinctTypes.map((t, idx) => (
-              <option
-                key={t}
-                value={t}
-                data-dot={resolveNodeTypeColor(t, idx, isDark)}
-              >
-                {translateNodeTypeLabel(t, isZh)}
+          {onSelectComponentId && components.length > 1 && (
+            <Select
+              value={selectedComponentId}
+              onChange={(e) => onSelectComponentId(e.target.value)}
+              className="w-40"
+              data-testid="graph-component-filter"
+            >
+              <option value="">
+                {tx(
+                  `全部连通簇 (${components.length})`,
+                  `All Clusters (${components.length})`
+                )}
               </option>
-            ))}
-          </Select>
+              {components.map((comp, idx) => (
+                <option key={comp.id} value={comp.id}>
+                  {tx(
+                    `簇 #${idx + 1} · ${comp.hubTitle} (${comp.size})`,
+                    `#${idx + 1} · ${comp.hubTitle} (${comp.size})`
+                  )}
+                </option>
+              ))}
+            </Select>
+          )}
 
-          <Button
-            type="submit"
-            variant="outline"
-            disabled={searching}
-            data-testid="graph-search-btn"
-          >
-            {tx("检索", "Search")}
-          </Button>
+          {typeFilter && (
+            <ActionChip
+              active
+              onClick={() => onTypeFilterChange("")}
+              title={tx("清除类型筛选", "Clear type filter")}
+            >
+              <span>{translateNodeTypeLabel(typeFilter, isZh)}</span>
+              <span aria-hidden="true">×</span>
+            </ActionChip>
+          )}
         </form>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          {/* Active Focused Node Quick Pill + Collapsible Node Outline Popover */}
-          {focusedNode && (
-            <button
-              type="button"
-              onClick={() => onSelectNode(focusedNode.id)}
-              onDoubleClick={() => {
-                onSelectNode(focusedNode.id);
-                onExpandNode(focusedNode.id);
-              }}
-              title={tx("双击展开 1 跳邻居", "Double-click to expand 1-hop")}
-              data-testid={
-                focusedNode.node_key
-                  ? `graph-node-${focusedNode.node_key}`
-                  : undefined
-              }
-              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-xblue-soft/75 px-2.5 text-xs font-medium text-xblue cursor-pointer max-w-[220px]"
-            >
-              <span className="truncate">{focusedNode.title}</span>
-              {focusedNode.node_key && (
-                <span className="font-mono-tech text-[10px] opacity-80 shrink-0">
-                  {focusedNode.node_key}
-                </span>
-              )}
-            </button>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {layoutMode && onLayoutModeChange && (
+            <SegmentedControl<GraphLayoutMode>
+              value={layoutMode}
+              onChange={onLayoutModeChange}
+              items={[
+                {
+                  key: "CLUSTER",
+                  label: tx("分簇", "Cluster"),
+                  icon: <LayoutGrid className="h-3 w-3" />,
+                  testId: "graph-layout-cluster",
+                },
+                {
+                  key: "HIERARCHY",
+                  label: tx("分层", "Flow"),
+                  icon: <GitFork className="h-3 w-3" />,
+                  testId: "graph-layout-hierarchy",
+                },
+                {
+                  key: "EGO",
+                  label: tx("聚焦", "Focus"),
+                  icon: <Focus className="h-3 w-3" />,
+                  testId: "graph-layout-ego",
+                },
+              ]}
+            />
           )}
 
-          <div ref={outlineRef} className="relative">
+          {onToggleFoldLeaves && (
             <Button
               type="button"
-              variant="ghost"
-              onClick={() => setOutlineOpen((v) => !v)}
-              className={outlineOpen ? "bg-muted text-foreground" : undefined}
-              data-testid="canvas-node-list"
-            >
-              <ListTree className="h-3.5 w-3.5 text-xblue" />
-              <span>{tx("节点大纲", "Outline")}</span>
-            </Button>
-
-            {outlineOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-72 rounded-md border border-border bg-card text-card-foreground shadow-lg z-40 overflow-hidden">
-                <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-2 bg-muted/20">
-                  <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                  <input
-                    type="text"
-                    value={outlineFilter}
-                    onChange={(e) => setOutlineFilter(e.target.value)}
-                    placeholder={tx("过滤画布节点…", "Filter canvas nodes…")}
-                    className="w-full bg-transparent text-xs focus:outline-none"
-                  />
-                  {outlineFilter && (
-                    <button
-                      type="button"
-                      onClick={() => setOutlineFilter("")}
-                      className="text-muted-foreground hover:text-foreground cursor-pointer"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-                <div className="max-h-64 overflow-y-auto p-1 space-y-0.5">
-                  {filteredOutlineNodes.map((n, idx) => {
-                    const active = n.id === selectedNodeId;
-                    return (
-                      <button
-                        key={n.id}
-                        type="button"
-                        onClick={() => {
-                          onSelectNode(n.id);
-                          setOutlineOpen(false);
-                        }}
-                        onDoubleClick={() => {
-                          onSelectNode(n.id);
-                          onExpandNode(n.id);
-                          setOutlineOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs cursor-pointer ${
-                          active
-                            ? "bg-xblue-soft text-xblue font-medium"
-                            : "hover:bg-muted/70 text-foreground"
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                          <span
-                            className="h-2 w-2 rounded-full shrink-0"
-                            style={{
-                              backgroundColor: resolveNodeTypeColor(
-                                n.type_name,
-                                idx,
-                                isDark
-                              ),
-                            }}
-                          />
-                          <span className="truncate">{n.title}</span>
-                        </span>
-                        {n.node_key && (
-                          <span className="font-mono-tech text-[10px] text-muted-foreground shrink-0">
-                            {n.node_key}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {!hideColorModeControls && (
-            <>
-              <Select
-                value={colorMode}
-                onChange={(e) =>
-                  onColorModeChange(e.target.value as GraphColorMode)
-                }
-                className="w-32"
-                data-testid="graph-color-mode"
-              >
-                <option value="TYPE">{tx("按类型着色", "By Type")}</option>
-                <option value="METRIC">{tx("按指标着色", "By Metric")}</option>
-                <option value="ALGO">{tx("按算法结果", "By Algorithm")}</option>
-              </Select>
-
-              {colorMode === "METRIC" && (
-                <Select
-                  value={colorMetricKey}
-                  onChange={(e) => onColorMetricKeyChange(e.target.value)}
-                  className="w-32 font-mono-tech"
-                >
-                  {availableMetrics.length === 0 ? (
-                    <option value="">{tx("无可用指标", "No Metrics")}</option>
-                  ) : (
-                    availableMetrics.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))
-                  )}
-                </Select>
+              size="md"
+              variant="outline"
+              active={Boolean(foldLeaves)}
+              onClick={onToggleFoldLeaves}
+              data-testid="graph-fold-leaves-toggle"
+              title={tx(
+                "折叠同节点下高频同类叶节点",
+                "Collapse high-fanout leaf nodes"
               )}
-            </>
+            >
+              {foldLeaves ? (
+                <Minimize2 className="h-3.5 w-3.5" />
+              ) : (
+                <Layers className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {foldLeaves && foldedLeafCount > 0
+                  ? tx(`已折叠 ${foldedLeafCount}`, `Folded ${foldedLeafCount}`)
+                  : foldLeaves
+                    ? tx("自动折叠", "Auto Fold")
+                    : tx("已展开", "Expanded")}
+              </span>
+            </Button>
           )}
 
-          <Button
-            type="button"
-            variant="outline"
-            onClick={onToggleFa2}
-            data-testid="graph-fa2-toggle"
-          >
-            {fa2Running ? (
-              <Pause className="h-3.5 w-3.5 text-xblue" />
-            ) : (
-              <Play className="h-3.5 w-3.5" />
-            )}
-            {fa2Running
-              ? tx("暂停布局", "Pause")
-              : tx("力导布局", "Force Layout")}
-          </Button>
+          {onTogglePattern && (
+            <Button
+              type="button"
+              size="md"
+              variant="outline"
+              active={patternOpen}
+              onClick={onTogglePattern}
+              data-testid="graph-pattern-toggle"
+            >
+              <Filter className="h-3.5 w-3.5" />
+              <span>{tx("模式筛选", "Pattern")}</span>
+            </Button>
+          )}
+
+          {hideColorModeControls ? (
+            <Button
+              type="button"
+              size="md"
+              variant="outline"
+              active={fa2Running}
+              onClick={onToggleFa2}
+              data-testid="graph-fa2-toggle"
+            >
+              {fa2Running ? (
+                <Pause className="h-3.5 w-3.5" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              {fa2Running
+                ? tx("暂停布局", "Pause")
+                : tx("力导布局", "Force Layout")}
+            </Button>
+          ) : (
+            <Popover
+              open={viewMenuOpen}
+              onOpenChange={setViewMenuOpen}
+              align="right"
+              contentClassName="w-60 p-2.5 space-y-2.5"
+              contentTestId="graph-view-settings-menu"
+              trigger={
+                <Button
+                  type="button"
+                  size="md"
+                  variant="outline"
+                  active={viewMenuOpen || hasCustomViewSettings}
+                  onClick={() => setViewMenuOpen((v) => !v)}
+                  data-testid="graph-view-settings-btn"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>{tx("视图", "View")}</span>
+                </Button>
+              }
+            >
+              <div className="space-y-1">
+                <div className="text-[11px] font-medium text-muted-foreground">
+                  {tx("着色方式", "Color Mode")}
+                </div>
+                <Select
+                  value={colorMode}
+                  onChange={(e) =>
+                    onColorModeChange(e.target.value as GraphColorMode)
+                  }
+                  className="w-full"
+                  data-testid="graph-color-mode"
+                >
+                  <option value="TYPE">{tx("按类型着色", "By Type")}</option>
+                  <option value="METRIC">{tx("按指标着色", "By Metric")}</option>
+                  <option value="ALGO">{tx("按算法结果", "By Algorithm")}</option>
+                </Select>
+              </div>
+
+              {colorMode === "METRIC" && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    {tx("热度指标", "Metric")}
+                  </div>
+                  <Select
+                    value={colorMetricKey}
+                    onChange={(e) => onColorMetricKeyChange(e.target.value)}
+                    className="w-full font-mono-tech"
+                  >
+                    {availableMetrics.length === 0 ? (
+                      <option value="">{tx("无可用指标", "No Metrics")}</option>
+                    ) : (
+                      availableMetrics.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))
+                    )}
+                  </Select>
+                </div>
+              )}
+
+              <div className="pt-1 border-t border-border flex items-center justify-between gap-2">
+                <span className="text-[11px] text-muted-foreground">
+                  {tx("物理力导微调", "Force Simulation")}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={fa2Running ? "primary" : "outline"}
+                  onClick={onToggleFa2}
+                  data-testid="graph-fa2-toggle"
+                >
+                  {fa2Running ? (
+                    <Pause className="h-3 w-3" />
+                  ) : (
+                    <Play className="h-3 w-3" />
+                  )}
+                  {fa2Running
+                    ? tx("暂停", "Pause")
+                    : tx("启动", "Run")}
+                </Button>
+              </div>
+            </Popover>
+          )}
         </div>
       </div>
 
@@ -350,7 +406,7 @@ export function GraphToolbar({
                   type="button"
                   onClick={() => onPickSearchHit(hit)}
                   data-testid={`search-hit-${hit.node_key}`}
-                  className="rounded border border-border px-2.5 py-1 text-xs flex items-center gap-1.5 hover:border-xblue hover:bg-xblue-soft transition-colors cursor-pointer"
+                  className="rounded-md border border-border px-2.5 py-1 text-xs flex items-center gap-1.5 hover:border-xblue hover:bg-xblue-soft transition-colors cursor-pointer"
                 >
                   <span className="font-medium">{hit.title}</span>
                   <span className="font-mono-tech text-[11px] text-muted-foreground">

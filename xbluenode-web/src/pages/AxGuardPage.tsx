@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router";
+import { Navigate, useSearchParams } from "react-router";
 import {
   Code2,
   EyeOff,
@@ -165,7 +165,7 @@ export function AxGuardPage({
 } = {}) {
   const { isZh, tx } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
-  const effectiveGroup = embedded ? group : undefined;
+  const effectiveGroup = group;
   const requestedTab = mapRequestedGuardTab(searchParams.get("tab"));
   const [me, setMe] = useState<MeResponse | null>(() => getCachedMe());
   const [meResolved, setMeResolved] = useState<boolean>(
@@ -221,6 +221,7 @@ export function AxGuardPage({
   const hasAuditRead = hasGuardAdmin || effectivePerms.includes("AUDIT_READ");
   const hasGrantsAccess = hasGuardAdmin || effectivePerms.includes("DATA_READ");
 
+  const rawTabParam = searchParams.get("tab");
   useEffect(() => {
     if (effectiveGroup) {
       const allowedKeys = GUARD_GROUP_TABS[effectiveGroup];
@@ -240,8 +241,17 @@ export function AxGuardPage({
     }
     if (requestedTab) {
       setActiveTab(requestedTab);
+    } else if (rawTabParam === null) {
+      setActiveTab(resolveDefaultAxGuardTab(effectivePerms, effectiveRoles));
     }
-  }, [activeTab, effectiveGroup, effectivePerms, effectiveRoles, requestedTab]);
+  }, [
+    activeTab,
+    effectiveGroup,
+    effectivePerms,
+    effectiveRoles,
+    rawTabParam,
+    requestedTab,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -381,6 +391,58 @@ export function AxGuardPage({
     [canAccessTab, isZh, visibleSpecs]
   );
 
+  const standaloneHeaderMeta = (() => {
+    if (effectiveGroup === "members") {
+      return {
+        title: tx("用户与权限", "Users & Access"),
+        icon: <Users className="h-4 w-4 text-xblue shrink-0" />,
+      };
+    }
+    if (effectiveGroup === "security") {
+      return {
+        title: tx("安全脱敏", "Security & Masking"),
+        icon: <ShieldCheck className="h-4 w-4 text-xblue shrink-0" />,
+      };
+    }
+    if (effectiveGroup === "audit") {
+      return {
+        title: tx("审计日志", "Audit Logs"),
+        icon: <ScrollText className="h-4 w-4 text-xblue shrink-0" />,
+      };
+    }
+    return {
+      title: tx(MODULE_META.axguard.label, MODULE_META.axguard.enLabel),
+      icon: <ShieldCheck className="h-4 w-4 text-xblue shrink-0" />,
+    };
+  })();
+
+  if (!embedded && effectiveGroup === "members") {
+    if (requestedTab === "audit") {
+      return <Navigate to="/audit" replace />;
+    }
+    if (requestedTab && GUARD_GROUP_TABS.security.includes(requestedTab)) {
+      return (
+        <Navigate
+          to={rawTabParam ? `/security?tab=${encodeURIComponent(rawTabParam)}` : "/security"}
+          replace
+        />
+      );
+    }
+  }
+  if (!embedded && effectiveGroup === "security") {
+    if (requestedTab === "audit") {
+      return <Navigate to="/audit" replace />;
+    }
+    if (requestedTab && GUARD_GROUP_TABS.members.includes(requestedTab)) {
+      return (
+        <Navigate
+          to={rawTabParam ? `/guard?tab=${encodeURIComponent(rawTabParam)}` : "/guard"}
+          replace
+        />
+      );
+    }
+  }
+
   if (!hasGuardAdmin && !hasAuditRead && !hasGrantsAccess) {
     return (
       <div className="space-y-4">
@@ -388,8 +450,8 @@ export function AxGuardPage({
           <PageHeader
             title={
               <span className="inline-flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-xblue shrink-0" />
-                {tx(MODULE_META.axguard.label, MODULE_META.axguard.enLabel)}
+                {standaloneHeaderMeta.icon}
+                {standaloneHeaderMeta.title}
               </span>
             }
           />
@@ -416,8 +478,8 @@ export function AxGuardPage({
         <PageHeader
           title={
             <span className="inline-flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-xblue shrink-0" />
-              {tx(MODULE_META.axguard.label, MODULE_META.axguard.enLabel)}
+              {standaloneHeaderMeta.icon}
+              {standaloneHeaderMeta.title}
             </span>
           }
         />

@@ -120,6 +120,13 @@ export function UsersPanel({
   // Active sessions state
   const [sessions, setSessions] = useState<SessionSummaryRecord[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  const [revokingAllSessions, setRevokingAllSessions] = useState(false);
+  const [confirmRevokeAllOpen, setConfirmRevokeAllOpen] = useState(false);
+
+  const activeSessions = useMemo(
+    () => sessions.filter((s) => !s.revoked_at && !s.rotated_at),
+    [sessions]
+  );
 
   const selectedUser = useMemo(
     () => users.find((u) => u.id === selectedUserId) ?? null,
@@ -411,6 +418,43 @@ export function UsersPanel({
     }
   };
 
+  const handleRevokeAllUserSessions = async () => {
+    if (!selectedUser) return;
+    const uniqueFamilies = Array.from(
+      new Set(activeSessions.map((s) => s.family_id).filter(Boolean))
+    );
+    if (uniqueFamilies.length === 0) {
+      setConfirmRevokeAllOpen(false);
+      return;
+    }
+    setRevokingAllSessions(true);
+    setBanner(null);
+    try {
+      await Promise.all(
+        uniqueFamilies.map((fid) => axguardApi.revokeSessionFamily(fid))
+      );
+      setConfirmRevokeAllOpen(false);
+      setBanner({
+        kind: "ok",
+        text: tx(
+          `已强制下线 ${selectedUser.username} 的 ${uniqueFamilies.length} 个活跃会话`,
+          `Force signed out ${uniqueFamilies.length} active session(s) for ${selectedUser.username}`
+        ),
+      });
+      await loadUserSessions(selectedUser.id);
+    } catch (err) {
+      setBanner({
+        kind: "err",
+        text:
+          err instanceof ApiError
+            ? `[${err.errorCode}] ${err.message}`
+            : String(err),
+      });
+    } finally {
+      setRevokingAllSessions(false);
+    }
+  };
+
   const createPwdHint = newPassword
     ? validateLocalPassword(newPassword, newUsername)
     : null;
@@ -530,7 +574,7 @@ export function UsersPanel({
                       key={u.id}
                       onClick={() => setSelectedUserId(u.id)}
                       className={cn(
-                        "hover:bg-muted/40 transition-colors cursor-pointer",
+                        "hover:bg-hover-bg transition-colors cursor-pointer",
                         isSelected && "bg-xblue-soft/50"
                       )}
                     >
@@ -945,18 +989,35 @@ export function UsersPanel({
 
             {/* Section 4: Active Refresh Sessions */}
             <div className="border-t border-border pt-3 space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-semibold flex items-center gap-1.5">
                   <MonitorSmartphone className="h-3.5 w-3.5 text-xblue" />
                   {tx("活跃会话", "Refresh Sessions")}
+                  {activeSessions.length > 0 && (
+                    <Badge variant="neutral" className="tabular-nums">
+                      {activeSessions.length}
+                    </Badge>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void loadUserSessions(selectedUser.id)}
-                  className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
-                >
-                  {tx("刷新", "Refresh")}
-                </button>
+                <div className="flex items-center gap-2">
+                  {canWrite && activeSessions.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="users-revoke-all-sessions-btn"
+                      onClick={() => setConfirmRevokeAllOpen(true)}
+                      className="text-[11px] font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                    >
+                      {tx("全部下线", "Sign Out All")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void loadUserSessions(selectedUser.id)}
+                    className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    {tx("刷新", "Refresh")}
+                  </button>
+                </div>
               </div>
               {loadingSessions ? (
                 <div className="text-[11px] text-muted-foreground">
@@ -1194,6 +1255,19 @@ export function UsersPanel({
           `Force reset password and revoke all active sessions for "${selectedUser?.username ?? ""}"?`
         )}
         confirmLabel={tx("确认重置", "Force Reset")}
+      />
+
+      <ConfirmDialog
+        open={confirmRevokeAllOpen && Boolean(selectedUser)}
+        onClose={() => setConfirmRevokeAllOpen(false)}
+        onConfirm={() => void handleRevokeAllUserSessions()}
+        loading={revokingAllSessions}
+        title={tx("确认下线全部会话", "Force Sign Out All Devices")}
+        description={tx(
+          `确定立即吊销「${selectedUser?.username ?? ""}」在所有终端上的 ${activeSessions.length} 个活跃会话吗？`,
+          `Immediately revoke all ${activeSessions.length} active session(s) for "${selectedUser?.username ?? ""}"?`
+        )}
+        confirmLabel={tx("确认全部下线", "Sign Out All")}
       />
     </div>
   );

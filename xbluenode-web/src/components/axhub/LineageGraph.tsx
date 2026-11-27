@@ -190,7 +190,7 @@ export function LineageGraph({ dataset, connectionNames }: LineageGraphProps) {
               type="button"
               data-testid="lineage-clear-focus-btn"
               onClick={() => setFocusedNodeId(null)}
-              className="inline-flex items-center gap-1 rounded border border-xblue/40 bg-xblue-soft px-1.5 py-0.5 text-[10px] text-xblue cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-md border border-xblue/40 bg-xblue-soft px-1.5 py-0.5 text-[10px] text-xblue cursor-pointer"
             >
               <span>{tx("闭包追踪", "Closure")}</span>
               <X className="h-2.5 w-2.5" />

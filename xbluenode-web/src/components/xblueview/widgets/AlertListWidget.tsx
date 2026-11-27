@@ -99,7 +99,7 @@ export function AlertListWidget({
         return (
           <div
             key={`${id}-${idx}`}
-            className="rounded border border-border px-2 py-1.5 flex items-center justify-between gap-2 bg-background hover:bg-muted/30 shrink-0"
+            className="rounded border border-border px-2 py-1.5 flex items-center justify-between gap-2 bg-background hover:bg-hover-bg shrink-0"
           >
             <div
               className={`min-w-0 flex-1 ${

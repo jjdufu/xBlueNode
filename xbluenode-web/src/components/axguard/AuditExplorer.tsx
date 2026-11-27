@@ -714,7 +714,7 @@ export function AuditExplorer({
                           )
                         }
                         className={cn(
-                          "hover:bg-muted/40 cursor-pointer transition-colors",
+                          "hover:bg-hover-bg cursor-pointer transition-colors",
                           isBroken && "bg-xblue-soft/60 font-medium"
                         )}
                       >

@@ -520,7 +520,7 @@ export function ActionList({
                         onClick={() =>
                           updateAction(row.id, { value: p.value })
                         }
-                        className={`rounded border px-1.5 py-0.5 font-mono-tech cursor-pointer ${
+                        className={`rounded-md border px-1.5 py-0.5 font-mono-tech cursor-pointer ${
                           row.value === p.value
                             ? "border-xblue bg-xblue-soft text-xblue"
                             : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -555,7 +555,7 @@ export function ActionList({
               <button
                 type="button"
                 onClick={() => setSimMode("STEADY")}
-                className={`rounded px-2.5 py-1 text-xs cursor-pointer ${
+                className={`rounded-md px-2.5 py-1 text-xs cursor-pointer ${
                   simMode === "STEADY"
                     ? "bg-muted font-medium text-foreground"
                     : "text-muted-foreground"
@@ -567,7 +567,7 @@ export function ActionList({
               <button
                 type="button"
                 onClick={() => setSimMode("STEPPED")}
-                className={`rounded px-2.5 py-1 text-xs cursor-pointer ${
+                className={`rounded-md px-2.5 py-1 text-xs cursor-pointer ${
                   simMode === "STEPPED"
                     ? "bg-muted font-medium text-foreground"
                     : "text-muted-foreground"

@@ -4,6 +4,7 @@ import type {
   OnboardingStepItem,
   OnboardingStepKey,
   RetentionPolicyRecord,
+  SystemInfoResponse,
   TemplateInstallPlan,
   WorkItem,
   WorkItemStatus,
@@ -44,6 +45,7 @@ export function canAccessAxOpsTab(
     case "health":
     case "retention":
     case "backups":
+    case "demo":
       return false;
     case "jobs":
     case "templates":
@@ -53,6 +55,26 @@ export function canAccessAxOpsTab(
         permissions.includes("DATA_READ") || permissions.includes("FLOW_RUN")
       );
   }
+}
+
+/**
+ * Returns `true` when the removable Demo & Showcase operations tab should be shown.
+ * Requires `OPS_ADMIN` access and an environment where demo loaders are not disabled.
+ */
+export function isDemoTabVisible(
+  systemInfo: SystemInfoResponse | null | undefined,
+  hasOpsAdmin: boolean
+): boolean {
+  if (!hasOpsAdmin) {
+    return false;
+  }
+  if (typeof systemInfo?.demo_enabled === "boolean") {
+    return systemInfo.demo_enabled;
+  }
+  if (systemInfo?.env && systemInfo.env.trim().toLowerCase() === "production") {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -79,6 +101,7 @@ const VALID_AXOPS_TABS: readonly AxOpsTabKey[] = [
   "retention",
   "backups",
   "templates",
+  "demo",
   "work_items",
 ];
 

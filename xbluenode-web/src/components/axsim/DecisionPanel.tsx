@@ -678,7 +678,7 @@ export function DecisionPanel({
               key={d.id}
               type="button"
               onClick={() => setActiveDecisionId(d.id)}
-              className={`rounded border px-2 py-1 text-[11px] cursor-pointer ${
+              className={`rounded-md border px-2 py-1 text-[11px] cursor-pointer ${
                 activeDecision?.id === d.id
                   ? "border-xblue bg-xblue-soft text-xblue"
                   : "border-border bg-background"

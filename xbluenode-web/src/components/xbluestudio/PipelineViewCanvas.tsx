@@ -91,8 +91,7 @@ export function PipelineViewCanvas({
   const submitQuickMapping = () => {
     const targetNode =
       draftNodeType || workingDoc.node_types[0]?.name || "";
-    const dataset =
-      draftDataset.trim() || uniqueDatasets[0] || "demo_orders";
+    const dataset = draftDataset.trim() || uniqueDatasets[0] || "";
     const name =
       draftMapName.trim() ||
       `${dataset}_to_${targetNode.toLowerCase()}_${workingDoc.mappings.length + 1}`;
@@ -134,7 +133,7 @@ export function PipelineViewCanvas({
             size="sm"
             data-testid="pipeline-add-mapping-btn"
             onClick={() => {
-              setDraftDataset(uniqueDatasets[0] ?? "demo_orders");
+              setDraftDataset(uniqueDatasets[0] ?? "");
               setDraftNodeType(
                 selectedNodeName ?? workingDoc.node_types[0]?.name ?? ""
               );
@@ -299,7 +298,7 @@ export function PipelineViewCanvas({
                     data-testid={`pipeline-mapping-${m.name}`}
                     onClick={() => onSelectMapping(idx)}
                     className={cn(
-                      "w-full text-left rounded border px-2.5 py-2 text-xs space-y-1 transition-colors cursor-pointer",
+                      "w-full text-left rounded-md border px-2.5 py-2 text-xs space-y-1 transition-colors cursor-pointer",
                       active
                         ? "border-xblue bg-xblue-soft/40"
                         : "border-border bg-background hover:border-xblue/60"
@@ -351,7 +350,7 @@ export function PipelineViewCanvas({
                   data-testid={`pipeline-object-${nt.name}`}
                   onClick={() => onSelectNode(nt.name)}
                   className={cn(
-                    "w-full text-left rounded border px-2.5 py-2 text-xs space-y-1 transition-colors cursor-pointer",
+                    "w-full text-left rounded-md border px-2.5 py-2 text-xs space-y-1 transition-colors cursor-pointer",
                     active
                       ? "border-xblue bg-xblue-soft/40"
                       : "border-border bg-background hover:border-xblue/60"
@@ -406,7 +405,7 @@ export function PipelineViewCanvas({
                   type="button"
                   data-testid={`pipeline-rule-${r.nodeType}-${r.metric}`}
                   onClick={() => onSelectNode(r.nodeType)}
-                  className="w-full text-left rounded border border-border bg-background hover:border-xblue/60 px-2.5 py-2 text-xs space-y-1 cursor-pointer"
+                  className="w-full text-left rounded-md border border-border bg-background hover:border-xblue/60 px-2.5 py-2 text-xs space-y-1 cursor-pointer"
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="truncate font-mono-tech font-semibold">

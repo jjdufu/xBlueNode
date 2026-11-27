@@ -40,6 +40,54 @@ pub const SHOWCASE_SUBGRAPHS: &[&str] = &["power_grid", "fin_risk", "semi_supply
 
 static SHOWCASE_LOAD_MUTEX: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
+/// Evaluates whether one-click demo & showcase data loaders are enabled using an environment lookup closure.
+///
+/// Honors explicit `AXPOINT_ENABLE_DEMO` boolean overrides (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`).
+/// When unset or empty, defaults to disabled in `AXPOINT_ENV=production` and enabled otherwise.
+#[must_use]
+pub fn is_demo_enabled_with<F>(lookup: F) -> bool
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(raw) = lookup("AXPOINT_ENABLE_DEMO") {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("1")
+            || trimmed.eq_ignore_ascii_case("true")
+            || trimmed.eq_ignore_ascii_case("yes")
+            || trimmed.eq_ignore_ascii_case("on")
+        {
+            return true;
+        }
+        if trimmed.eq_ignore_ascii_case("0")
+            || trimmed.eq_ignore_ascii_case("false")
+            || trimmed.eq_ignore_ascii_case("no")
+            || trimmed.eq_ignore_ascii_case("off")
+        {
+            return false;
+        }
+    }
+    let env_mode = lookup("AXPOINT_ENV").unwrap_or_else(|| String::from("development"));
+    !env_mode.trim().eq_ignore_ascii_case("production")
+}
+
+/// Returns `true` when one-click demo & showcase loaders are enabled in the current process environment.
+#[must_use]
+pub fn is_demo_enabled() -> bool {
+    is_demo_enabled_with(|key| std::env::var(key).ok())
+}
+
+/// Rejects demo & showcase loading when disabled by `AXPOINT_ENABLE_DEMO` or `AXPOINT_ENV=production`.
+///
+/// # Errors
+/// Returns [`AppError::Forbidden`] (`DEMO_DISABLED`) when demo loaders are disabled.
+pub fn ensure_demo_enabled() -> Result<(), AppError> {
+    if is_demo_enabled() {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden("DEMO_DISABLED"))
+    }
+}
+
 /// Execution and audit context passed to [`OpsServices::load_showcase_demo`] (`05-STEP35` §35.0).
 #[derive(Debug, Clone, Copy)]
 pub struct ShowcaseLoadContext<'a> {
@@ -652,5 +700,26 @@ mod tests {
         let pts = generate_synthetic_series_points(&[node], now);
         assert_eq!(pts.len(), 30);
         assert_eq!(pts.last().and_then(|p| p.value), Some(5200.0));
+    }
+
+    #[test]
+    fn demo_enabled_flag_defaults_off_in_production_and_honors_explicit_overrides() {
+        assert!(is_demo_enabled_with(|_| None));
+        assert!(is_demo_enabled_with(|k| {
+            (k == "AXPOINT_ENV").then(|| String::from("test"))
+        }));
+        assert!(!is_demo_enabled_with(|k| {
+            (k == "AXPOINT_ENV").then(|| String::from("production"))
+        }));
+        assert!(is_demo_enabled_with(|k| match k {
+            "AXPOINT_ENV" => Some(String::from("production")),
+            "AXPOINT_ENABLE_DEMO" => Some(String::from("true")),
+            _ => None,
+        }));
+        assert!(!is_demo_enabled_with(|k| match k {
+            "AXPOINT_ENV" => Some(String::from("development")),
+            "AXPOINT_ENABLE_DEMO" => Some(String::from("false")),
+            _ => None,
+        }));
     }
 }

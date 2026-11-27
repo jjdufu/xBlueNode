@@ -308,7 +308,7 @@ export function AlgoPanel({
                 key={entry.node_id}
                 type="button"
                 onClick={() => onSelectNodeId?.(entry.node_id)}
-                className="w-full rounded border border-border px-2.5 py-1.5 flex items-center justify-between text-left hover:bg-muted transition-colors cursor-pointer"
+                className="w-full rounded-md border border-border px-2.5 py-1.5 flex items-center justify-between text-left hover:bg-hover-bg transition-colors cursor-pointer"
                 data-testid={`algo-top-row-${idx}`}
               >
                 <span className="truncate">

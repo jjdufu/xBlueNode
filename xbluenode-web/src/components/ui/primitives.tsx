@@ -35,29 +35,35 @@ export interface ButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: "primary" | "outline" | "ghost" | "danger";
   size?: "sm" | "md" | "lg";
+  active?: boolean;
 }
 
 export function Button({
   variant = "primary",
   size = "md",
+  active = false,
   className,
   ...props
 }: ButtonProps) {
   return (
     <button
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap shrink-0 transition-colors disabled:pointer-events-none cursor-pointer",
+        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap shrink-0 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 active:scale-[0.98] disabled:pointer-events-none cursor-pointer",
         size === "sm" && "h-7 px-2.5 text-xs",
         size === "md" && "h-8 px-3 text-xs",
         size === "lg" && "h-9 px-4 text-sm",
         variant === "primary" &&
-          "bg-xblue text-white hover:bg-xblue/90 shadow-2xs disabled:bg-muted disabled:text-muted-foreground disabled:border disabled:border-border disabled:shadow-none",
+          "bg-xblue text-white hover:bg-xblue-hover hover:shadow-sm shadow-2xs disabled:bg-muted disabled:text-muted-foreground disabled:border disabled:border-border disabled:shadow-none",
         variant === "outline" &&
-          "border border-border bg-background hover:bg-muted text-foreground disabled:opacity-45",
+          (active
+            ? "border border-xblue/60 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover hover:border-xblue disabled:opacity-45"
+            : "border border-border bg-card text-foreground hover:bg-hover-bg hover:border-border-hover active:bg-active-bg disabled:opacity-45"),
         variant === "ghost" &&
-          "hover:bg-muted text-muted-foreground hover:text-foreground disabled:opacity-40",
+          (active
+            ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover disabled:opacity-40"
+            : "text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg disabled:opacity-40"),
         variant === "danger" &&
-          "border border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20 disabled:opacity-45",
+          "border border-red-500/45 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/22 hover:border-red-500/75 disabled:opacity-45",
         className
       )}
       {...props}
@@ -81,11 +87,39 @@ export function IconButton({
     <button
       type="button"
       className={cn(
-        "inline-flex items-center justify-center rounded-md transition-colors shrink-0 disabled:pointer-events-none disabled:opacity-40 cursor-pointer",
+        "inline-flex items-center justify-center rounded-md transition-all duration-150 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40 cursor-pointer",
         size === "sm" ? "h-7 w-7" : "h-8 w-8",
         active
-          ? "bg-xblue-soft text-xblue"
-          : "text-muted-foreground hover:text-foreground hover:bg-muted",
+          ? "bg-xblue-soft text-xblue border border-xblue/45 hover:bg-xblue-soft-hover hover:border-xblue"
+          : "text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg",
+        className
+      )}
+      {...props}
+    />
+  );
+}
+
+export interface ActionChipProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  active?: boolean;
+  size?: "xs" | "sm";
+}
+
+export function ActionChip({
+  active = false,
+  size = "sm",
+  className,
+  ...props
+}: ActionChipProps) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-md border font-medium whitespace-nowrap shrink-0 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
+        size === "xs" ? "h-6 px-2 text-[11px]" : "h-7 px-2.5 text-xs",
+        active
+          ? "border-xblue/60 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover hover:border-xblue"
+          : "border-border bg-card text-foreground/90 hover:bg-hover-bg hover:border-border-hover hover:text-foreground active:bg-active-bg",
         className
       )}
       {...props}
@@ -221,7 +255,7 @@ export function Input({
   return (
     <input
       className={cn(
-        "flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1 text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-xblue disabled:opacity-50",
+        "flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1 text-xs placeholder:text-muted-foreground transition-colors hover:border-border-hover focus:outline-none focus:border-xblue focus:ring-2 focus:ring-xblue/30 disabled:opacity-50",
         className
       )}
       {...props}
@@ -557,8 +591,8 @@ export function Select({
         }}
         onKeyDown={handleKeyDown}
         className={cn(
-          "inline-flex h-8 items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 py-1 text-xs text-foreground hover:bg-muted/40 focus:outline-none focus:ring-1 focus:ring-xblue disabled:opacity-50 disabled:pointer-events-none cursor-pointer text-left",
-          open && "ring-1 ring-xblue border-xblue/60",
+          "inline-flex h-8 items-center justify-between gap-2 rounded-md border border-input bg-card px-2.5 py-1 text-xs text-foreground transition-all duration-150 hover:bg-hover-bg hover:border-border-hover focus:outline-none focus:ring-2 focus:ring-xblue/35 disabled:opacity-50 disabled:pointer-events-none cursor-pointer text-left",
+          open && "ring-2 ring-xblue/35 border-xblue",
           className
         )}
       >
@@ -662,12 +696,12 @@ export function Select({
                           }
                         }}
                         className={cn(
-                          "w-full flex items-center justify-between gap-2 rounded px-2 py-1.5 text-xs text-left transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer",
+                          "w-full flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs text-left transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer",
                           selected
-                            ? "bg-xblue-soft text-xblue font-medium"
+                            ? "bg-xblue-soft text-xblue font-medium hover:bg-xblue-soft-hover"
                             : highlighted
-                              ? "bg-muted text-foreground"
-                              : "text-foreground hover:bg-muted/70"
+                              ? "bg-hover-bg text-foreground"
+                              : "text-foreground hover:bg-hover-bg"
                         )}
                       >
                         <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
@@ -739,7 +773,7 @@ export function NumberInput({
         tabIndex={-1}
         disabled={disabled || (min !== undefined && value <= min)}
         onClick={() => onChange(clamp(Number((value - step).toFixed(6))))}
-        className="inline-flex h-full w-5 items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-35 cursor-pointer shrink-0"
+        className="inline-flex h-full w-5 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
       >
         <Minus className="h-3 w-3" />
       </button>
@@ -765,7 +799,7 @@ export function NumberInput({
         tabIndex={-1}
         disabled={disabled || (max !== undefined && value >= max)}
         onClick={() => onChange(clamp(Number((value + step).toFixed(6))))}
-        className="inline-flex h-full w-5 items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-35 cursor-pointer shrink-0"
+        className="inline-flex h-full w-5 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
       >
         <Plus className="h-3 w-3" />
       </button>
@@ -820,7 +854,7 @@ export function Textarea({
   return (
     <textarea
       className={cn(
-        "flex w-full rounded-md border border-input bg-background px-3 py-2 text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-xblue disabled:opacity-50",
+        "flex w-full rounded-md border border-input bg-card px-3 py-2 text-xs placeholder:text-muted-foreground transition-colors hover:border-border-hover focus:outline-none focus:border-xblue focus:ring-2 focus:ring-xblue/30 disabled:opacity-50",
         className
       )}
       {...props}
@@ -957,10 +991,10 @@ export function Tabs<K extends string>({
             data-testid={item.testId}
             onClick={() => onChange(item.key)}
             className={cn(
-              "inline-flex items-center gap-1.5 border-b-2 px-2 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px",
+              "inline-flex items-center gap-1.5 rounded-t-md border-b-2 px-2.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px",
               active
                 ? "border-xblue text-xblue font-semibold"
-                : "border-transparent text-muted-foreground hover:text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground hover:bg-hover-bg/75"
             )}
           >
             {item.icon}
@@ -1015,10 +1049,10 @@ export function SegmentedControl<K extends string>({
             data-testid={item.testId}
             onClick={() => onChange(item.key)}
             className={cn(
-              "inline-flex h-full items-center gap-1.5 rounded-[5px] px-2.5 text-xs whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 cursor-pointer",
+              "inline-flex h-full items-center gap-1.5 rounded-md px-2.5 text-xs whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 cursor-pointer",
               active
                 ? "bg-xblue-soft text-xblue font-semibold shadow-2xs"
-                : "font-medium text-muted-foreground hover:text-foreground"
+                : "font-medium text-muted-foreground hover:text-foreground hover:bg-hover-bg"
             )}
           >
             {item.icon}
@@ -1243,6 +1277,69 @@ export function Drawer({
       </div>
     </div>,
     document.body
+  );
+}
+
+export interface PopoverProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  trigger: React.ReactNode;
+  children: React.ReactNode;
+  align?: "left" | "right";
+  className?: string;
+  contentClassName?: string;
+  contentTestId?: string;
+}
+
+export function Popover({
+  open,
+  onOpenChange,
+  trigger,
+  children,
+  align = "right",
+  className,
+  contentClassName,
+  contentTestId,
+}: PopoverProps) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (ev: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(ev.target as Node)) {
+        onOpenChange(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        onOpenChange(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onOpenChange]);
+
+  return (
+    <div ref={rootRef} className={cn("relative inline-flex", className)}>
+      {trigger}
+      {open && (
+        <div
+          data-testid={contentTestId}
+          className={cn(
+            "absolute top-full mt-1.5 z-50 rounded-md border border-border bg-card text-card-foreground shadow-lg",
+            align === "right" ? "right-0" : "left-0",
+            contentClassName
+          )}
+        >
+          {children}
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -468,7 +468,7 @@ export function AgentEditor({
                     "w-full text-left rounded-md border p-2.5 text-xs transition-colors cursor-pointer space-y-1",
                     active
                       ? "border-xblue bg-xblue-soft/40 text-foreground"
-                      : "border-border bg-background hover:bg-muted/50 text-foreground"
+                      : "border-border bg-background hover:bg-hover-bg text-foreground"
                   )}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -746,7 +746,7 @@ export function AgentEditor({
                       disabled={!canEdit}
                       onClick={() => toggleApprovalTool(tName)}
                       className={cn(
-                        "rounded border px-2 py-0.5 text-[11px] font-mono-tech cursor-pointer disabled:opacity-50",
+                        "rounded-md border px-2 py-0.5 text-[11px] font-mono-tech cursor-pointer disabled:opacity-50",
                         checked
                           ? "border-xblue bg-xblue-soft text-xblue"
                           : "border-border bg-background text-muted-foreground"

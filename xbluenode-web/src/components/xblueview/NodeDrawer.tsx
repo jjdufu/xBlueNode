@@ -313,10 +313,10 @@ export function NodeDrawer({
                     key={k}
                     type="button"
                     onClick={() => setSelectedMetric(k)}
-                    className={`rounded border px-2 py-1.5 text-left cursor-pointer ${
+                    className={`rounded-md border px-2 py-1.5 text-left cursor-pointer ${
                       selectedMetric === k
                         ? "border-xblue bg-xblue-soft text-xblue"
-                        : "border-border hover:bg-muted"
+                        : "border-border hover:bg-hover-bg"
                     }`}
                   >
                     <div className="font-mono-tech text-[10px] opacity-80 truncate">

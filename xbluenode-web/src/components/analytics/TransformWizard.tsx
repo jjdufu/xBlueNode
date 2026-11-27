@@ -55,8 +55,7 @@ export function TransformWizard({
 
   useEffect(() => {
     const datasets = catalog.datasets ?? [];
-    const preferred =
-      datasets.find((d) => d.name === "demo_orders") ?? datasets[0];
+    const preferred = datasets[0];
     if (sourceDatasetIds.length === 0 && preferred) {
       setSourceDatasetIds([preferred.id]);
     }
@@ -66,7 +65,7 @@ export function TransformWizard({
     if (!canTransform || !instruction.trim() || sourceDatasetIds.length === 0) {
       return;
     }
-    const effectiveTargetName = targetName.trim() || "clean_orders_summary";
+    const effectiveTargetName = targetName.trim() || "transformed_dataset";
     setGenerating(true);
     setErrorMsg(null);
     setAppliedInfo(null);

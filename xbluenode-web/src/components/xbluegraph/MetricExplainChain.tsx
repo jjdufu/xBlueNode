@@ -320,7 +320,7 @@ function ExplainChainLevel({
                         type="button"
                         onClick={() => toggleInputExpand(itemKey)}
                         data-testid={`explain-expand-${inp.node_key || idx}-${inp.metric}`}
-                        className="inline-flex items-center gap-0.5 rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] text-foreground hover:border-xblue hover:text-xblue cursor-pointer"
+                        className="inline-flex items-center gap-0.5 rounded-md border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] text-foreground hover:border-xblue hover:text-xblue cursor-pointer"
                       >
                         {isExpanded ? (
                           <>
@@ -399,7 +399,7 @@ export function MetricExplainChain({
               onClick={onClose}
               title={tx("收起指标面板", "Close metric panel")}
               aria-label={tx("收起指标面板", "Close metric panel")}
-              className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+              className="inline-flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>

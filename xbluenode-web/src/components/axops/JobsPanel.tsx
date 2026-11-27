@@ -344,7 +344,7 @@ export function JobsPanel({ canManageOps }: JobsPanelProps) {
                     <Fragment key={job.id}>
                       <tr
                         data-testid={`ops-job-row-${job.id}`}
-                        className="hover:bg-muted/30 transition-colors cursor-pointer"
+                        className="hover:bg-hover-bg transition-colors cursor-pointer"
                         onClick={() => void handleToggleExpand(job)}
                       >
                         <td className="py-2.5 px-3 text-muted-foreground">

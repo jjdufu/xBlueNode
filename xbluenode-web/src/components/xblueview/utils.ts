@@ -362,7 +362,7 @@ export function defaultDataSourceForKind(kind: WidgetKind): WidgetDataSource {
     case "GAUGE":
       return {
         kind: "METRIC",
-        metric: "paid_amount",
+        metric: "",
         dimensions: [],
         time_grain: "DAY",
         time_range: "LAST_30_DAYS",
@@ -377,16 +377,16 @@ export function defaultDataSourceForKind(kind: WidgetKind): WidgetDataSource {
     case "TABLE":
       return {
         kind: "SQL",
-        sql: "SELECT status, sum(amount) AS amt FROM demo_orders GROUP BY 1",
+        sql: "",
       };
     case "PIVOT_TABLE":
       return {
         kind: "PIVOT",
         spec: {
-          dataset: "demo_orders",
-          rows: [{ field: "status" }],
+          dataset: "",
+          rows: [],
           columns: [],
-          values: [{ field: "amount", agg: "SUM", alias: "amt" }],
+          values: [],
           filters: [],
           sort: [],
           subtotals: true,
@@ -398,12 +398,12 @@ export function defaultDataSourceForKind(kind: WidgetKind): WidgetDataSource {
     case "GRAPH_TOPOLOGY":
       return {
         kind: "GRAPH",
-        type_names: ["Factory", "Warehouse"],
-        link_types: ["SUPPLIES"],
+        type_names: [],
+        link_types: [],
         limit: 500,
       };
     case "MAP":
-      return { kind: "NODES_GEO", type_names: ["Factory", "Warehouse"] };
+      return { kind: "NODES_GEO", type_names: [] };
     case "FLOOR_PLAN":
       return { kind: "FLOOR_PLAN", asset_id: "" };
     case "SCENE_3D":
@@ -431,12 +431,12 @@ export function defaultDataSourceForKind(kind: WidgetKind): WidgetDataSource {
         action_type: "WRITE_NODE",
         node_id: undefined,
         target_kind: "METRIC",
-        key: "inventory",
+        key: "metric_value",
         input_schema: {
           type: "object",
           required: ["value"],
           properties: {
-            value: { type: "number", title: "盘点库存值" },
+            value: { type: "number", title: "数值" },
           },
         },
       };

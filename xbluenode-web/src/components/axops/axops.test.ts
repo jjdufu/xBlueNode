@@ -21,6 +21,7 @@ import {
   getAllowedWorkItemTransitions,
   groupWorkItemsByStatus,
   hasOpsAdminAccess,
+  isDemoTabVisible,
   isOnboardingComplete,
   mergeRetentionPoliciesWithDefaults,
   resolveAxOpsInitialTab,
@@ -50,6 +51,8 @@ describe("AxOps operations, templates & work-item logic", () => {
       false
     );
     assert.equal(canAccessAxOpsTab("backups", ["DATA_READ"], ["ANALYST"]), false);
+    assert.equal(canAccessAxOpsTab("demo", ["DATA_READ"], ["ANALYST"]), false);
+    assert.equal(canAccessAxOpsTab("demo", ["OPS_ADMIN"], ["OPERATOR"]), true);
     assert.equal(canAccessAxOpsTab("jobs", ["DATA_READ"], ["ANALYST"]), true);
     assert.equal(
       canAccessAxOpsTab("templates", ["DATA_READ"], ["ANALYST"]),
@@ -235,8 +238,47 @@ describe("AxOps operations, templates & work-item logic", () => {
       "backups"
     );
     assert.equal(
+      resolveAxOpsInitialTab("demo", ["DATA_READ"], ["ANALYST"]),
+      "work_items"
+    );
+    assert.equal(
+      resolveAxOpsInitialTab("demo", ["OPS_ADMIN"], ["OPERATOR"]),
+      "demo"
+    );
+    assert.equal(
       resolveAxOpsInitialTab(null, ["DATA_READ"], ["ANALYST"]),
       "work_items"
+    );
+  });
+
+  it("isDemoTabVisible requires OPS_ADMIN and respects demo_enabled & production defaults", () => {
+    const baseInfo = {
+      version: "0.4.1",
+      env: "development",
+      tenant_id: "default",
+      uptime_s: 120,
+      data_root: "/tmp/data",
+      template_packs_count: 7,
+    };
+    assert.equal(isDemoTabVisible(baseInfo, false), false);
+    assert.equal(isDemoTabVisible(baseInfo, true), true);
+    assert.equal(
+      isDemoTabVisible({ ...baseInfo, env: "production" }, true),
+      false
+    );
+    assert.equal(
+      isDemoTabVisible(
+        { ...baseInfo, env: "production", demo_enabled: true },
+        true
+      ),
+      true
+    );
+    assert.equal(
+      isDemoTabVisible(
+        { ...baseInfo, env: "development", demo_enabled: false },
+        true
+      ),
+      false
     );
   });
 

@@ -74,17 +74,17 @@ export function OverlayEditor({
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   // Add Virtual Node state
-  const [newNodeType, setNewNodeType] = useState("Warehouse");
+  const [newNodeType, setNewNodeType] = useState("");
   const [newNodeKey, setNewNodeKey] = useState("");
   const [newNodeTitle, setNewNodeTitle] = useState("");
-  const [newNodeMetricKey, setNewNodeMetricKey] = useState("inventory");
+  const [newNodeMetricKey, setNewNodeMetricKey] = useState("");
   const [newNodeMetricVal, setNewNodeMetricVal] = useState("100");
   const [newNodePropsJson, setNewNodePropsJson] = useState("{}");
 
   // Add Virtual Link state
   const [newLinkSrc, setNewLinkSrc] = useState("");
   const [newLinkDst, setNewLinkDst] = useState("");
-  const [newLinkType, setNewLinkType] = useState("SUPPLIES");
+  const [newLinkType, setNewLinkType] = useState("");
   const [newLinkWeight, setNewLinkWeight] = useState("0.8");
 
   // Patch Node state
@@ -597,7 +597,7 @@ export function OverlayEditor({
             <button
               type="button"
               onClick={() => setViewMode("table")}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs cursor-pointer ${
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs cursor-pointer ${
                 viewMode === "table"
                   ? "bg-muted font-medium text-foreground"
                   : "text-muted-foreground"
@@ -610,7 +610,7 @@ export function OverlayEditor({
             <button
               type="button"
               onClick={() => setViewMode("graph")}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs cursor-pointer ${
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs cursor-pointer ${
                 viewMode === "graph"
                   ? "bg-muted font-medium text-foreground"
                   : "text-muted-foreground"

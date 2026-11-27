@@ -164,7 +164,7 @@ export function RolesPanel({ roles, onReload }: RolesPanelProps) {
                     "w-full flex items-center justify-between rounded-md border px-3 py-2 text-left text-xs transition-colors cursor-pointer",
                     active
                       ? "border-xblue bg-xblue-soft/60 text-foreground"
-                      : "border-border hover:bg-muted/50 text-foreground"
+                      : "border-border hover:bg-hover-bg text-foreground"
                   )}
                 >
                   <div>
@@ -306,7 +306,7 @@ export function RolesPanel({ roles, onReload }: RolesPanelProps) {
                               "flex items-center justify-between gap-2 rounded border px-2.5 py-2 text-xs transition-colors cursor-pointer",
                               checked
                                 ? "border-xblue/60 bg-xblue-soft/40 text-foreground"
-                                : "border-border hover:bg-muted/40 text-muted-foreground"
+                                : "border-border hover:bg-hover-bg text-muted-foreground"
                             )}
                           >
                             <span className="flex items-center gap-2 min-w-0">

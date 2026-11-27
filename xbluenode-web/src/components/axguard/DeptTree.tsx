@@ -205,7 +205,7 @@ export function DeptTree({ departments, onReload }: DeptTreeProps) {
             "flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs transition-colors",
             isSelected
               ? "border-xblue bg-xblue-soft/50"
-              : "border-border hover:bg-muted/40"
+              : "border-border hover:bg-hover-bg"
           )}
         >
           <div className="flex items-center gap-2 min-w-0">

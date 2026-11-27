@@ -8,22 +8,18 @@ import {
   Database,
   GitBranch,
   Layers,
-  Package,
   RefreshCw,
   ShieldAlert,
-  Sparkles,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { MODULE_META } from "@/modules/meta";
 import { api, type HealthInfo } from "@/lib/api";
-import { ApiError } from "@/lib/api/client";
 import {
   axopsApi,
   type OnboardingStatusResponse,
   type PlatformPulseResponse,
   type PulseTotals,
 } from "@/lib/api/axops";
-import { usePrincipal } from "@/lib/permissions";
 import { ActionAndAlertFeed } from "@/components/dashboard/ActionAndAlertFeed";
 import { OnboardingStrip } from "@/components/dashboard/OnboardingStrip";
 import { PulseThroughputChart } from "@/components/dashboard/PulseThroughputChart";
@@ -115,8 +111,6 @@ function SparklineSvg({
 
 export function DashboardPage() {
   const { tx, fmtNum, fmtTime } = useI18n();
-  const { can } = usePrincipal();
-  const isOpsAdmin = can("OPS_ADMIN");
 
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [pulse, setPulse] = useState<PlatformPulseResponse | null>(null);
@@ -125,7 +119,6 @@ export function DashboardPage() {
   const [onboardingExpanded, setOnboardingExpanded] = useState(false);
   const [templateHubOpen, setTemplateHubOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [loadingShowcase, setLoadingShowcase] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -149,27 +142,6 @@ export function DashboardPage() {
 
   useEffect(() => {
     void load();
-  }, [load]);
-
-  const handleLoadShowcase = useCallback(async () => {
-    setLoadingShowcase(true);
-    setError(null);
-    try {
-      try {
-        await axopsApi.loadShowcase();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 404) {
-          await axopsApi.loadDemoScenario("supply_chain");
-        } else {
-          throw err;
-        }
-      }
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoadingShowcase(false);
-    }
   }, [load]);
 
   const totals = pulse?.totals ?? EMPTY_TOTALS;
@@ -333,7 +305,7 @@ export function DashboardPage() {
                   type="button"
                   data-testid="dashboard-onboarding-compact-toggle"
                   onClick={() => setOnboardingExpanded((prev) => !prev)}
-                  className="inline-flex items-center gap-1 rounded border border-xblue/30 bg-xblue-soft/60 px-2 py-0.5 text-[11px] font-medium text-xblue hover:bg-xblue-soft transition-colors cursor-pointer tabular-nums"
+                  className="inline-flex items-center gap-1 rounded-md border border-xblue/30 bg-xblue-soft/60 px-2 py-0.5 text-[11px] font-medium text-xblue hover:bg-xblue-soft transition-colors cursor-pointer tabular-nums"
                 >
                   <CheckCircle2 className="h-3 w-3" />
                   <span>
@@ -353,31 +325,6 @@ export function DashboardPage() {
           }
           actions={
             <div className="flex items-center gap-2">
-              {isOpsAdmin && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void handleLoadShowcase()}
-                  disabled={loadingShowcase || loading}
-                  data-testid="dashboard-load-showcase-btn"
-                >
-                  <Sparkles
-                    className={`h-3.5 w-3.5 text-xblue ${
-                      loadingShowcase ? "animate-pulse" : ""
-                    }`}
-                  />
-                  {tx("装载样例", "Load Showcase")}
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setTemplateHubOpen(true)}
-                data-testid="dashboard-template-hub-btn"
-              >
-                <Package className="h-3.5 w-3.5 text-xblue" />
-                {tx("模板库", "Templates")}
-              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -405,7 +352,6 @@ export function DashboardPage() {
             <OnboardingStrip
               status={onboarding}
               defaultExpanded={shouldAutoCollapseOnboarding}
-              hideTemplateAction={shouldAutoCollapseOnboarding}
               onOpenTemplateHub={() => setTemplateHubOpen(true)}
             />
           </div>

@@ -635,7 +635,7 @@ export function MetricManager({
                     className={`rounded border p-2.5 transition-colors ${
                       isSelected
                         ? "border-xblue bg-xblue-soft/25"
-                        : "border-border hover:bg-muted/40"
+                        : "border-border hover:bg-hover-bg"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -710,7 +710,7 @@ export function MetricManager({
                           disabled={!canEditMetrics}
                           onClick={() => openEditForm(m)}
                           data-testid={`metric-edit-${m.name}`}
-                          className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40 cursor-pointer"
+                          className="rounded-md p-1 text-muted-foreground hover:bg-hover-bg hover:text-foreground disabled:opacity-40 cursor-pointer"
                           title={tx("编辑", "Edit")}
                         >
                           <Edit3 className="h-3.5 w-3.5" />
@@ -720,7 +720,7 @@ export function MetricManager({
                           disabled={!canEditMetrics}
                           onClick={() => setPendingDeleteMetric(m)}
                           data-testid={`metric-delete-${m.name}`}
-                          className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40 cursor-pointer"
+                          className="rounded-md p-1 text-muted-foreground hover:bg-hover-bg hover:text-foreground disabled:opacity-40 cursor-pointer"
                           title={tx("删除", "Delete")}
                         >
                           <Trash2 className="h-3.5 w-3.5" />

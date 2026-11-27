@@ -325,7 +325,7 @@ export function StudioAppDrawer({
                     data-testid="clear-consumption-filter-btn"
                     onClick={() => onChangeFilterNodeType(null)}
                     className={cn(
-                      "rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer",
+                      "rounded-md px-2 py-0.5 text-[11px] font-medium cursor-pointer",
                       filterNodeType === null
                         ? "bg-xblue-soft text-xblue"
                         : "bg-muted text-muted-foreground hover:text-foreground"
@@ -350,7 +350,7 @@ export function StudioAppDrawer({
                         )
                       }
                       className={cn(
-                        "rounded px-2 py-0.5 text-[11px] font-mono-tech cursor-pointer",
+                        "rounded-md px-2 py-0.5 text-[11px] font-mono-tech cursor-pointer",
                         filterNodeType === nodeName
                           ? "bg-xblue-soft text-xblue font-semibold"
                           : "bg-muted text-muted-foreground hover:text-foreground"

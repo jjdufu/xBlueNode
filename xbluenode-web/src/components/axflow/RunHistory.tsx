@@ -160,7 +160,7 @@ export function RunHistory({
                 data-testid={`run-history-item-${run.id}`}
                 onClick={() => onSelectRun(run.id)}
                 className={cn(
-                  "w-full text-left px-3 py-2 transition-colors hover:bg-muted/40 space-y-1 cursor-pointer",
+                  "w-full text-left px-3 py-2 transition-colors hover:bg-hover-bg space-y-1 cursor-pointer",
                   active && "bg-xblue-soft/50 border-l-2 border-l-xblue"
                 )}
               >

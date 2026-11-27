@@ -317,7 +317,7 @@ export function VTablePivotCanvas({
             aria-pressed={showDataBars}
             onClick={() => setShowDataBars((v) => !v)}
             data-testid="vtable-toggle-databars"
-            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
               showDataBars
                 ? "border-xblue bg-xblue-soft text-xblue"
                 : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -332,7 +332,7 @@ export function VTablePivotCanvas({
             aria-pressed={showHeatmap}
             onClick={() => setShowHeatmap((v) => !v)}
             data-testid="vtable-toggle-heatmap"
-            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
               showHeatmap
                 ? "border-xblue bg-xblue-soft text-xblue"
                 : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -347,7 +347,7 @@ export function VTablePivotCanvas({
             aria-pressed={freezeHeaders}
             onClick={() => setFreezeHeaders((v) => !v)}
             data-testid="vtable-toggle-freeze"
-            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
               freezeHeaders
                 ? "border-xblue bg-xblue-soft text-xblue"
                 : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -455,8 +455,8 @@ export function VTablePivotCanvas({
                   : isSub
                     ? "bg-muted/60 font-medium border-t border-border"
                     : onCellClick
-                      ? "border-b border-border hover:bg-muted/40 cursor-pointer"
-                      : "border-b border-border hover:bg-muted/30";
+                      ? "border-b border-border hover:bg-hover-bg cursor-pointer"
+                      : "border-b border-border hover:bg-hover-bg";
 
                 return (
                   <tr

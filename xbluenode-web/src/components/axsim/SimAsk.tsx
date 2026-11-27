@@ -118,7 +118,7 @@ export function SimAsk({
             key={prompt}
             type="button"
             onClick={() => setQuestion(prompt)}
-            className="rounded border border-border bg-muted/30 px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+            className="rounded-md border border-border bg-muted/30 px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
           >
             {prompt}
           </button>
@@ -216,7 +216,7 @@ export function SimAsk({
                       key={cand.node_id}
                       type="button"
                       onClick={() => applyCandidate(cand)}
-                      className="rounded border border-border bg-background px-2.5 py-1 text-[11px] hover:border-xblue hover:text-xblue cursor-pointer"
+                      className="rounded-md border border-border bg-background px-2.5 py-1 text-[11px] hover:border-xblue hover:text-xblue cursor-pointer"
                     >
                       [{cand.type_name}] {cand.title} ({cand.node_key})
                     </button>

@@ -509,7 +509,7 @@ export function ModelSpecOverview({
           </thead>
           <tbody className="divide-y divide-border">
             {rows.map((r, rIdx) => (
-              <tr key={rIdx} className="hover:bg-muted/20">
+              <tr key={rIdx} className="hover:bg-hover-bg">
                 {columns.map((col) => {
                   const val = r[col];
                   const isEnumCol =
@@ -669,10 +669,10 @@ export function ModelSpecOverview({
                 data-testid={`spec-toc-${sec.key}`}
                 onClick={() => scrollToSection(sec.key)}
                 className={cn(
-                  "w-full flex items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
+                  "w-full flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
                   active
                     ? "bg-xblue-soft text-xblue font-semibold"
-                    : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
+                    : "text-muted-foreground hover:text-foreground hover:bg-hover-bg"
                 )}
               >
                 <span className="truncate">{sectionHeading(sec)}</span>

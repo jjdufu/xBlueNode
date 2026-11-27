@@ -160,7 +160,7 @@ export function TriggerEditor({
                     onClick={() =>
                       onChangeTrigger({ ...triggerCfg, cron: p.expr })
                     }
-                    className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] hover:border-xblue cursor-pointer"
+                    className="rounded-md border border-border bg-card px-1.5 py-0.5 text-[10px] hover:border-xblue cursor-pointer"
                   >
                     {tx(p.zh, p.en)} ({p.expr})
                   </button>

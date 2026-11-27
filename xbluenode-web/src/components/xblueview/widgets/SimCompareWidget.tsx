@@ -213,7 +213,7 @@ export function SimCompareWidget({
           </thead>
           <tbody className="divide-y divide-border">
             {data.rows.map((r, rIdx) => (
-              <tr key={rIdx} className="hover:bg-muted/30">
+              <tr key={rIdx} className="hover:bg-hover-bg">
                 {data.columns.map((c, cIdx) => (
                   <td
                     key={`${rIdx}-${c.name}`}

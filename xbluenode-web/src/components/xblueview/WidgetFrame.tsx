@@ -147,7 +147,7 @@ export function WidgetFrame({
                 type="button"
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={() => onExportWidget(widget)}
-                className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-xblue hover:bg-muted cursor-pointer"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-xblue hover:bg-hover-bg cursor-pointer"
                 title={tx("导出", "Export")}
                 aria-label={tx("导出", "Export")}
                 data-testid={`export-widget-${widget.id}`}
@@ -160,7 +160,7 @@ export function WidgetFrame({
               type="button"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => onRefresh(widget.id)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
               title={tx("刷新", "Refresh")}
               aria-label={tx("刷新", "Refresh")}
               data-testid={`refresh-widget-${widget.id}`}
@@ -177,7 +177,7 @@ export function WidgetFrame({
               type="button"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => onEdit(widget)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-xblue hover:bg-muted cursor-pointer"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-xblue hover:bg-hover-bg cursor-pointer"
               title={tx("编辑", "Edit")}
               aria-label={tx("编辑", "Edit")}
               data-testid={`edit-widget-${widget.id}`}
@@ -190,7 +190,7 @@ export function WidgetFrame({
               type="button"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => onDelete(widget.id)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-red-600 dark:hover:text-red-400 hover:bg-muted cursor-pointer"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-red-600 dark:hover:text-red-400 hover:bg-hover-bg cursor-pointer"
               title={tx("删除", "Delete")}
               aria-label={tx("删除", "Delete")}
               data-testid={`delete-widget-${widget.id}`}

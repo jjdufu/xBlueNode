@@ -14,6 +14,8 @@ export interface WorkspacePaneSpec {
   readonly id: string;
   /** Default percentage share (10..90). */
   readonly defaultSize: number;
+  /** Optional default pixel width/height; takes precedence on first render when no persisted layout exists. */
+  readonly defaultPx?: number;
   readonly minSize?: number;
   readonly minPx?: number;
   readonly maxSize?: number;
@@ -38,6 +40,8 @@ export function normalizeLayoutStorageKey(rawKey: string): string {
     : `axpoint.layout.${trimmed}`;
 }
 
+const LAYOUT_STORAGE_VERSION = 2;
+
 function readPersistedLayout(
   storageKey: string,
   panes: readonly WorkspacePaneSpec[]
@@ -51,8 +55,15 @@ function readPersistedLayout(
       return undefined;
     }
     const rec = parsed as Record<string, unknown>;
+    if (rec.__v !== LAYOUT_STORAGE_VERSION) {
+      return undefined;
+    }
     const out: Layout = {};
     let total = 0;
+    let paneKeyCount = 0;
+    for (const k of Object.keys(rec)) {
+      if (k !== "__v") paneKeyCount += 1;
+    }
     for (const pane of panes) {
       const val = rec[pane.id];
       if (
@@ -67,7 +78,7 @@ function readPersistedLayout(
       out[pane.id] = val;
       total += val;
     }
-    if (Object.keys(rec).length !== panes.length || total < 95 || total > 105) {
+    if (paneKeyCount !== panes.length || total < 95 || total > 105) {
       return undefined;
     }
     return out;
@@ -79,7 +90,10 @@ function readPersistedLayout(
 function writePersistedLayout(storageKey: string, layout: Layout): void {
   try {
     if (typeof localStorage !== "undefined") {
-      localStorage.setItem(storageKey, JSON.stringify(layout));
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({ __v: LAYOUT_STORAGE_VERSION, ...layout })
+      );
     }
   } catch {
     // Ignore storage quota or privacy-mode failures
@@ -145,12 +159,57 @@ export function ResizableWorkspace({
   );
 
   const defaultPercentLayout = useMemo<Layout>(() => {
+    const hasDefaultPx =
+      containerExtent > 0 && panes.some((p) => typeof p.defaultPx === "number" && p.defaultPx > 0);
+    if (!hasDefaultPx) {
+      const map: Layout = {};
+      for (const p of panes) {
+        map[p.id] = p.defaultSize;
+      }
+      return map;
+    }
     const map: Layout = {};
+    let fixedPctSum = 0;
+    const flexPanes: WorkspacePaneSpec[] = [];
     for (const p of panes) {
-      map[p.id] = p.defaultSize;
+      if (typeof p.defaultPx === "number" && p.defaultPx > 0) {
+        const minPct = p.minSize ?? 12;
+        const maxPct = p.maxSize ?? 60;
+        const pct = Math.min(
+          maxPct,
+          Math.max(minPct, Math.round((p.defaultPx / containerExtent) * 1000) / 10)
+        );
+        map[p.id] = pct;
+        fixedPctSum += pct;
+      } else {
+        flexPanes.push(p);
+      }
+    }
+    const remaining = Math.max(10, 100 - fixedPctSum);
+    const flexWeightSum = flexPanes.reduce((s, p) => s + Math.max(1, p.defaultSize), 0);
+    for (const p of flexPanes) {
+      map[p.id] =
+        flexWeightSum > 0
+          ? Math.round(((Math.max(1, p.defaultSize) / flexWeightSum) * remaining) * 10) / 10
+          : remaining / Math.max(1, flexPanes.length);
     }
     return map;
-  }, [panes]);
+  }, [containerExtent, panes]);
+
+  // Apply pixel-calibrated default width once on initial mount when no v2 layout is persisted yet
+  const appliedDefaultPxKeyRef = useRef<string>("");
+  const paneShapeKey = panes.map((p) => `${p.id}:${p.defaultPx ?? ""}`).join("|");
+  useEffect(() => {
+    if (containerExtent <= 0 || !groupRef.current) return;
+    if (initialLayout) return;
+    if (!panes.some((p) => typeof p.defaultPx === "number" && p.defaultPx > 0)) {
+      return;
+    }
+    const sig = `${effectiveStorageKey}|${paneShapeKey}`;
+    if (appliedDefaultPxKeyRef.current === sig) return;
+    appliedDefaultPxKeyRef.current = sig;
+    groupRef.current.setLayout(defaultPercentLayout);
+  }, [containerExtent, defaultPercentLayout, effectiveStorageKey, initialLayout, paneShapeKey, panes]);
 
   const handlePersist = useCallback(
     (layout: Layout) => {

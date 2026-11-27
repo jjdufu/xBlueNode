@@ -357,7 +357,7 @@ export function WorkItemBoard() {
                 data-testid="workitem-view-kanban"
                 onClick={() => setViewMode("kanban")}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium cursor-pointer",
+                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium cursor-pointer",
                   viewMode === "kanban"
                     ? "bg-background text-foreground border border-border"
                     : "text-muted-foreground hover:text-foreground"
@@ -371,7 +371,7 @@ export function WorkItemBoard() {
                 data-testid="workitem-view-list"
                 onClick={() => setViewMode("list")}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium cursor-pointer",
+                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium cursor-pointer",
                   viewMode === "list"
                     ? "bg-background text-foreground border border-border"
                     : "text-muted-foreground hover:text-foreground"
@@ -709,7 +709,7 @@ export function WorkItemBoard() {
                                   onClick={() =>
                                     void handleTransitionStatus(item.id, target)
                                   }
-                                  className="rounded border border-border bg-muted/50 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+                                  className="rounded-md border border-border bg-muted/50 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
                                 >
                                   {getTransitionActionLabel(target)}
                                 </button>
@@ -781,7 +781,7 @@ export function WorkItemBoard() {
                         key={item.id}
                         data-testid={`workitem-row-${code}`}
                         onClick={() => setSelectedId(item.id)}
-                        className="hover:bg-muted/30 cursor-pointer"
+                        className="hover:bg-hover-bg cursor-pointer"
                       >
                         <td className="py-2.5 px-3 font-mono-tech font-semibold text-xblue whitespace-nowrap">
                           {code}

@@ -276,7 +276,7 @@ export function BackupPanel({ tenantId }: BackupPanelProps) {
                     <Fragment key={rec.id}>
                       <tr
                         data-testid={`backup-row-${rec.id}`}
-                        className="hover:bg-muted/30 transition-colors cursor-pointer"
+                        className="hover:bg-hover-bg transition-colors cursor-pointer"
                         onClick={() =>
                           setExpandedId((prev) =>
                             prev === rec.id ? null : rec.id

@@ -505,6 +505,7 @@ async fn load_demo_handler(
 ) -> Result<Json<DemoLoadResponse>, HttpError> {
     principal.enforce_no_prod_mutation()?;
     principal.require(Permission::OpsAdmin)?;
+    axpoint_server::ops::demo::ensure_demo_enabled()?;
     let client_ip = extract_client_ip(&headers);
     let trace_id = current_trace_id();
     let res = state
@@ -570,6 +571,7 @@ async fn load_showcase_demo_handler(
 ) -> Result<Json<ShowcaseLoadResponse>, HttpError> {
     principal.enforce_no_prod_mutation()?;
     principal.require(Permission::OpsAdmin)?;
+    axpoint_server::ops::demo::ensure_demo_enabled()?;
     let client_ip = extract_client_ip(&headers);
     let trace_id = current_trace_id();
     let core_base_url = resolve_local_core_base_url(&headers);

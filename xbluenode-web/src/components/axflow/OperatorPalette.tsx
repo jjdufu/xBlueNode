@@ -243,7 +243,7 @@ export function OperatorPalette({
               }}
               data-testid={`palette-item-${spec.kind}`}
               className={cn(
-                "group flex items-center justify-between gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-muted/70",
+                "group flex items-center justify-between gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-hover-bg",
                 canEdit && "cursor-grab active:cursor-grabbing"
               )}
             >
@@ -265,7 +265,7 @@ export function OperatorPalette({
                   onClick={() => onAddOperator(spec)}
                   title={tx(`添加 ${title}`, `Add ${title}`)}
                   aria-label={tx(`添加 ${title}`, `Add ${title}`)}
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-xblue hover:bg-xblue-soft/60 transition-colors cursor-pointer"
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-xblue hover:bg-xblue-soft-hover transition-colors cursor-pointer"
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>

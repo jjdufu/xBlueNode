@@ -657,7 +657,7 @@ export function PivotBuilder({
                     draggedFieldRef.current = null;
                     resetDragDepths();
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 cursor-grab active:cursor-grabbing select-none hover:bg-muted"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 cursor-grab active:cursor-grabbing select-none hover:bg-hover-bg"
                 >
                   <GripVertical className="h-3 w-3 text-muted-foreground" />
                   <span className="font-mono-tech font-medium text-foreground">
@@ -674,7 +674,7 @@ export function PivotBuilder({
                     onClick={() => addRowField(f.name)}
                     title={tx(`行维度: ${f.name}`, `Add row: ${f.name}`)}
                     data-testid={`pivot-quick-row-${f.name}`}
-                    className="rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                    className="rounded-md px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
                   >
                     +{tx("行", "Row")}
                   </button>
@@ -683,7 +683,7 @@ export function PivotBuilder({
                     onClick={() => addColField(f.name)}
                     title={tx(`列维度: ${f.name}`, `Add col: ${f.name}`)}
                     data-testid={`pivot-quick-col-${f.name}`}
-                    className="rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                    className="rounded-md px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
                   >
                     +{tx("列", "Col")}
                   </button>
@@ -692,7 +692,7 @@ export function PivotBuilder({
                     onClick={() => addValueField(f.name)}
                     title={tx(`指标: ${f.name}`, `Add value: ${f.name}`)}
                     data-testid={`pivot-quick-val-${f.name}`}
-                    className="rounded px-1 py-0.5 text-[10px] text-xblue hover:bg-xblue-soft cursor-pointer"
+                    className="rounded-md px-1 py-0.5 text-[10px] text-xblue hover:bg-xblue-soft cursor-pointer"
                   >
                     +{tx("值", "Val")}
                   </button>

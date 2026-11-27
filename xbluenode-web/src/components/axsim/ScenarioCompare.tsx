@@ -144,7 +144,7 @@ export function ScenarioCompare({
                   className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs cursor-pointer ${
                     checked
                       ? "border-xblue bg-xblue-soft/60 text-xblue font-medium"
-                      : "border-border bg-background hover:bg-muted/50"
+                      : "border-border bg-background hover:bg-hover-bg"
                   }`}
                 >
                   <input

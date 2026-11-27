@@ -435,7 +435,7 @@ export function DatasetTable({
                     onChangeDetailTab("preview");
                     onSelectDataset(ds.id);
                   }}
-                  className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-xblue hover:bg-xblue-soft/70 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-xblue hover:bg-xblue-soft-hover transition-colors cursor-pointer"
                   data-testid={`preview-dataset-btn-${ds.name}`}
                 >
                   {tx("详情", "Details")}
@@ -447,7 +447,7 @@ export function DatasetTable({
                     e.stopPropagation();
                     void handleTriggerSync(ds);
                   }}
-                  className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-xblue hover:bg-xblue-soft/70 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-xblue hover:bg-xblue-soft-hover disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer"
                   data-testid={`sync-dataset-btn-${ds.name}`}
                 >
                   {syncingId === ds.id && (
@@ -927,7 +927,7 @@ export function DatasetTable({
                       className={`border-b border-border last:border-0 cursor-pointer transition-colors ${
                         isSelected
                           ? "bg-xblue-soft/55"
-                          : "hover:bg-muted/40"
+                          : "hover:bg-hover-bg"
                       }`}
                     >
                       {row.getAllCells().map((cell, cIdx) => (
@@ -1148,7 +1148,7 @@ export function DatasetTable({
                         {previewData.rows.map((row, idx) => (
                           <tr
                             key={idx}
-                            className="border-b border-border last:border-0 hover:bg-muted/35"
+                            className="border-b border-border last:border-0 hover:bg-hover-bg"
                           >
                             {previewData.columns.map((col) => {
                               const rawCell = row[col.name];

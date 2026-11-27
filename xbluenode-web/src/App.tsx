@@ -1,7 +1,6 @@
 import {
   type FormEvent,
   useEffect,
-  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -15,7 +14,6 @@ import {
   Monitor,
   Moon,
   Search,
-  Settings,
   ShieldOff,
   Sparkles,
   Sun,
@@ -50,6 +48,7 @@ import {
   IconButton,
   Modal,
   PasswordInput,
+  Popover,
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { toggleFloatingCopilot, useCopilotBridge } from "@/lib/copilotBridge";
@@ -58,31 +57,31 @@ import { cn } from "@/lib/utils";
 import {
   LEGACY_ROUTE_REDIRECTS,
   MODULE_REGISTRY,
+  SIDEBAR_NAV_GROUPS,
   type LegacyRedirectSpec,
   type ModuleRouteSpec,
+  type SidebarNavItemSpec,
 } from "@/modules/registry";
 import { LoginPage } from "@/pages/LoginPage";
 
 function HeaderAiCopilotButton({ tx }: { tx: (zh: string, en: string) => string }) {
   const bridge = useCopilotBridge();
   return (
-    <button
+    <Button
       type="button"
+      variant="outline"
+      size="md"
+      active={bridge.open}
       data-testid="floating-ai-trigger"
       onClick={toggleFloatingCopilot}
       aria-label={tx("打开 AI 助手", "Open AI Copilot")}
       aria-expanded={bridge.open}
       title={tx("AI 助手（全局上下文对话）", "AI Copilot (Context-aware)")}
-      className={cn(
-        "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors cursor-pointer",
-        bridge.open
-          ? "border-xblue bg-xblue-soft text-xblue"
-          : "border-border/80 bg-muted/35 text-foreground hover:bg-muted hover:border-xblue/60"
-      )}
+      className="px-2.5"
     >
       <Sparkles className="h-3.5 w-3.5 text-xblue shrink-0" />
       <span className="hidden sm:inline">{tx("AI 助手", "AI")}</span>
-    </button>
+    </Button>
   );
 }
 
@@ -186,7 +185,6 @@ function ShellLayout() {
   }, [location.pathname]);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Password change modal state
   const [pwdModalOpen, setPwdModalOpen] = useState(false);
@@ -228,29 +226,6 @@ function ShellLayout() {
     setAccountMenuOpen(false);
   }, [location.pathname]);
 
-  useEffect(() => {
-    if (!accountMenuOpen) return;
-    const onDown = (ev: MouseEvent) => {
-      if (
-        accountMenuRef.current &&
-        !accountMenuRef.current.contains(ev.target as Node)
-      ) {
-        setAccountMenuOpen(false);
-      }
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        setAccountMenuOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [accountMenuOpen]);
-
   if (!token && !bootRefreshDone) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background text-muted-foreground text-[13px]">
@@ -281,9 +256,26 @@ function ShellLayout() {
     return true;
   });
 
-  const navItems = permittedModules.filter((m) => !m.sidebarHidden);
-  const primaryNavItems = navItems.filter((m) => m.group !== "governance");
-  const canOpenSettings = permittedModules.some((m) => m.key === "governance");
+  const isSidebarItemPermitted = (
+    required?: readonly string[]
+  ): boolean => {
+    if (!required) return true;
+    if (cachedMe && Array.isArray(cachedMe.permissions)) {
+      if (cachedMe.roles?.includes("ADMIN")) {
+        return true;
+      }
+      const userPerms = cachedMe.permissions as readonly string[];
+      return required.some((req) => userPerms.includes(req));
+    }
+    return true;
+  };
+
+  const visibleSidebarGroups = SIDEBAR_NAV_GROUPS.map((grp) => ({
+    ...grp,
+    items: grp.items.filter((it) =>
+      isSidebarItemPermitted(it.requiredAnyPermissions)
+    ),
+  })).filter((grp) => grp.items.length > 0);
 
   const activeModule = permittedModules.find(
     (m) => !m.sidebarHidden && matchesModulePath(m, location.pathname)
@@ -360,33 +352,27 @@ function ShellLayout() {
         ? tx("主题：暗色（点击切换）", "Theme: Dark (click to switch)")
         : tx("主题：亮色（点击切换）", "Theme: Light (click to switch)");
 
-  const renderSidebarLink = (item: ModuleRouteSpec) => {
+  const renderSidebarLink = (item: SidebarNavItemSpec) => {
     const Icon = item.icon;
-    const active = matchesModulePath(item, location.pathname);
-    const fullNavLabel = isZh ? item.label : item.enLabel;
-    const coreLabel = isZh ? item.shortZh : item.shortEn;
-    const navTestId =
-      item.key === "governance"
-        ? "sidebar-nav-settings"
-        : `sidebar-nav-${item.key}`;
+    const active = item.isActive(location.pathname, searchParams);
+    const label = isZh ? item.zh : item.en;
     return (
       <NavLink
         key={item.key}
-        to={item.path}
-        end={item.path === "/"}
-        aria-label={fullNavLabel}
-        title={fullNavLabel}
-        data-testid={navTestId}
+        to={item.to}
+        aria-label={label}
+        title={label}
+        data-testid={item.testId}
         className={cn(
           "relative w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer",
-          sidebarCollapsed && "justify-center px-0 py-2",
+          sidebarCollapsed && "justify-center px-0 py-1.5",
           active
             ? "bg-xblue-soft text-xblue font-semibold before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[3px] before:rounded-r before:bg-xblue"
-            : "font-medium text-muted-foreground hover:text-foreground hover:bg-muted/70"
+            : "font-medium text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg"
         )}
       >
         <Icon className={cn("h-4 w-4 shrink-0", active && "text-xblue")} />
-        {!sidebarCollapsed && <span className="truncate">{coreLabel}</span>}
+        {!sidebarCollapsed && <span className="truncate">{label}</span>}
       </NavLink>
     );
   };
@@ -454,7 +440,7 @@ function ShellLayout() {
             data-testid="global-cmdk-trigger"
             onClick={() => setCmdkOpen(true)}
             aria-label={tx("打开命令面板", "Open command palette")}
-            className="inline-flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/40 px-3 text-xs text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
+            className="inline-flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-md border border-border bg-card px-3 text-xs text-muted-foreground hover:text-foreground hover:bg-hover-bg hover:border-border-hover transition-all duration-150 cursor-pointer"
           >
             <span className="inline-flex items-center gap-2 min-w-0">
               <Search className="h-3.5 w-3.5 text-xblue shrink-0" />
@@ -507,113 +493,91 @@ function ShellLayout() {
 
           <div className="h-4 w-px bg-border mx-0.5" />
 
-          {/* Unified Compact User Avatar Dropdown */}
-          <div ref={accountMenuRef} className="relative">
-            <button
-              type="button"
-              data-testid="shell-user-menu-btn"
-              aria-expanded={accountMenuOpen}
-              aria-haspopup="menu"
-              onClick={() => setAccountMenuOpen((v) => !v)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 pl-1 pr-2 text-xs hover:bg-muted transition-colors cursor-pointer"
-            >
-              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-xblue-soft text-xblue text-[11px] font-semibold shrink-0">
-                {userInitial}
-              </span>
-              <span
-                data-testid="shell-user-badge"
-                className="hidden sm:inline font-medium max-w-[96px] truncate"
+          {/* Unified Compact User Menu Dropdown */}
+          <Popover
+            open={accountMenuOpen}
+            onOpenChange={setAccountMenuOpen}
+            align="right"
+            contentClassName="w-56 py-1"
+            trigger={
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                active={accountMenuOpen}
+                data-testid="shell-user-menu-btn"
+                aria-expanded={accountMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setAccountMenuOpen((v) => !v)}
+                className="pl-1.5 pr-2"
               >
-                {cachedMe?.username ?? tx("账号", "Account")}
-              </span>
-              <ChevronDown
-                className={cn(
-                  "h-3.5 w-3.5 text-muted-foreground transition-transform",
-                  accountMenuOpen && "rotate-180"
-                )}
-              />
-            </button>
-
-            {accountMenuOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 top-full mt-1.5 w-56 rounded-lg border border-border bg-card text-card-foreground shadow-lg py-1 z-50"
-              >
-                {cachedMe && (
-                  <div className="px-3 py-2 border-b border-border space-y-0.5">
-                    <div className="text-xs font-semibold truncate">
-                      {cachedMe.username}
-                    </div>
-                    <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <span>{cachedMe.dept_id}</span>
-                      {primaryRole && (
-                        <>
-                          <span>·</span>
-                          <span>{tEnum(primaryRole)}</span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                <div className="p-1 space-y-0.5">
-                  {canOpenSettings && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="shell-settings-menu-btn"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        void navigate("/settings");
-                      }}
-                      className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs text-foreground hover:bg-muted transition-colors cursor-pointer"
-                    >
-                      <Settings className="h-3.5 w-3.5 text-xblue" />
-                      <span>{tx("系统设置", "Settings")}</span>
-                    </button>
+                <span className="inline-flex h-5 w-5 items-center justify-center rounded-sm bg-xblue-soft text-xblue text-[11px] font-semibold shrink-0">
+                  {userInitial}
+                </span>
+                <span
+                  data-testid="shell-user-badge"
+                  className="hidden sm:inline font-medium max-w-[96px] truncate"
+                >
+                  {cachedMe?.username ?? tx("账号", "Account")}
+                </span>
+                <ChevronDown
+                  className={cn(
+                    "h-3.5 w-3.5 text-muted-foreground transition-transform",
+                    accountMenuOpen && "rotate-180"
                   )}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="shell-change-password-btn"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      setPwdError(null);
-                      setPwdModalOpen(true);
-                    }}
-                    className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs text-foreground hover:bg-muted transition-colors cursor-pointer"
-                  >
-                    <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
-                    <span>{tx("修改口令", "Change password")}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="shell-logout-all-btn"
-                    onClick={() => void handleLogoutAll()}
-                    className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs text-foreground hover:bg-muted transition-colors cursor-pointer"
-                  >
-                    <ShieldOff className="h-3.5 w-3.5 text-muted-foreground" />
-                    <span>{tx("退出全部设备", "Sign out all devices")}</span>
-                  </button>
+                />
+              </Button>
+            }
+          >
+            <div role="menu">
+              {cachedMe && (
+                <div className="px-3 py-2 border-b border-border space-y-0.5">
+                  <div className="text-xs font-semibold truncate">
+                    {cachedMe.username}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span>{cachedMe.dept_id}</span>
+                    {primaryRole && (
+                      <>
+                        <span>·</span>
+                        <span>{tEnum(primaryRole)}</span>
+                      </>
+                    )}
+                  </div>
                 </div>
+              )}
 
-                <div className="border-t border-border p-1">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="shell-logout-btn"
-                    onClick={() => void handleLogout()}
-                    className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                    <span>{tx("退出登录", "Sign out")}</span>
-                  </button>
-                </div>
+              <div className="p-1 space-y-0.5">
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="shell-account-security-btn"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    setPwdError(null);
+                    setPwdModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-hover-bg transition-colors cursor-pointer"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-xblue" />
+                  <span>{tx("账号安全", "Account Security")}</span>
+                </button>
               </div>
-            )}
-          </div>
+
+              <div className="border-t border-border p-1">
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="shell-logout-btn"
+                  onClick={() => void handleLogout()}
+                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-red-600 dark:text-red-400 hover:bg-red-500/18 transition-colors cursor-pointer"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>{tx("退出登录", "Sign out")}</span>
+                </button>
+              </div>
+            </div>
+          </Popover>
         </div>
       </header>
 
@@ -635,7 +599,21 @@ function ShellLayout() {
             data-testid="primary-domain-nav"
             className="space-y-0.5"
           >
-            {primaryNavItems.map((item) => renderSidebarLink(item))}
+            {visibleSidebarGroups.map((grp, grpIdx) => (
+              <div
+                key={grp.key}
+                className={cn(grpIdx > 0 && (sidebarCollapsed ? "pt-1.5 mt-1.5 border-t border-border/50" : "pt-3"))}
+              >
+                {!sidebarCollapsed && (
+                  <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground/70 tracking-wide select-none">
+                    {isZh ? grp.zh : grp.en}
+                  </div>
+                )}
+                <div className="space-y-0.5">
+                  {grp.items.map((item) => renderSidebarLink(item))}
+                </div>
+              </div>
+            ))}
           </nav>
 
           <div className="mt-3 space-y-2">
@@ -679,7 +657,7 @@ function ShellLayout() {
 
       <FloatingAiCopilot isFullBleed={isFullBleed} />
 
-      {/* Password Change Modal */}
+      {/* Account Security Modal (Change Password + Sign Out All Devices) */}
       <Modal
         open={pwdModalOpen}
         onClose={() => setPwdModalOpen(false)}
@@ -687,75 +665,112 @@ function ShellLayout() {
         title={
           <>
             <KeyRound className="h-4 w-4 text-xblue shrink-0" />
-            <span>{tx("修改口令", "Change Password")}</span>
+            <span>{tx("账号安全", "Account Security")}</span>
           </>
         }
       >
-        <form
-          onSubmit={(e) => void handlePasswordSubmit(e)}
-          className="space-y-3"
-        >
-          <div className="space-y-1">
-            <label className="text-xs font-medium">
-              {tx("原口令", "Current password")} *
-            </label>
-            <PasswordInput
-              required
-              autoComplete="current-password"
-              value={oldPassword}
-              onChange={(e) => setOldPassword(e.target.value)}
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium">
-              {tx("新口令（至少 12 位）", "New password (min 12 chars)")} *
-            </label>
-            <PasswordInput
-              required
-              autoComplete="new-password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium">
-              {tx("确认新口令", "Confirm new password")} *
-            </label>
-            <PasswordInput
-              required
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-            />
-          </div>
-
-          {pwdError && (
-            <div
-              role="alert"
-              className="rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400"
-            >
-              {pwdError}
+        <div className="space-y-4">
+          <form
+            onSubmit={(e) => void handlePasswordSubmit(e)}
+            className="space-y-3"
+          >
+            <div className="text-xs font-semibold text-foreground">
+              {tx("修改登录口令", "Change Password")}
             </div>
-          )}
+            <div className="space-y-1">
+              <label className="text-xs font-medium">
+                {tx("原口令", "Current password")} *
+              </label>
+              <PasswordInput
+                required
+                autoComplete="current-password"
+                value={oldPassword}
+                onChange={(e) => setOldPassword(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium">
+                {tx("新口令（至少 12 位）", "New password (min 12 chars)")} *
+              </label>
+              <PasswordInput
+                required
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium">
+                {tx("确认新口令", "Confirm new password")} *
+              </label>
+              <PasswordInput
+                required
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+              />
+            </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-border">
-            <Button
-              variant="outline"
-              type="button"
-              onClick={() => setPwdModalOpen(false)}
-            >
-              {tx("取消", "Cancel")}
-            </Button>
-            <Button
-              type="submit"
-              disabled={
-                pwdSaving || !oldPassword || !newPassword || !confirmPassword
-              }
-            >
-              {pwdSaving ? tx("保存中…", "Saving…") : tx("保存", "Save")}
-            </Button>
+            {pwdError && (
+              <div
+                role="alert"
+                className="rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400"
+              >
+                {pwdError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <Button
+                variant="outline"
+                type="button"
+                onClick={() => setPwdModalOpen(false)}
+              >
+                {tx("取消", "Cancel")}
+              </Button>
+              <Button
+                type="submit"
+                disabled={
+                  pwdSaving || !oldPassword || !newPassword || !confirmPassword
+                }
+              >
+                {pwdSaving
+                  ? tx("保存中…", "Saving…")
+                  : tx("保存新口令", "Save Password")}
+              </Button>
+            </div>
+          </form>
+
+          <div className="border-t border-border pt-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                  <ShieldOff className="h-3.5 w-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                  {tx("会话安全管理", "Session Security")}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {tx(
+                    "立即吊销当前账号在所有浏览器与终端上的活跃登录会话。",
+                    "Revoke all active login sessions across browsers and devices."
+                  )}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                data-testid="shell-logout-all-btn"
+                onClick={() => {
+                  setPwdModalOpen(false);
+                  void handleLogoutAll();
+                }}
+                className="shrink-0"
+              >
+                {tx("退出全部设备", "Sign Out All")}
+              </Button>
+            </div>
           </div>
-        </form>
+        </div>
       </Modal>
     </div>
   );

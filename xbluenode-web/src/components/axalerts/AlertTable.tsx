@@ -385,7 +385,7 @@ export function AlertTable({
                     data-testid={`alert-row-${alert.id}`}
                     onClick={() => onSelectAlert(alert.id)}
                     className={cn(
-                      "transition-colors cursor-pointer hover:bg-muted/40",
+                      "transition-colors cursor-pointer hover:bg-hover-bg",
                       isSelectedRow && "bg-xblue-soft/50"
                     )}
                   >

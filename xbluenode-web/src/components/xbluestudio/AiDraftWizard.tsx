@@ -36,7 +36,7 @@ export function AiDraftWizard({
   const { can } = usePrincipal();
   const canEdit = can("STUDIO_EDIT");
 
-  const [title, setTitle] = useState("AI 供应链模型草案");
+  const [title, setTitle] = useState("");
   const [selectedDatasetIds, setSelectedDatasetIds] = useState<string[]>([]);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [datasetFilter, setDatasetFilter] = useState("");
@@ -229,7 +229,7 @@ export function AiDraftWizard({
                       "flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-left transition-colors cursor-pointer",
                       checked
                         ? "border-xblue bg-xblue-soft/60 text-foreground"
-                        : "border-border/70 bg-background hover:bg-muted/50"
+                        : "border-border/70 bg-background hover:bg-hover-bg"
                     )}
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -326,7 +326,7 @@ export function AiDraftWizard({
                       "flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-left transition-colors cursor-pointer",
                       checked
                         ? "border-xblue bg-xblue-soft/60 text-foreground"
-                        : "border-border/70 bg-background hover:bg-muted/50"
+                        : "border-border/70 bg-background hover:bg-hover-bg"
                     )}
                   >
                     <span

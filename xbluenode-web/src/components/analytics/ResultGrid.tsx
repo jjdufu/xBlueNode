@@ -299,7 +299,7 @@ export function ResultGrid({
                       <tr
                         key={rowIndex}
                         style={{ height: `${ROW_HEIGHT}px` }}
-                        className="border-b border-border last:border-b-0 hover:bg-muted/40 transition-colors"
+                        className="border-b border-border last:border-b-0 hover:bg-hover-bg transition-colors"
                       >
                         <td className="border-r border-border px-2.5 py-1 text-right font-mono-tech text-[10px] text-muted-foreground">
                           {rowIndex + 1}

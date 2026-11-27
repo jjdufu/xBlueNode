@@ -24,15 +24,15 @@ export interface AiDashboardWizardProps {
 }
 
 const EXAMPLE_PROMPTS_ZH = [
-  "华东供应链库存与已支付订单监控看板",
-  "工厂产能利用率、开放告警与设备三维孪生驾驶舱",
-  "区域履约金额趋势与库存盘点回写看板",
+  "核心业务指标汇总、状态分布与趋势监控看板",
+  "关键节点运行负荷、活跃告警与空间孪生驾驶舱",
+  "多维指标下钻分析与业务参数回写闭环看板",
 ];
 
 const EXAMPLE_PROMPTS_EN = [
-  "East China inventory and paid order monitoring dashboard",
-  "Factory utilization, active alerts, and 3D equipment twin",
-  "Regional fulfillment trend and inventory writeback board",
+  "Core KPI overview, status breakdown, and trend monitoring cockpit",
+  "Key node load, active alerts, and spatial digital twin cockpit",
+  "Multi-dimensional drilldown and operational writeback cockpit",
 ];
 
 export function AiDashboardWizard({
@@ -231,7 +231,7 @@ export function AiDashboardWizard({
               key={ex}
               type="button"
               onClick={() => setPrompt(ex)}
-              className="rounded border border-border bg-muted/40 px-2 py-1 text-[11px] hover:border-xblue hover:text-xblue cursor-pointer text-left"
+              className="rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] hover:border-xblue hover:text-xblue cursor-pointer text-left"
             >
               {ex}
             </button>

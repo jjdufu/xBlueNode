@@ -9,6 +9,7 @@ import {
   Lock,
   Package,
   ServerCog,
+  Sparkles,
 } from "lucide-react";
 import { api, fetchMe, getCachedMe, type MeResponse } from "@/lib/api";
 import {
@@ -19,11 +20,13 @@ import {
 } from "@/lib/api/axops";
 import { BackupPanel } from "@/components/axops/BackupPanel";
 import type { AxOpsTabKey } from "@/components/axops/constants";
+import { DemoShowcasePanel } from "@/components/axops/DemoShowcasePanel";
 import { HealthPanel } from "@/components/axops/HealthPanel";
 import { JobsPanel } from "@/components/axops/JobsPanel";
 import {
   canAccessAxOpsTab,
   hasOpsAdminAccess,
+  isDemoTabVisible,
   resolveAxOpsInitialTab,
 } from "@/components/axops/logic";
 import { RetentionPanel } from "@/components/axops/RetentionPanel";
@@ -67,9 +70,15 @@ const AXOPS_TABS: readonly AxOpsTabSpec[] = [
   },
   {
     key: "templates",
-    zhLabel: "行业模板与演示",
-    enLabel: "Templates & Demos",
+    zhLabel: "行业模板包",
+    enLabel: "Template Packs",
     icon: Package,
+  },
+  {
+    key: "demo",
+    zhLabel: "演示与样例",
+    enLabel: "Demo Data",
+    icon: Sparkles,
   },
   {
     key: "work_items",
@@ -219,28 +228,41 @@ export function AxOpsPage({
     void loadHealthOverview();
   }, [hasOpsAdmin, loadHealthOverview, meResolved]);
 
+  const demoTabVisible = useMemo(
+    () => isDemoTabVisible(systemInfo, hasOpsAdmin),
+    [hasOpsAdmin, systemInfo]
+  );
+
+  useEffect(() => {
+    if (activeTab === "demo" && !demoTabVisible) {
+      setActiveTab(hasOpsAdmin ? "health" : "work_items");
+    }
+  }, [activeTab, demoTabVisible, hasOpsAdmin]);
+
   const tabItems = useMemo(
     () =>
-      AXOPS_TABS.map((tab) => {
-        const Icon = tab.icon;
-        const allowed = canAccessAxOpsTab(
-          tab.key,
-          effectivePerms,
-          effectiveRoles
-        );
-        return {
-          key: tab.key,
-          label: isZh ? tab.zhLabel : tab.enLabel,
-          icon: allowed ? (
-            <Icon className="h-3.5 w-3.5" />
-          ) : (
-            <Lock className="h-3 w-3" />
-          ),
-          disabled: !allowed,
-          testId: `axops-tab-${tab.key}`,
-        };
-      }),
-    [effectivePerms, effectiveRoles, isZh]
+      AXOPS_TABS.filter((tab) => tab.key !== "demo" || demoTabVisible).map(
+        (tab) => {
+          const Icon = tab.icon;
+          const allowed = canAccessAxOpsTab(
+            tab.key,
+            effectivePerms,
+            effectiveRoles
+          );
+          return {
+            key: tab.key,
+            label: isZh ? tab.zhLabel : tab.enLabel,
+            icon: allowed ? (
+              <Icon className="h-3.5 w-3.5" />
+            ) : (
+              <Lock className="h-3.5 w-3.5" />
+            ),
+            disabled: !allowed,
+            testId: `axops-tab-${tab.key}`,
+          };
+        }
+      ),
+    [demoTabVisible, effectivePerms, effectiveRoles, isZh]
   );
 
   if (!hasAnyOpsAccess) {
@@ -325,6 +347,10 @@ export function AxOpsPage({
           canAccessAxOpsTab("templates", effectivePerms, effectiveRoles) && (
             <TemplateGallery canManageOps={hasOpsAdmin} />
           )}
+
+        {activeTab === "demo" && demoTabVisible && (
+          <DemoShowcasePanel systemInfo={systemInfo} />
+        )}
 
         {activeTab === "work_items" &&
           canAccessAxOpsTab("work_items", effectivePerms, effectiveRoles) && (

@@ -403,7 +403,7 @@ export function ImpactTable({
                   <tr
                     key={`${row.node_id}-${row.metric}`}
                     data-testid={`impact-row-${row.type_name}-${row.metric}`}
-                    className={`border-b border-border/60 hover:bg-muted/30 ${
+                    className={`border-b border-border/60 hover:bg-hover-bg ${
                       isPathActive ? "bg-xblue-soft/40" : ""
                     }`}
                   >
@@ -450,7 +450,7 @@ export function ImpactTable({
                           type="button"
                           onClick={() => onHighlightPath?.(rowPath)}
                           data-testid={`highlight-path-${row.node_id}`}
-                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-mono-tech cursor-pointer ${
+                          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-mono-tech cursor-pointer ${
                             isPathActive
                               ? "border-xblue bg-xblue-soft text-xblue"
                               : "border-border text-muted-foreground hover:text-foreground"

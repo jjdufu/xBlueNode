@@ -358,7 +358,7 @@ export function ColumnPolicyEditor({
                 setTargetRef(datasets[0]?.id ?? "");
               }}
               className={cn(
-                "rounded px-2.5 py-1 text-xs font-medium cursor-pointer",
+                "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
                 targetKind === "DATASET"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground"
@@ -373,7 +373,7 @@ export function ColumnPolicyEditor({
                 setTargetRef(nodeTypes[0]?.name ?? "");
               }}
               className={cn(
-                "rounded px-2.5 py-1 text-xs font-medium cursor-pointer",
+                "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
                 targetKind === "NODE_TYPE"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground"
@@ -509,7 +509,7 @@ export function ColumnPolicyEditor({
                   const totalExemptCount = exemptRoles.length + exemptDepts.length;
 
                   return (
-                    <tr key={col.name} className="hover:bg-muted/30 align-top">
+                    <tr key={col.name} className="hover:bg-hover-bg align-top">
                       <td className="px-3 py-2.5">
                         <div className="font-mono-tech font-semibold">
                           {col.name}

@@ -225,7 +225,7 @@ export function EndpointList({
                 data-testid={`endpoint-env-filter-${env}`}
                 onClick={() => setEnvFilter(env)}
                 className={cn(
-                  "rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                  "rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
                   envFilter === env
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
@@ -325,7 +325,7 @@ export function EndpointList({
                   <tr
                     key={ep.id}
                     data-testid={`endpoint-row-${ep.slug}-${ep.environment}`}
-                    className="hover:bg-muted/20"
+                    className="hover:bg-hover-bg"
                   >
                     <td className="px-4 py-3 space-y-1">
                       <div className="font-semibold text-foreground">
@@ -342,7 +342,7 @@ export function EndpointList({
                         <button
                           type="button"
                           onClick={() => void copyEndpointUrl(ep)}
-                          className="text-muted-foreground hover:text-foreground cursor-pointer p-0.5 rounded"
+                          className="text-muted-foreground hover:text-foreground cursor-pointer p-0.5 rounded-md"
                           title={tx("复制完整路径", "Copy full URL")}
                           aria-label={tx("复制完整路径", "Copy full URL")}
                         >
@@ -389,7 +389,7 @@ export function EndpointList({
                           disabled={!canEdit || busyId === ep.id}
                           onClick={() => void handleToggleFlag(ep, "enabled")}
                           className={cn(
-                            "rounded border px-1.5 py-0.5 text-[10px] font-mono-tech cursor-pointer disabled:opacity-50",
+                            "rounded-md border px-1.5 py-0.5 text-[10px] font-mono-tech cursor-pointer disabled:opacity-50",
                             ep.enabled
                               ? "border-xblue bg-xblue-soft text-xblue"
                               : "border-border text-muted-foreground"
@@ -406,7 +406,7 @@ export function EndpointList({
                             void handleToggleFlag(ep, "expose_mcp")
                           }
                           className={cn(
-                            "rounded border px-1.5 py-0.5 text-[10px] font-mono-tech cursor-pointer disabled:opacity-50",
+                            "rounded-md border px-1.5 py-0.5 text-[10px] font-mono-tech cursor-pointer disabled:opacity-50",
                             ep.expose_mcp
                               ? "border-xblue bg-xblue-soft text-xblue"
                               : "border-border text-muted-foreground"
@@ -421,7 +421,7 @@ export function EndpointList({
                             void handleToggleFlag(ep, "show_as_app")
                           }
                           className={cn(
-                            "rounded border px-1.5 py-0.5 text-[10px] font-mono-tech cursor-pointer disabled:opacity-50",
+                            "rounded-md border px-1.5 py-0.5 text-[10px] font-mono-tech cursor-pointer disabled:opacity-50",
                             ep.show_as_app
                               ? "border-xblue bg-xblue-soft text-xblue"
                               : "border-border text-muted-foreground"

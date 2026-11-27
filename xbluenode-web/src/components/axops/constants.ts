@@ -22,6 +22,7 @@ export type AxOpsTabKey =
   | "retention"
   | "backups"
   | "templates"
+  | "demo"
   | "work_items";
 
 export interface RetentionTargetMeta {

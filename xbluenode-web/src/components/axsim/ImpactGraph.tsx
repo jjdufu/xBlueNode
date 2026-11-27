@@ -688,7 +688,7 @@ export function ImpactGraph({
                   data-collapsed={collapsed ? "true" : "false"}
                   onClick={() => handleToggleComboChip(cg.comboId)}
                   className={cn(
-                    "rounded border px-1.5 py-0.5 text-[10px] font-mono-tech transition-colors cursor-pointer",
+                    "rounded-md border px-1.5 py-0.5 text-[10px] font-mono-tech transition-colors cursor-pointer",
                     collapsed
                       ? "border-xblue bg-xblue-soft text-xblue"
                       : "border-border bg-background text-foreground hover:border-xblue"

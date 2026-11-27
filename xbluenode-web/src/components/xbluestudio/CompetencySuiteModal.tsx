@@ -479,7 +479,7 @@ export function CompetencySuiteModal({
                     key={r.id}
                     type="button"
                     onClick={() => setLatestRun(r)}
-                    className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 font-mono-tech text-[11px] hover:bg-muted cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 font-mono-tech text-[11px] hover:bg-hover-bg cursor-pointer"
                   >
                     <span>
                       {r.passed_count}/{r.total_questions}

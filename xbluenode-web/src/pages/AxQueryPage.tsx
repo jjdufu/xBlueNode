@@ -371,32 +371,32 @@ export function AxQueryPage({
       category: "AUTO",
       tag: tx("融合研判", "Hybrid"),
       question: tx(
-        "已支付订单总金额是多少？华东仓履约时效制度有何规定？",
-        "What is the total paid order amount and East Warehouse fulfillment SLA?"
+        "汇总核心业务指标最新表现，并检索相关运营规范约束",
+        "Summarize latest core KPI performance and cite relevant operational policies"
       ),
     },
     {
       category: "DATA",
       tag: tx("智能问数", "Data SQL"),
       question: tx(
-        "按履约状态统计订单笔数与金额分布",
-        "Break down order counts and amounts by fulfillment status"
+        "按业务状态统计最新数据集的记录分布与汇总金额",
+        "Break down record counts and totals by status across active datasets"
       ),
     },
     {
       category: "DOC",
       tag: tx("制度检索", "Knowledge"),
       question: tx(
-        "华东仓安全库存预警与调拨规范有哪些要求？",
-        "What are the safety stock thresholds and transfer rules for East Warehouse?"
+        "检索知识文档中的异常预警阈值与分级处置要求",
+        "Search knowledge documents for alert threshold policies and escalation rules"
       ),
     },
     {
       category: "DATA",
-      tag: tx("供需对比", "Data SQL"),
+      tag: tx("指标对比", "Data SQL"),
       question: tx(
-        "各仓库在库库存与下游需求匹配情况如何？",
-        "Compare warehouse inventory levels against downstream order demand"
+        "对比各业务节点的核心指标水平与异常偏差情况",
+        "Compare key node metrics and highlight top anomalies"
       ),
     },
   ];
@@ -868,7 +868,7 @@ export function AxQueryPage({
                         "group flex items-center justify-between gap-1.5 rounded-md px-2.5 py-2 transition-colors cursor-pointer",
                         active
                           ? "bg-xblue-soft text-xblue font-medium"
-                          : "hover:bg-muted/60 text-foreground"
+                          : "hover:bg-hover-bg text-foreground"
                       )}
                       onClick={() => handleSelectStoredSession(sess)}
                     >
@@ -978,7 +978,7 @@ export function AxQueryPage({
                           className={cn(
                             "group flex flex-col items-start gap-1.5 rounded-lg border p-3 text-left text-xs transition-all cursor-pointer",
                             matchesMode
-                              ? "border-border bg-card hover:border-xblue hover:bg-xblue-soft/25"
+                              ? "border-border bg-card hover:border-xblue hover:bg-xblue-soft-hover"
                               : "border-border/60 bg-muted/15 opacity-60 hover:opacity-100 hover:border-xblue"
                           )}
                         >
@@ -1183,7 +1183,7 @@ export function AxQueryPage({
                                               expandTurnSql(turn.localId);
                                             }
                                           }}
-                                          className="mx-0.5 inline-flex items-center rounded border border-xblue/30 bg-xblue-soft/60 px-1.5 py-0.5 font-mono-tech text-[11px] font-medium text-xblue hover:bg-xblue-soft cursor-pointer align-baseline"
+                                          className="mx-0.5 inline-flex items-center rounded-md border border-xblue/30 bg-xblue-soft/60 px-1.5 py-0.5 font-mono-tech text-[11px] font-medium text-xblue hover:bg-xblue-soft cursor-pointer align-baseline"
                                         >
                                           [{tx("表", "Table")}]
                                         </button>
@@ -1204,7 +1204,7 @@ export function AxQueryPage({
                                               Math.max(0, citNum - 1)
                                             );
                                           }}
-                                          className="mx-0.5 inline-flex items-center rounded bg-xblue-soft px-1.5 py-0.5 font-mono-tech text-[11px] font-medium text-xblue hover:underline cursor-pointer align-baseline"
+                                          className="mx-0.5 inline-flex items-center rounded-md bg-xblue-soft px-1.5 py-0.5 font-mono-tech text-[11px] font-medium text-xblue hover:underline cursor-pointer align-baseline"
                                         >
                                           [
                                           {tx(
@@ -1264,7 +1264,7 @@ export function AxQueryPage({
                                       type="button"
                                       onClick={() => void navigate("/graph")}
                                       data-testid={`axquery-related-node-${node.id}`}
-                                      className="inline-flex items-center gap-1.5 rounded border border-border bg-muted/40 px-2.5 py-1 text-xs hover:border-xblue hover:bg-xblue-soft/30 cursor-pointer"
+                                      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs hover:border-xblue hover:bg-xblue-soft-hover cursor-pointer"
                                     >
                                       <Badge variant="outline">
                                         {node.type_name}
@@ -1580,7 +1580,7 @@ export function AxQueryPage({
                                   className={`p-3 space-y-1.5 transition-colors cursor-pointer ${
                                     highlighted
                                       ? "border-xblue bg-xblue-soft/30"
-                                      : "hover:bg-muted/30"
+                                      : "hover:bg-hover-bg"
                                   }`}
                                 >
                                   <div className="flex items-center justify-between gap-2">
@@ -1620,7 +1620,7 @@ export function AxQueryPage({
                                   className={`p-3 space-y-2 transition-colors cursor-pointer ${
                                     highlighted
                                       ? "border-xblue bg-xblue-soft/30"
-                                      : "hover:bg-muted/30"
+                                      : "hover:bg-hover-bg"
                                   }`}
                                 >
                                   <div className="flex items-center justify-between gap-2">

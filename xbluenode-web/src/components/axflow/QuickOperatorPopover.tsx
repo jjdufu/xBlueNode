@@ -73,7 +73,7 @@ export function QuickOperatorPopover({
           type="button"
           onClick={onClose}
           aria-label={tx("关闭", "Close")}
-          className="rounded p-0.5 text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+          className="rounded-md p-0.5 text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -100,7 +100,7 @@ export function QuickOperatorPopover({
               type="button"
               data-testid={`quick-op-item-${spec.kind}`}
               onClick={() => onSelectOperator(spec.kind)}
-              className="w-full flex items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-xblue-soft/60 hover:text-xblue transition-colors cursor-pointer"
+              className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-xblue-soft-hover hover:text-xblue transition-colors cursor-pointer"
             >
               <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-muted text-xblue">
                 {renderOperatorIcon(spec.kind, "h-3 w-3")}

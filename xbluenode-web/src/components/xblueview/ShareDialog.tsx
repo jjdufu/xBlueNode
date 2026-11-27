@@ -470,7 +470,7 @@ export function ShareDialog({
                       type="button"
                       onClick={() => setExpiresInHours(preset.hours)}
                       data-testid={`share-preset-${preset.hours}h`}
-                      className={`rounded border px-2.5 py-1 text-xs font-mono-tech cursor-pointer ${
+                      className={`rounded-md border px-2.5 py-1 text-xs font-mono-tech cursor-pointer ${
                         expiresInHours === preset.hours
                           ? "border-xblue bg-xblue-soft text-xblue font-semibold"
                           : "border-border bg-background text-muted-foreground hover:text-foreground"

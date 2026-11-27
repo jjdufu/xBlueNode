@@ -520,7 +520,7 @@ export function ProviderTable({
                     <tr
                       key={p.id}
                       data-testid={`provider-row-${p.name}`}
-                      className="hover:bg-muted/20"
+                      className="hover:bg-hover-bg"
                     >
                       <td className="px-4 py-3 whitespace-nowrap">
                         <Badge variant={p.enabled ? "xblue" : "outline"}>
@@ -890,7 +890,7 @@ export function ProviderTable({
                 data-testid={`provider-preset-${k}`}
                 onClick={() => applyPreset(k)}
                 className={cn(
-                  "rounded border px-2.5 py-1 text-[11px] cursor-pointer",
+                  "rounded-md border px-2.5 py-1 text-[11px] cursor-pointer",
                   presetKind === k
                     ? "border-xblue bg-xblue-soft text-xblue"
                     : "border-border text-muted-foreground"

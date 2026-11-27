@@ -178,9 +178,9 @@ export function SubgraphMatrixGrid({ subgraphs }: SubgraphMatrixGridProps) {
                 <div className="flex items-center gap-1.5 pt-2 border-t border-border/60">
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
-                    className="flex-1 h-7 px-2 text-[11px] bg-muted/60 hover:bg-muted text-foreground"
+                    className="flex-1 h-7 px-2 text-[11px]"
                     data-testid={`subgraph-model-btn-${sg.slug}`}
                     onClick={() => void navigate(studioHref)}
                   >
@@ -189,9 +189,9 @@ export function SubgraphMatrixGrid({ subgraphs }: SubgraphMatrixGridProps) {
                   </Button>
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
-                    className="flex-1 h-7 px-2 text-[11px] bg-muted/60 hover:bg-muted text-foreground"
+                    className="flex-1 h-7 px-2 text-[11px]"
                     data-testid={`subgraph-sim-btn-${sg.slug}`}
                     onClick={() => void navigate(simHref)}
                   >
@@ -200,9 +200,9 @@ export function SubgraphMatrixGrid({ subgraphs }: SubgraphMatrixGridProps) {
                   </Button>
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
-                    className="flex-1 h-7 px-2 text-[11px] bg-muted/60 hover:bg-muted text-foreground"
+                    className="flex-1 h-7 px-2 text-[11px]"
                     data-testid={`subgraph-view-btn-${sg.slug}`}
                     onClick={() => void navigate(viewHref)}
                   >
@@ -217,7 +217,7 @@ export function SubgraphMatrixGrid({ subgraphs }: SubgraphMatrixGridProps) {
             <button
               type="button"
               onClick={() => void navigate("/studio")}
-              className="rounded-md border border-dashed border-border/80 bg-muted/15 hover:bg-muted/35 hover:border-xblue/45 p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer min-h-[116px]"
+              className="rounded-md border border-dashed border-border/80 bg-muted/15 hover:bg-hover-bg hover:border-xblue/45 p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer min-h-[116px]"
             >
               <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-xblue-soft text-xblue">
                 <Plus className="h-4 w-4" />

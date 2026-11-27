@@ -105,7 +105,7 @@ const QUICK_ACTIONS: readonly PaletteEntry[] = [
     en: "Ingest Document",
     keywords: ["upload", "document", "pdf", "docx", "上传", "知识文档", "解析"],
     icon: FileUp,
-    path: "/hub?tab=knowledge",
+    path: "/knowledge",
   },
   {
     id: "act-new-sql",
@@ -184,19 +184,19 @@ const WORKBENCH_VIEWS: readonly PaletteEntry[] = [
   },
   {
     id: "nav-hub-datasets",
-    zh: "数据与知识 · 数据集",
-    en: "Data Hub · Datasets",
-    keywords: ["dataset", "table", "lakehouse", "data & knowledge", "数据集", "湖表"],
+    zh: "数据源接入 · 数据集",
+    en: "Data Connections · Datasets",
+    keywords: ["dataset", "table", "lakehouse", "data connections", "数据集", "湖表"],
     icon: Database,
     path: "/hub?tab=datasets",
   },
   {
     id: "nav-hub-knowledge",
-    zh: "数据与知识 · 知识文档",
-    en: "Data Hub · Knowledge Docs",
-    keywords: ["ingest", "document", "knowledge", "data & knowledge", "知识文档", "文档台账"],
+    zh: "知识与目录",
+    en: "Knowledge & Catalog",
+    keywords: ["ingest", "document", "knowledge", "catalog", "知识文档", "文档台账", "资产目录"],
     icon: FileUp,
-    path: "/hub?tab=knowledge",
+    path: "/knowledge",
   },
   {
     id: "nav-studio",
@@ -208,11 +208,11 @@ const WORKBENCH_VIEWS: readonly PaletteEntry[] = [
   },
   {
     id: "nav-studio-explorer",
-    zh: "建模工作室 · 图谱浏览",
-    en: "Modeling Studio · Graph Explorer",
-    keywords: ["graph", "explorer", "topology", "ontology", "建模工作室", "本体工作室", "本体", "图谱浏览", "拓扑", "邻居"],
+    zh: MODULE_META.xbluegraph.label,
+    en: MODULE_META.xbluegraph.enLabel,
+    keywords: ["graph", "explorer", "topology", "ontology", "图谱探索", "图谱浏览", "拓扑", "邻居"],
     icon: GitBranch,
-    path: "/studio?tab=explorer",
+    path: "/graph",
   },
   {
     id: "nav-analytics",
@@ -264,16 +264,16 @@ const WORKBENCH_VIEWS: readonly PaletteEntry[] = [
   },
   {
     id: "nav-flow-alerts",
-    zh: "编排与告警 · 规则告警",
-    en: "Automation & Alerts · Rules & Alerts",
-    keywords: ["alert", "rule", "silence", "规则告警", "告警", "静默"],
+    zh: MODULE_META.axalerts.label,
+    en: MODULE_META.axalerts.enLabel,
+    keywords: ["alert", "rule", "silence", "规则告警", "告警中心", "告警", "静默"],
     icon: Workflow,
-    path: "/flow?tab=alerts",
+    path: "/alerts",
   },
   {
     id: "nav-flow-approvals",
-    zh: "编排与告警 · 审批待办",
-    en: "Automation & Alerts · Approvals",
+    zh: "流程编排 · 审批待办",
+    en: "Workflows · Approvals",
     keywords: ["approval", "inbox", "审批", "待办"],
     icon: Workflow,
     path: "/flow?tab=approvals",
@@ -290,41 +290,49 @@ const WORKBENCH_VIEWS: readonly PaletteEntry[] = [
     id: "nav-agents",
     zh: MODULE_META.axagent.label,
     en: MODULE_META.axagent.enLabel,
-    keywords: ["agent", "mcp", "api", "im", "llm", "智能体与接口", "智能体中心", "接口", "模型"],
+    keywords: ["agent", "app", "bot", "智能体", "工作台", "应用"],
     icon: Bot,
     path: "/agents",
   },
   {
+    id: "nav-agents-integrations",
+    zh: "模型与接口",
+    en: "Models & APIs",
+    keywords: ["mcp", "api", "im", "llm", "provider", "模型与接口", "接口", "模型"],
+    icon: Bot,
+    path: "/integrations",
+  },
+  {
     id: "nav-governance",
-    zh: MODULE_META.governance.label,
-    en: MODULE_META.governance.enLabel,
-    keywords: ["settings", "governance", "security", "rbac", "系统设置", "系统治理", "权限与安全"],
+    zh: MODULE_META.axguard.label,
+    en: MODULE_META.axguard.enLabel,
+    keywords: ["users", "roles", "departments", "rbac", "用户与权限", "新建用户", "用户管理", "权限"],
     icon: ShieldCheck,
-    path: "/settings",
+    path: "/guard",
   },
   {
     id: "nav-governance-masking",
-    zh: "系统设置 · 列脱敏",
-    en: "Settings · Column Masking",
-    keywords: ["settings", "governance", "masking", "pii", "column", "系统治理", "脱敏", "列脱敏", "敏感"],
+    zh: "安全脱敏 · 列脱敏",
+    en: "Security · Column Masking",
+    keywords: ["security", "governance", "masking", "pii", "column", "安全脱敏", "脱敏", "列脱敏", "敏感"],
     icon: ShieldCheck,
-    path: "/settings?section=security&tab=column_policies",
+    path: "/security?tab=column_policies",
   },
   {
     id: "nav-governance-audit",
-    zh: "系统设置 · 审计日志",
-    en: "Settings · Audit Logs",
-    keywords: ["settings", "governance", "audit", "hash", "chain", "系统治理", "审计", "审计日志"],
+    zh: "审计日志",
+    en: "Audit Logs",
+    keywords: ["governance", "audit", "hash", "chain", "系统治理", "审计", "审计日志"],
     icon: ShieldCheck,
-    path: "/settings?section=audit&tab=audit",
+    path: "/audit",
   },
   {
     id: "nav-governance-ops",
-    zh: "系统设置 · 任务与备份",
-    en: "Settings · Jobs & Backups",
-    keywords: ["settings", "governance", "ops", "backup", "jobs", "retention", "系统治理", "运维与备份", "运维", "备份", "任务队列"],
+    zh: MODULE_META.axops.label,
+    en: MODULE_META.axops.enLabel,
+    keywords: ["governance", "ops", "backup", "jobs", "retention", "运维监控", "运维", "备份", "任务队列"],
     icon: ShieldCheck,
-    path: "/settings?section=ops",
+    path: "/ops",
   },
 ];
 
@@ -571,7 +579,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               keywords={[...entry.keywords]}
               data-testid={`cmdk-item-${entry.id}`}
               onSelect={() => executeEntry(entry)}
-              className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] text-foreground transition-colors cursor-pointer select-none data-[selected=true]:bg-xblue-soft data-[selected=true]:text-xblue data-[selected=true]:font-medium hover:bg-muted/70"
+              className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] text-foreground transition-colors cursor-pointer select-none data-[selected=true]:bg-xblue-soft data-[selected=true]:text-xblue data-[selected=true]:font-medium hover:bg-hover-bg"
             >
               <span className="flex items-center gap-2 min-w-0 truncate">
                 <Icon className="h-3.5 w-3.5 shrink-0 text-xblue" />
@@ -629,7 +637,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               type="button"
               onClick={() => onOpenChange(false)}
               aria-label={tx("关闭", "Close")}
-              className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+              className="rounded-md p-1 text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>

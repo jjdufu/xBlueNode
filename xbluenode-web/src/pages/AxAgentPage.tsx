@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router";
+import { Navigate, useSearchParams } from "react-router";
 import { z } from "zod";
 import {
   Blocks,
@@ -82,7 +82,25 @@ const BUILDER_FORBIDDEN_SET: ReadonlySet<Permission> = new Set(
   BUILDER_FORBIDDEN_PROD_PERMISSIONS
 );
 
-export function AxAgentPage() {
+export type AxAgentPageSection = "workspace" | "integrations" | "all";
+
+const WORKSPACE_TABS: readonly AxAgentTabKey[] = [
+  "workbench",
+  "agents",
+  "apps",
+];
+const INTEGRATIONS_TABS: readonly AxAgentTabKey[] = [
+  "providers",
+  "mcp",
+  "endpoints",
+  "im",
+];
+
+export function AxAgentPage({
+  section = "all",
+}: {
+  readonly section?: AxAgentPageSection;
+} = {}) {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const { tx, tEnum, fmtNum } = useI18n();
@@ -96,6 +114,7 @@ export function AxAgentPage() {
 
   const tabParam = useMemo(() => {
     const raw = searchParams.get("tab")?.trim() ?? "";
+    const normalized = raw === "models" ? "providers" : raw;
     const valid: readonly AxAgentTabKey[] = [
       "workbench",
       "agents",
@@ -105,8 +124,8 @@ export function AxAgentPage() {
       "mcp",
       "im",
     ];
-    return (valid as readonly string[]).includes(raw)
-      ? (raw as AxAgentTabKey)
+    return (valid as readonly string[]).includes(normalized)
+      ? (normalized as AxAgentTabKey)
       : null;
   }, [searchParams]);
 
@@ -115,9 +134,22 @@ export function AxAgentPage() {
     return raw.length > 0 ? raw : null;
   }, [searchParams]);
 
-  const [activeTab, setActiveTab] = useState<AxAgentTabKey>(() =>
-    imBindParam ? "im" : (tabParam ?? "workbench")
-  );
+  const defaultTabForSection: AxAgentTabKey =
+    section === "integrations" ? "providers" : "workbench";
+
+  const [activeTab, setActiveTab] = useState<AxAgentTabKey>(() => {
+    if (imBindParam) return "im";
+    if (tabParam) {
+      if (section === "workspace" && !WORKSPACE_TABS.includes(tabParam)) {
+        return "workbench";
+      }
+      if (section === "integrations" && !INTEGRATIONS_TABS.includes(tabParam)) {
+        return "providers";
+      }
+      return tabParam;
+    }
+    return defaultTabForSection;
+  });
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(
     () => agentParam
   );
@@ -125,10 +157,23 @@ export function AxAgentPage() {
   useEffect(() => {
     if (imBindParam) {
       setActiveTab("im");
-    } else if (tabParam) {
+      return;
+    }
+    if (!tabParam) {
+      setActiveTab(defaultTabForSection);
+      return;
+    }
+    if (section === "workspace" && WORKSPACE_TABS.includes(tabParam)) {
+      setActiveTab(tabParam);
+    } else if (
+      section === "integrations" &&
+      INTEGRATIONS_TABS.includes(tabParam)
+    ) {
+      setActiveTab(tabParam);
+    } else if (section === "all") {
       setActiveTab(tabParam);
     }
-  }, [imBindParam, tabParam]);
+  }, [defaultTabForSection, imBindParam, section, tabParam]);
 
   useEffect(() => {
     if (agentParam) {
@@ -456,7 +501,7 @@ export function AxAgentPage() {
     }
   };
 
-  const tabItems = useMemo(
+  const allTabItems = useMemo(
     () => [
       {
         key: "workbench" as const,
@@ -479,13 +524,6 @@ export function AxAgentPage() {
         testId: "axagent-tab-apps",
       },
       {
-        key: "endpoints" as const,
-        label: tx("发布", "Endpoints"),
-        icon: <Globe className="h-3.5 w-3.5" />,
-        count: endpoints.length,
-        testId: "axagent-tab-endpoints",
-      },
-      {
         key: "providers" as const,
         label: tx("模型", "Models"),
         icon: <Cpu className="h-3.5 w-3.5" />,
@@ -498,6 +536,13 @@ export function AxAgentPage() {
         icon: <Plug className="h-3.5 w-3.5" />,
         count: mcpClients.length,
         testId: "axagent-tab-mcp",
+      },
+      {
+        key: "endpoints" as const,
+        label: tx("发布", "Endpoints"),
+        icon: <Globe className="h-3.5 w-3.5" />,
+        count: endpoints.length,
+        testId: "axagent-tab-endpoints",
       },
       {
         key: "im" as const,
@@ -516,26 +561,67 @@ export function AxAgentPage() {
     ]
   );
 
+  const tabItems = useMemo(() => {
+    if (section === "workspace") {
+      return allTabItems.filter((it) => WORKSPACE_TABS.includes(it.key));
+    }
+    if (section === "integrations") {
+      return allTabItems.filter((it) => INTEGRATIONS_TABS.includes(it.key));
+    }
+    return allTabItems;
+  }, [allTabItems, section]);
+
+  if (
+    section === "workspace" &&
+    (imBindParam || (tabParam && INTEGRATIONS_TABS.includes(tabParam)))
+  ) {
+    const qs = searchParams.toString();
+    return (
+      <Navigate to={qs ? `/integrations?${qs}` : "/integrations"} replace />
+    );
+  }
+  if (
+    section === "integrations" &&
+    tabParam &&
+    WORKSPACE_TABS.includes(tabParam)
+  ) {
+    const qs = searchParams.toString();
+    return <Navigate to={qs ? `/agents?${qs}` : "/agents"} replace />;
+  }
+
+  const headerTitle =
+    section === "integrations"
+      ? tx("模型与接口", "Models & APIs")
+      : section === "workspace"
+        ? tx("智能体", "Agents")
+        : tx(MODULE_META.axagent.label, MODULE_META.axagent.enLabel);
+
   return (
     <div className="space-y-5">
       <PageHeader
         title={
           <span className="inline-flex items-center gap-2">
             <Blocks className="h-4 w-4 text-xblue shrink-0" />
-            {tx(MODULE_META.axagent.label, MODULE_META.axagent.enLabel)}
+            {headerTitle}
           </span>
         }
         badges={
           <div className="flex items-center flex-wrap gap-1.5">
-            <Badge variant="neutral">
-              {tx("智能体", "Agents")} {fmtNum(agents.length, 0)}
-            </Badge>
-            <Badge variant="xblue">
-              {tx("生产端点", "Prod")} {fmtNum(prodEndpointsCount, 0)}
-            </Badge>
-            <Badge variant="outline">
-              {tx("模型源", "Providers")} {fmtNum(providers.length, 0)}
-            </Badge>
+            {section !== "integrations" && (
+              <Badge variant="neutral">
+                {tx("智能体", "Agents")} {fmtNum(agents.length, 0)}
+              </Badge>
+            )}
+            {section !== "workspace" && (
+              <>
+                <Badge variant="xblue">
+                  {tx("生产端点", "Prod")} {fmtNum(prodEndpointsCount, 0)}
+                </Badge>
+                <Badge variant="outline">
+                  {tx("模型源", "Providers")} {fmtNum(providers.length, 0)}
+                </Badge>
+              </>
+            )}
           </div>
         }
         actions={
@@ -563,7 +649,7 @@ export function AxAgentPage() {
         onChange={(next) => {
           setActiveTab(next);
           const updated = new URLSearchParams(searchParams);
-          if (next === "workbench") {
+          if (next === defaultTabForSection) {
             updated.delete("tab");
           } else {
             updated.set("tab", next);

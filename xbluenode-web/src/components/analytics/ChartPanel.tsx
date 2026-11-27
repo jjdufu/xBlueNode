@@ -484,7 +484,7 @@ export function ChartPanel({
                   type="button"
                   onClick={() => setManualKind(opt.kind)}
                   data-testid={`chart-kind-${opt.kind}`}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     selected
                       ? "bg-xblue-soft text-xblue"
                       : "text-muted-foreground hover:text-foreground"

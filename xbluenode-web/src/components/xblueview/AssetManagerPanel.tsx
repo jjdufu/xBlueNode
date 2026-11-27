@@ -635,7 +635,7 @@ export function AssetManagerPanel() {
                     "File (2D/GeoJSON/Icon ≤ 20MB, .glb ≤ 50MB)"
                   )}
                 </label>
-                <label className="flex items-center justify-between gap-2 rounded-md border border-dashed border-border bg-background/60 px-3 py-2 cursor-pointer hover:border-xblue/60 hover:bg-muted/30 transition-colors">
+                <label className="flex items-center justify-between gap-2 rounded-md border border-dashed border-border bg-background/60 px-3 py-2 cursor-pointer hover:border-xblue/60 hover:bg-hover-bg transition-colors">
                   <span className="inline-flex items-center gap-2 min-w-0 text-xs">
                     <Upload className="h-3.5 w-3.5 text-xblue shrink-0" />
                     <span className="truncate text-foreground">
@@ -696,7 +696,7 @@ export function AssetManagerPanel() {
                     className={`rounded border p-2 flex items-center justify-between gap-2 text-xs cursor-pointer ${
                       active
                         ? "border-xblue bg-xblue-soft/50"
-                        : "border-border hover:bg-muted/40"
+                        : "border-border hover:bg-hover-bg"
                     }`}
                   >
                     <div className="min-w-0">

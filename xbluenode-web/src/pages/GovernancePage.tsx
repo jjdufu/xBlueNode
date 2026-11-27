@@ -59,6 +59,7 @@ const OPS_TABS = new Set([
   "retention",
   "backups",
   "templates",
+  "demo",
   "work_items",
   "settings",
 ]);

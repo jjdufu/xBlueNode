@@ -4,8 +4,11 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
+  Expand,
   FileText,
+  Focus,
   Info,
+  Layers,
   RefreshCw,
   Route,
   Share2,
@@ -23,6 +26,7 @@ import {
   type LinkRecord,
   type NodeSearchHit,
   type PathResponse,
+  type SubgraphInfo,
   type SubgraphResponse,
 } from "@/lib/api/xblue";
 import {
@@ -45,7 +49,14 @@ import {
   translateNodeTypeLabel,
   type CanvasEdge,
   type GraphColorMode,
+  type GraphLayoutMode,
 } from "@/components/graph/SigmaCanvas";
+import {
+  extractConnectedComponents,
+  filterEgoNeighborhood,
+  foldHighFanoutLeaves,
+  isLeafClusterNodeId,
+} from "@/components/xbluegraph/graphLayout";
 import {
   AlgoPanel,
   type AlgoVisualMode,
@@ -119,6 +130,7 @@ export function XBlueGraphPage({
   const { isDark } = useTheme();
   const [searchParams] = useSearchParams();
   const initialNodeIdParam = searchParams.get("node_id");
+  const initialSubgraphParam = searchParams.get("subgraph") || "main";
 
   const [graphLayer, setGraphLayer] = useState<GraphLayer>("business");
   const [hypergraph, setHypergraph] = useState<TopologyGraph | null>(null);
@@ -126,6 +138,9 @@ export function XBlueGraphPage({
   const [hyperTypeFilter, setHyperTypeFilter] = useState<string>("");
   const [hyperSearchQuery, setHyperSearchQuery] = useState<string>("");
   const [hyperFa2Running, setHyperFa2Running] = useState<boolean>(false);
+  const [hyperInspectorOpen, setHyperInspectorOpen] = useState<boolean>(true);
+  const [subgraphs, setSubgraphs] = useState<SubgraphInfo[]>([]);
+  const [patternOpen, setPatternOpen] = useState<boolean>(false);
 
   const [nodes, setNodes] = useState<BlueNode[]>([]);
   const [edges, setEdges] = useState<CanvasEdge[]>([]);
@@ -137,8 +152,15 @@ export function XBlueGraphPage({
   const [typeFilter, setTypeFilter] = useState<string>("");
 
   const [colorMode, setColorMode] = useState<GraphColorMode>("TYPE");
-  const [colorMetricKey, setColorMetricKey] = useState<string>("inventory");
+  const [colorMetricKey, setColorMetricKey] = useState<string>("");
   const [fa2Running, setFa2Running] = useState<boolean>(false);
+  const [layoutMode, setLayoutMode] = useState<GraphLayoutMode>("CLUSTER");
+  const [foldLeaves, setFoldLeaves] = useState<boolean>(true);
+  const [expandedClusterIds, setExpandedClusterIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [selectedComponentId, setSelectedComponentId] = useState<string>("");
+  const [layoutRevision, setLayoutRevision] = useState<number>(0);
 
   const [presetPathFrom, setPresetPathFrom] = useState<string | null>(null);
   const [presetPathTo, setPresetPathTo] = useState<string | null>(null);
@@ -155,70 +177,101 @@ export function XBlueGraphPage({
   const [loading, setLoading] = useState(false);
   const [expanding, setExpanding] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [activeSubgraph, setActiveSubgraph] = useState("main");
+  const [activeSubgraph, setActiveSubgraph] = useState(initialSubgraphParam);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
 
-  const loadInitialGraph = useCallback(async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const sub = await xblueApi
-        .querySubgraph({ limit: 300 })
-        .catch(() => ({ nodes: [], links: [], truncated: false }));
-      let subNodes = Array.isArray(sub?.nodes) ? sub.nodes : [];
-      const subLinks = Array.isArray(sub?.links) ? sub.links : [];
+  const loadInitialGraph = useCallback(
+    async (targetSubgraph?: string) => {
+      const slug = targetSubgraph ?? activeSubgraph;
+      setLoading(true);
+      setErrorMsg(null);
+      try {
+        const sub = await xblueApi
+          .querySubgraph({
+            subgraph: slug && slug !== "main" ? slug : undefined,
+            limit: 300,
+          })
+          .catch(() => ({ nodes: [], links: [], truncated: false }));
+        let subNodes = Array.isArray(sub?.nodes) ? sub.nodes : [];
+        const subLinks = Array.isArray(sub?.links) ? sub.links : [];
 
-      if (
-        initialNodeIdParam &&
-        !subNodes.some((n) => n.id === initialNodeIdParam)
-      ) {
-        const focused = await xblueApi
-          .getNode(initialNodeIdParam)
-          .catch(() => null);
-        if (focused) {
-          subNodes = [focused, ...subNodes];
+        if (
+          initialNodeIdParam &&
+          !subNodes.some((n) => n.id === initialNodeIdParam)
+        ) {
+          const focused = await xblueApi
+            .getNode(initialNodeIdParam)
+            .catch(() => null);
+          if (focused) {
+            subNodes = [focused, ...subNodes];
+          }
         }
-      }
 
-      if (subNodes.length > 0) {
-        setNodes(subNodes);
-        setEdges(mergeEdgesDeduplicated([], subLinks));
-        setSelectedNodeId((prev) =>
-          prev && subNodes.some((n) => n.id === prev)
-            ? prev
-            : (subNodes[0]?.id ?? null)
-        );
-      } else {
-        const fallback = await xblueApi
-          .listNodes({ limit: 300 })
-          .catch(() => ({
-            items: [],
-            nodes: [],
-            links: [],
-            next_cursor: null,
-          }));
-        const fbNodes =
-          Array.isArray(fallback?.items) && fallback.items.length > 0
-            ? fallback.items
-            : Array.isArray(fallback?.nodes)
-              ? fallback.nodes
-              : [];
-        const fbLinks = Array.isArray(fallback?.links) ? fallback.links : [];
-        setNodes(fbNodes);
-        setEdges(mergeEdgesDeduplicated([], fbLinks));
-        setSelectedNodeId((prev) =>
-          prev && fbNodes.some((n) => n.id === prev)
-            ? prev
-            : (fbNodes[0]?.id ?? null)
-        );
+        if (subNodes.length > 0) {
+          setNodes(subNodes);
+          setEdges(mergeEdgesDeduplicated([], subLinks));
+          setSelectedNodeId((prev) =>
+            prev && subNodes.some((n) => n.id === prev)
+              ? prev
+              : (subNodes[0]?.id ?? null)
+          );
+          setSelectedComponentId("");
+          setExpandedClusterIds(new Set());
+          setLayoutRevision((v) => v + 1);
+        } else if (!slug || slug === "main") {
+          const fallback = await xblueApi
+            .listNodes({ limit: 300 })
+            .catch(() => ({
+              items: [],
+              nodes: [],
+              links: [],
+              next_cursor: null,
+            }));
+          const fbNodes =
+            Array.isArray(fallback?.items) && fallback.items.length > 0
+              ? fallback.items
+              : Array.isArray(fallback?.nodes)
+                ? fallback.nodes
+                : [];
+          const fbLinks = Array.isArray(fallback?.links) ? fallback.links : [];
+          setNodes(fbNodes);
+          setEdges(mergeEdgesDeduplicated([], fbLinks));
+          setSelectedNodeId((prev) =>
+            prev && fbNodes.some((n) => n.id === prev)
+              ? prev
+              : (fbNodes[0]?.id ?? null)
+          );
+          setSelectedComponentId("");
+          setExpandedClusterIds(new Set());
+          setLayoutRevision((v) => v + 1);
+        } else {
+          setNodes([]);
+          setEdges([]);
+          setSelectedNodeId(null);
+          setSelectedComponentId("");
+          setExpandedClusterIds(new Set());
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [initialNodeIdParam]);
+    },
+    [activeSubgraph, initialNodeIdParam]
+  );
+
+  const handleSubgraphChange = useCallback(
+    (nextSubgraph: string) => {
+      setActiveSubgraph(nextSubgraph);
+      setTypeFilter("");
+      setHighlightedPathIds([]);
+      setSelectedComponentId("");
+      setExpandedClusterIds(new Set());
+      void loadInitialGraph(nextSubgraph);
+    },
+    [loadInitialGraph]
+  );
 
   const loadHypergraph = useCallback(async () => {
     setLoading(true);
@@ -267,6 +320,15 @@ export function XBlueGraphPage({
 
   const handleExpandOneHop = useCallback(
     async (nodeId: string) => {
+      if (isLeafClusterNodeId(nodeId)) {
+        setExpandedClusterIds((prev) => {
+          const next = new Set(prev);
+          next.add(nodeId);
+          return next;
+        });
+        setLayoutRevision((v) => v + 1);
+        return;
+      }
       setExpanding(true);
       setErrorMsg(null);
       try {
@@ -339,6 +401,127 @@ export function XBlueGraphPage({
           visibleNodeIdSet.has(e.dst_node_id)
       ),
     [edges, visibleNodeIdSet]
+  );
+
+  const protectedLeafIds = useMemo(() => {
+    const set = new Set<string>(highlightedPathIds);
+    if (selectedNodeId && !isLeafClusterNodeId(selectedNodeId)) {
+      set.add(selectedNodeId);
+    }
+    return set;
+  }, [highlightedPathIds, selectedNodeId]);
+
+  const foldedGraph = useMemo(
+    () =>
+      foldHighFanoutLeaves(visibleNodes, visibleEdges, {
+        enabled: foldLeaves,
+        expandedClusterIds,
+        protectedNodeIds: protectedLeafIds,
+        translateType: (t) => translateNodeTypeLabel(t, isZh),
+      }),
+    [
+      expandedClusterIds,
+      foldLeaves,
+      isZh,
+      protectedLeafIds,
+      visibleEdges,
+      visibleNodes,
+    ]
+  );
+
+  const connectedComponents = useMemo(
+    () => extractConnectedComponents(foldedGraph.nodes, foldedGraph.edges),
+    [foldedGraph.edges, foldedGraph.nodes]
+  );
+
+  const componentScopedGraph = useMemo(() => {
+    if (!selectedComponentId) {
+      return { nodes: foldedGraph.nodes, edges: foldedGraph.edges };
+    }
+    const comp = connectedComponents.find((c) => c.id === selectedComponentId);
+    if (!comp) {
+      return { nodes: foldedGraph.nodes, edges: foldedGraph.edges };
+    }
+    const idSet = new Set(comp.nodeIds);
+    return {
+      nodes: foldedGraph.nodes.filter((n) => idSet.has(n.id)),
+      edges: foldedGraph.edges.filter(
+        (e) => idSet.has(e.src_node_id) && idSet.has(e.dst_node_id)
+      ),
+    };
+  }, [
+    connectedComponents,
+    foldedGraph.edges,
+    foldedGraph.nodes,
+    selectedComponentId,
+  ]);
+
+  const egoScopedGraph = useMemo(() => {
+    if (layoutMode !== "EGO") {
+      return {
+        anchorId: null as string | null,
+        nodes: componentScopedGraph.nodes,
+        edges: componentScopedGraph.edges,
+      };
+    }
+    const egoAnchorCandidate =
+      selectedNodeId &&
+      componentScopedGraph.nodes.some((n) => n.id === selectedNodeId)
+        ? selectedNodeId
+        : (connectedComponents[0]?.hubId ?? null);
+    const res = filterEgoNeighborhood(
+      componentScopedGraph.nodes,
+      componentScopedGraph.edges,
+      egoAnchorCandidate,
+      2
+    );
+    return {
+      anchorId: res.anchorId,
+      nodes: res.nodes,
+      edges: res.edges,
+    };
+  }, [
+    componentScopedGraph.edges,
+    componentScopedGraph.nodes,
+    connectedComponents,
+    layoutMode,
+    selectedNodeId,
+  ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const list = await xblueApi.listSubgraphs().catch(() => []);
+      if (!cancelled && Array.isArray(list)) {
+        setSubgraphs(list);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const canvasNodes = egoScopedGraph.nodes;
+  const canvasEdges = egoScopedGraph.edges;
+
+  // Keep inspector selection synchronized when type/cluster filters hide the previously selected node
+  useEffect(() => {
+    if (canvasNodes.length === 0) return;
+    if (selectedNodeId && canvasNodes.some((n) => n.id === selectedNodeId)) {
+      return;
+    }
+    const firstVisible = canvasNodes[0];
+    if (firstVisible) {
+      setSelectedNodeId(firstVisible.id);
+    }
+  }, [canvasNodes, selectedNodeId]);
+
+  const selectedCluster = useMemo(
+    () =>
+      selectedNodeId
+        ? (foldedGraph.clustersById.get(selectedNodeId) ?? null)
+        : null,
+    [foldedGraph.clustersById, selectedNodeId]
   );
 
   const selectedNode = useMemo(
@@ -647,6 +830,11 @@ export function XBlueGraphPage({
             typeFilter={typeFilter}
             onTypeFilterChange={setTypeFilter}
             distinctTypes={distinctTypes}
+            subgraph={activeSubgraph}
+            subgraphs={subgraphs}
+            onSubgraphChange={handleSubgraphChange}
+            patternOpen={patternOpen}
+            onTogglePattern={() => setPatternOpen((v) => !v)}
             colorMode={colorMode}
             onColorModeChange={handleColorModeChange}
             colorMetricKey={colorMetricKey}
@@ -654,6 +842,25 @@ export function XBlueGraphPage({
             availableMetrics={availableMetrics}
             fa2Running={fa2Running}
             onToggleFa2={() => setFa2Running((prev) => !prev)}
+            layoutMode={layoutMode}
+            onLayoutModeChange={(mode) => {
+              setLayoutMode(mode);
+              setFa2Running(false);
+              setLayoutRevision((v) => v + 1);
+            }}
+            foldLeaves={foldLeaves}
+            onToggleFoldLeaves={() => {
+              setFoldLeaves((prev) => !prev);
+              setExpandedClusterIds(new Set());
+              setLayoutRevision((v) => v + 1);
+            }}
+            foldedLeafCount={foldedGraph.foldedLeafCount}
+            components={connectedComponents}
+            selectedComponentId={selectedComponentId}
+            onSelectComponentId={(id) => {
+              setSelectedComponentId(id);
+              setLayoutRevision((v) => v + 1);
+            }}
             visibleNodes={visibleNodes}
             visibleEdgeCount={visibleEdges.length}
             selectedNodeId={selectedNodeId}
@@ -666,21 +873,49 @@ export function XBlueGraphPage({
           <div className="flex flex-1 min-h-0 overflow-hidden">
             {(() => {
               const canvasPaneContent = (
-                <div className="flex flex-col flex-1 min-h-0 h-full gap-2.5 overflow-hidden">
-                  <GraphPatternBar
-                    subgraph={activeSubgraph}
-                    onSubgraphChange={setActiveSubgraph}
-                    fallbackNodeTypes={distinctTypes}
-                    fallbackEdgeTypes={knownLinkTypes}
-                    loading={loading}
-                    onApplyPattern={(pat) => void handleApplyPattern(pat)}
-                    onResetPattern={handleResetPattern}
-                  />
+                <div className="flex flex-col flex-1 min-h-0 h-full gap-2 overflow-hidden">
+                  {patternOpen && (
+                    <GraphPatternBar
+                      subgraph={activeSubgraph}
+                      onSubgraphChange={handleSubgraphChange}
+                      fallbackNodeTypes={distinctTypes}
+                      fallbackEdgeTypes={knownLinkTypes}
+                      loading={loading}
+                      hideSubgraphSelect
+                      onApplyPattern={(pat) => void handleApplyPattern(pat)}
+                      onResetPattern={handleResetPattern}
+                    />
+                  )}
 
                   <Card className="flex-1 min-h-0 p-0 overflow-hidden relative flex flex-col">
+                    {layoutMode === "EGO" && canvasNodes.length > 0 && (
+                      <div
+                        data-testid="graph-ego-banner"
+                        className="absolute left-3 top-3 z-10 inline-flex items-center gap-2 rounded-md border border-xblue/35 bg-card/95 backdrop-blur-xs px-2.5 py-1 text-[11px] shadow-xs"
+                      >
+                        <Focus className="h-3.5 w-3.5 text-xblue shrink-0" />
+                        <span className="text-foreground font-medium">
+                          {tx(
+                            `2 跳邻域聚焦 · 显示 ${canvasNodes.length} / ${componentScopedGraph.nodes.length} 节点`,
+                            `2-Hop Focus · Showing ${canvasNodes.length} / ${componentScopedGraph.nodes.length}`
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLayoutMode("CLUSTER");
+                            setLayoutRevision((v) => v + 1);
+                          }}
+                          className="text-xblue hover:underline font-medium cursor-pointer"
+                        >
+                          {tx("查看全景", "Full Graph")}
+                        </button>
+                      </div>
+                    )}
                     <SigmaCanvas
-                      nodes={visibleNodes}
-                      edges={visibleEdges}
+                      nodes={canvasNodes}
+                      edges={canvasEdges}
+                      allDistinctTypes={distinctTypes}
                       selectedNodeId={selectedNodeId}
                       highlightedPathIds={highlightedPathIds}
                       colorMode={colorMode}
@@ -688,17 +923,21 @@ export function XBlueGraphPage({
                       algoMode={algoMode}
                       algoEntries={algoEntries}
                       fa2Running={fa2Running}
+                      layoutMode={layoutMode}
+                      anchorNodeId={egoScopedGraph.anchorId}
+                      layoutRevision={layoutRevision}
                       isDark={isDark}
                       onSelectNode={handleSelectNode}
                       onExpandNode={(id) => void handleExpandOneHop(id)}
                       onSetPathEndpoint={(role, nodeId) => {
+                        if (isLeafClusterNodeId(nodeId)) return;
                         if (role === "from") setPresetPathFrom(nodeId);
                         else setPresetPathTo(nodeId);
                         setSideTab("path");
                         setInspectorOpen(true);
                       }}
                     />
-                    {visibleNodes.length === 0 && !loading && (
+                    {canvasNodes.length === 0 && !loading && (
                       <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-xs text-muted-foreground">
                         {tx("暂无业务节点", "No business nodes")}
                       </div>
@@ -709,6 +948,10 @@ export function XBlueGraphPage({
                       distinctTypes={distinctTypes}
                       algoMode={algoMode}
                       algoEntries={algoEntries}
+                      activeTypeFilter={typeFilter}
+                      onToggleTypeFilter={(t) =>
+                        setTypeFilter((prev) => (prev === t ? "" : t))
+                      }
                       isDark={isDark}
                     />
                     <CanvasEdgeToggle
@@ -790,10 +1033,10 @@ export function XBlueGraphPage({
                                       }
                                       data-testid={`summary-type-pill-${facet.typeName}`}
                                       className={cn(
-                                        "w-full flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-left transition-colors cursor-pointer",
+                                        "w-full flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left transition-colors cursor-pointer",
                                         active
                                           ? "border-xblue bg-xblue-soft text-xblue font-medium"
-                                          : "border-border bg-background hover:bg-muted/50"
+                                          : "border-border bg-background hover:bg-hover-bg"
                                       )}
                                     >
                                       <span className="inline-flex items-center gap-1.5 truncate">
@@ -862,7 +1105,7 @@ export function XBlueGraphPage({
                                           "cursor-pointer transition-colors",
                                           rowActive
                                             ? "bg-xblue-soft/60 text-xblue font-medium"
-                                            : "hover:bg-muted/40"
+                                            : "hover:bg-hover-bg"
                                         )}
                                       >
                                         <td className="px-2.5 py-1.5 font-mono-tech whitespace-nowrap">
@@ -932,7 +1175,7 @@ export function XBlueGraphPage({
                   panes={[
                     {
                       id: "canvas",
-                      defaultSize: inspectorOpen ? 70 : 100,
+                      defaultSize: inspectorOpen ? 79 : 100,
                       minSize: 40,
                       handleTestId: "resizable-handle-right",
                       className: inspectorOpen ? "pr-1" : undefined,
@@ -942,8 +1185,11 @@ export function XBlueGraphPage({
                       ? [
                           {
                             id: "inspector",
-                            defaultSize: 30,
-                            minSize: 18,
+                            defaultSize: 21,
+                            defaultPx: 280,
+                            minSize: 16,
+                            minPx: 280,
+                            maxSize: 42,
                             className: "pl-1",
                             children: (
                               <Card className="h-full min-h-0 p-3 flex flex-col gap-3 overflow-hidden">
@@ -980,18 +1226,105 @@ export function XBlueGraphPage({
                                 />
 
                                 <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
-                                  {sideTab === "inspector" && (
-                                    <NodeInspector
-                                      node={selectedNode}
-                                      selectedMetric={activeMetric}
-                                      onSelectMetric={(m) =>
-                                        setActiveMetric((prev) =>
-                                          prev === m ? null : m
-                                        )
-                                      }
-                                      onExpandOneHop={handleExpandOneHop}
-                                    />
-                                  )}
+                                  {sideTab === "inspector" &&
+                                    (selectedCluster ? (
+                                      <div
+                                        className="space-y-3 text-xs"
+                                        data-testid="leaf-cluster-inspector"
+                                      >
+                                        <div className="rounded-md border border-xblue/35 bg-xblue-soft/35 p-3 space-y-2">
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="font-semibold flex items-center gap-1.5 text-foreground">
+                                              <Layers className="h-3.5 w-3.5 text-xblue" />
+                                              {translateNodeTypeLabel(
+                                                selectedCluster.typeName,
+                                                isZh
+                                              )}{" "}
+                                              ×{selectedCluster.members.length}
+                                            </span>
+                                            <Badge variant="outline">
+                                              {translateEdgeTypeLabel(
+                                                selectedCluster.linkType,
+                                                isZh
+                                              )}
+                                            </Badge>
+                                          </div>
+                                          <p className="text-[11px] text-muted-foreground leading-relaxed">
+                                            {tx(
+                                              "高扇出同类叶节点已自动折叠以保持画布清爽，可在此查阅明细或展开全部节点。",
+                                              "High-fanout homogeneous leaf nodes are collapsed for clarity. Inspect members below or expand them on the canvas."
+                                            )}
+                                          </p>
+                                          <Button
+                                            type="button"
+                                            variant="primary"
+                                            size="sm"
+                                            className="w-full"
+                                            data-testid="expand-leaf-cluster-btn"
+                                            onClick={() => {
+                                              setExpandedClusterIds((prev) => {
+                                                const next = new Set(prev);
+                                                next.add(
+                                                  selectedCluster.clusterId
+                                                );
+                                                return next;
+                                              });
+                                              setSelectedNodeId(
+                                                selectedCluster.parentId
+                                              );
+                                              setLayoutRevision((v) => v + 1);
+                                            }}
+                                          >
+                                            <Expand className="h-3.5 w-3.5" />
+                                            {tx(
+                                              `在画布展开 ${selectedCluster.members.length} 个节点`,
+                                              `Expand ${selectedCluster.members.length} Nodes`
+                                            )}
+                                          </Button>
+                                        </div>
+
+                                        <div className="space-y-1">
+                                          <div className="text-[11px] font-semibold text-muted-foreground">
+                                            {tx("成员列表", "Members")} (
+                                            {selectedCluster.members.length})
+                                          </div>
+                                          <div className="space-y-1 max-h-[380px] overflow-y-auto pr-0.5">
+                                            {selectedCluster.members
+                                              .slice(0, 100)
+                                              .map((member) => (
+                                                <button
+                                                  key={member.id}
+                                                  type="button"
+                                                  onClick={() =>
+                                                    handleSelectNode(member.id)
+                                                  }
+                                                  className="w-full flex items-center justify-between gap-2 rounded-md border border-border/80 bg-background px-2.5 py-1.5 text-left hover:border-xblue hover:bg-xblue-soft-hover transition-colors cursor-pointer"
+                                                >
+                                                  <span className="truncate font-medium text-foreground">
+                                                    {member.title}
+                                                  </span>
+                                                  {member.node_key && (
+                                                    <span className="font-mono-tech text-[10px] text-muted-foreground shrink-0">
+                                                      {member.node_key}
+                                                    </span>
+                                                  )}
+                                                </button>
+                                              ))}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <NodeInspector
+                                        node={selectedNode}
+                                        selectedMetric={activeMetric}
+                                        onSelectMetric={(m) =>
+                                          setActiveMetric((prev) =>
+                                            prev === m ? null : m
+                                          )
+                                        }
+                                        onExpandOneHop={handleExpandOneHop}
+                                      />
+                                    ))}
 
                                   {sideTab === "neighbors" && (
                                     <NeighborExpand
@@ -1077,38 +1410,78 @@ export function XBlueGraphPage({
             hideColorModeControls
           />
 
-          <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-12 gap-3 overflow-hidden">
-            <Card className="lg:col-span-8 flex-1 min-h-0 p-0 overflow-hidden relative flex flex-col">
-              <SigmaCanvas
-                nodes={hyperCanvasNodes}
-                edges={hyperCanvasEdges}
-                selectedNodeId={hyperSelectedId}
-                highlightedPathIds={[]}
-                colorMode="TYPE"
-                colorMetricKey="weight"
-                algoMode="NONE"
-                algoEntries={[]}
-                fa2Running={hyperFa2Running}
-                isDark={isDark}
-                testId="hypergraph-sigma-canvas"
-                onSelectNode={(id) => setHyperSelectedId(id)}
-              />
-              {hyperCanvasNodes.length === 0 && !loading && (
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-xs text-muted-foreground">
-                  {tx("暂无匹配超图节点", "No matching hypergraph nodes")}
-                </div>
-              )}
-              <AlgoLegend
-                colorMode="TYPE"
-                colorMetricKey="weight"
-                distinctTypes={hyperDistinctTypes}
-                algoMode="NONE"
-                algoEntries={[]}
-                isDark={isDark}
-              />
-            </Card>
-
-            <Card className="lg:col-span-4 h-full min-h-0 p-3.5 flex flex-col gap-3 overflow-y-auto text-xs">
+          <div className="flex flex-1 min-h-0 overflow-hidden">
+            <ResizableWorkspace
+              storageKey="axpoint.layout.hypergraph"
+              panes={[
+                {
+                  id: "canvas",
+                  defaultSize: hyperInspectorOpen ? 79 : 100,
+                  minSize: 40,
+                  handleTestId: "resizable-handle-right",
+                  className: hyperInspectorOpen ? "pr-1" : undefined,
+                  children: (
+                    <Card className="flex-1 min-h-0 h-full p-0 overflow-hidden relative flex flex-col">
+                      <SigmaCanvas
+                        nodes={hyperCanvasNodes}
+                        edges={hyperCanvasEdges}
+                        allDistinctTypes={hyperDistinctTypes}
+                        selectedNodeId={hyperSelectedId}
+                        highlightedPathIds={[]}
+                        colorMode="TYPE"
+                        colorMetricKey="weight"
+                        algoMode="NONE"
+                        algoEntries={[]}
+                        fa2Running={hyperFa2Running}
+                        isDark={isDark}
+                        testId="hypergraph-sigma-canvas"
+                        onSelectNode={(id) => setHyperSelectedId(id)}
+                      />
+                      {hyperCanvasNodes.length === 0 && !loading && (
+                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-xs text-muted-foreground">
+                          {tx("暂无匹配超图节点", "No matching hypergraph nodes")}
+                        </div>
+                      )}
+                      <AlgoLegend
+                        colorMode="TYPE"
+                        colorMetricKey="weight"
+                        distinctTypes={hyperDistinctTypes}
+                        algoMode="NONE"
+                        algoEntries={[]}
+                        activeTypeFilter={hyperTypeFilter}
+                        onToggleTypeFilter={(t) =>
+                          setHyperTypeFilter((prev) => (prev === t ? "" : t))
+                        }
+                        isDark={isDark}
+                      />
+                      <CanvasEdgeToggle
+                        side="right"
+                        open={hyperInspectorOpen}
+                        topOffsetClass="top-3"
+                        collapsedLabel={tx("详情", "Details")}
+                        label={
+                          hyperInspectorOpen
+                            ? tx("收起详情面板", "Collapse panel")
+                            : tx("展开详情面板", "Expand panel")
+                        }
+                        testId="hypergraph-inspector-edge-toggle-btn"
+                        onToggle={() => setHyperInspectorOpen((v) => !v)}
+                      />
+                    </Card>
+                  ),
+                },
+                ...(hyperInspectorOpen
+                  ? [
+                      {
+                        id: "inspector",
+                        defaultSize: 21,
+                        defaultPx: 280,
+                        minSize: 16,
+                        minPx: 280,
+                        maxSize: 42,
+                        className: "pl-1",
+                        children: (
+                          <Card className="h-full min-h-0 p-3 flex flex-col gap-3 overflow-y-auto text-xs">
               <div className="flex items-center justify-between border-b border-border pb-2 shrink-0">
                 <span className="font-semibold flex items-center gap-1.5">
                   <FileText className="h-3.5 w-3.5 text-xblue" />
@@ -1163,7 +1536,7 @@ export function XBlueGraphPage({
                               key={`${he.id}-${idx}`}
                               type="button"
                               onClick={() => setHyperSelectedId(peerId)}
-                              className="w-full text-left rounded-md border border-border/80 bg-background p-2.5 space-y-1 hover:border-xblue hover:bg-xblue-soft/20 transition-colors cursor-pointer"
+                              className="w-full text-left rounded-md border border-border/80 bg-background p-2.5 space-y-1 hover:border-xblue hover:bg-xblue-soft-hover transition-colors cursor-pointer"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="font-medium truncate">
@@ -1187,6 +1560,12 @@ export function XBlueGraphPage({
                 </div>
               )}
             </Card>
+                        ),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
           </div>
         </div>
       )}

@@ -816,7 +816,7 @@ export function ImConnectorPanel({
                   <tr
                     key={row.id}
                     data-testid={`im-binding-row-${row.id}`}
-                    className="hover:bg-muted/20"
+                    className="hover:bg-hover-bg"
                   >
                     <td className="px-4 py-2.5 whitespace-nowrap">
                       <Badge variant="outline">{tEnum(row.platform)}</Badge>

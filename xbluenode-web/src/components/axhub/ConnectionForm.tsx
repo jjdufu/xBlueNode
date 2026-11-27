@@ -657,7 +657,7 @@ export function ConnectionForm({
             return (
               <div
                 key={conn.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-muted/35 transition-colors"
+                className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-hover-bg transition-colors"
                 data-testid={`connection-card-${conn.name}`}
               >
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -714,7 +714,7 @@ export function ConnectionForm({
                     size="sm"
                     disabled={testingId === conn.id}
                     onClick={() => void handleTest(conn)}
-                    className="text-xblue hover:text-xblue hover:bg-xblue-soft/70"
+                    className="text-xblue hover:text-xblue hover:bg-xblue-soft-hover"
                     data-testid={`test-connection-btn-${conn.name}`}
                   >
                     {testingId === conn.id ? (
@@ -731,7 +731,7 @@ export function ConnectionForm({
                       variant="ghost"
                       size="sm"
                       onClick={() => void handleDiscover(conn)}
-                      className="text-xblue hover:text-xblue hover:bg-xblue-soft/70"
+                      className="text-xblue hover:text-xblue hover:bg-xblue-soft-hover"
                       data-testid={`discover-connection-btn-${conn.name}`}
                     >
                       <Compass className="h-3 w-3" />
@@ -812,10 +812,10 @@ export function ConnectionForm({
                             type="button"
                             onClick={() => setSelectedType(spec.connector_type)}
                             data-testid={`connector-type-option-${spec.connector_type}`}
-                            className={`rounded border px-2 py-1 text-[11px] font-mono-tech transition-colors cursor-pointer ${
+                            className={`rounded-md border px-2 py-1 text-[11px] font-mono-tech transition-colors cursor-pointer ${
                               selected
                                 ? "border-xblue bg-xblue-soft text-xblue font-medium"
-                                : "border-border bg-background text-foreground hover:bg-muted"
+                                : "border-border bg-background text-foreground hover:bg-hover-bg"
                             }`}
                           >
                             {spec.display_name}

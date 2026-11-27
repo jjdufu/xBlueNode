@@ -706,9 +706,11 @@ export function AxSimPage() {
                 panes={[
                   {
                     id: "controls",
-                    defaultSize: 38,
-                    minSize: 24,
-                    maxSize: 55,
+                    defaultSize: 24,
+                    defaultPx: 310,
+                    minSize: 18,
+                    minPx: 290,
+                    maxSize: 48,
                     collapsible: true,
                     handleTestId: "resizable-handle-left",
                     className: "pr-1.5 overflow-y-auto",
@@ -867,8 +869,8 @@ export function AxSimPage() {
                   },
                   {
                     id: "canvas",
-                    defaultSize: 62,
-                    minSize: 38,
+                    defaultSize: 76,
+                    minSize: 45,
                     className: "pl-1.5 overflow-y-auto",
                     children: (
                       <div className="space-y-4">

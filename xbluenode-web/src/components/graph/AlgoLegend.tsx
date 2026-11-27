@@ -1,11 +1,13 @@
+import { useMemo } from "react";
 import { useI18n } from "@/i18n";
 import { useTheme } from "@/lib/theme";
 import type { AlgoTopEntry } from "@/lib/api/xblue";
 import type { AlgoVisualMode } from "@/components/xbluegraph/AlgoPanel";
+import { cn } from "@/lib/utils";
 import {
+  buildTypeColorMap,
   DARK_TYPE_PALETTE,
   LIGHT_TYPE_PALETTE,
-  resolveNodeTypeColor,
   translateNodeTypeLabel,
   type GraphColorMode,
 } from "./SigmaCanvas";
@@ -16,6 +18,8 @@ export interface AlgoLegendProps {
   distinctTypes: string[];
   algoMode: AlgoVisualMode;
   algoEntries: AlgoTopEntry[];
+  activeTypeFilter?: string;
+  onToggleTypeFilter?: (typeName: string) => void;
   isDark?: boolean;
 }
 
@@ -25,12 +29,18 @@ export function AlgoLegend({
   distinctTypes,
   algoMode,
   algoEntries,
+  activeTypeFilter = "",
+  onToggleTypeFilter,
   isDark: isDarkProp,
 }: AlgoLegendProps) {
   const { isZh, tx } = useI18n();
   const { isDark: themeDark } = useTheme();
   const isDark = isDarkProp ?? themeDark;
   const palette = isDark ? DARK_TYPE_PALETTE : LIGHT_TYPE_PALETTE;
+  const typeColorMap = useMemo(
+    () => buildTypeColorMap(distinctTypes, isDark),
+    [distinctTypes, isDark]
+  );
 
   if (colorMode === "METRIC") {
     return (
@@ -106,29 +116,55 @@ export function AlgoLegend({
 
   return (
     <div
-      className="flex shrink-0 flex-wrap items-center gap-3 px-3 py-1.5 border-t border-border bg-card/80 text-[11px] text-muted-foreground"
+      className="flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto px-3 py-1.5 border-t border-border bg-card/80 text-[11px] text-muted-foreground"
       data-testid="algo-legend"
     >
-      <span className="font-medium text-foreground">
+      <span className="font-medium text-foreground shrink-0 whitespace-nowrap">
         {tx("图例", "Legend")}:
       </span>
       {distinctTypes.length === 0 ? (
-        <span>{tx("暂无类型", "No types")}</span>
+        <span className="shrink-0">{tx("暂无类型", "No types")}</span>
       ) : (
-        distinctTypes.map((t, idx) => (
-          <span
-            key={t}
-            className="inline-flex items-center gap-1.5 text-foreground/90"
-          >
+        distinctTypes.map((t) => {
+          const color = typeColorMap.get(t) ?? palette[0];
+          const selected = activeTypeFilter === t;
+          const faded = Boolean(activeTypeFilter) && !selected;
+          if (onToggleTypeFilter) {
+            return (
+              <button
+                key={t}
+                type="button"
+                onClick={() => onToggleTypeFilter(t)}
+                className={cn(
+                  "inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md px-2 py-0.5 transition-colors cursor-pointer",
+                  selected
+                    ? "bg-xblue-soft text-xblue font-medium border border-xblue/45 hover:bg-xblue-soft-hover"
+                    : faded
+                      ? "opacity-45 hover:opacity-100 hover:bg-hover-bg text-foreground/80"
+                      : "hover:bg-hover-bg hover:text-foreground text-foreground/90"
+                )}
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: color }}
+                />
+                <span>{translateNodeTypeLabel(t, isZh)}</span>
+              </button>
+            );
+          }
+          return (
             <span
-              className="h-2.5 w-2.5 rounded-full shrink-0"
-              style={{
-                backgroundColor: resolveNodeTypeColor(t, idx, isDark),
-              }}
-            />
-            <span>{translateNodeTypeLabel(t, isZh)}</span>
-          </span>
-        ))
+              key={t}
+              className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 text-foreground/90"
+            >
+              <span
+                className="h-2.5 w-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: color }}
+              />
+              <span>{translateNodeTypeLabel(t, isZh)}</span>
+            </span>
+          );
+        })
       )}
     </div>
   );

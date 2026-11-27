@@ -254,7 +254,7 @@ export function StudioAgentPackModal({
                 return (
                   <label
                     key={nt.name}
-                    className="flex items-center gap-2 rounded px-1.5 py-1 hover:bg-muted/60 cursor-pointer"
+                    className="flex items-center gap-2 rounded px-1.5 py-1 hover:bg-hover-bg cursor-pointer"
                   >
                     <input
                       type="checkbox"
@@ -291,7 +291,7 @@ export function StudioAgentPackModal({
                 return (
                   <label
                     key={m.name}
-                    className="flex items-center gap-2 rounded px-1.5 py-1 hover:bg-muted/60 cursor-pointer"
+                    className="flex items-center gap-2 rounded px-1.5 py-1 hover:bg-hover-bg cursor-pointer"
                   >
                     <input
                       type="checkbox"

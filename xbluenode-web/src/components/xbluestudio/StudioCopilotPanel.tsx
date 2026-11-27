@@ -430,7 +430,7 @@ export function StudioCopilotPanel({
             data-testid={`copilot-chip-${chip.key}`}
             disabled={!canEdit || running}
             onClick={() => setPrompt(chip.buildPrompt(focusTargetText, tx))}
-            className="rounded-full border border-border bg-muted/40 px-2.5 py-1 text-[11px] font-medium text-foreground hover:border-xblue hover:bg-xblue-soft hover:text-xblue transition-colors disabled:opacity-45 cursor-pointer"
+            className="rounded-md border border-border bg-card px-2.5 py-1 text-[11px] font-medium text-foreground hover:border-xblue hover:bg-xblue-soft hover:text-xblue transition-colors disabled:opacity-45 cursor-pointer"
           >
             {tx(chip.zh, chip.en)}
           </button>

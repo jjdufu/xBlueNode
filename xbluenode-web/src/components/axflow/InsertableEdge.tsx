@@ -150,7 +150,7 @@ export function InsertableEdge({
                     data?.onSelectEdge(data.edgeIndex);
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-mono-tech shadow-xs transition-colors cursor-pointer whitespace-nowrap",
+                    "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-mono-tech shadow-xs transition-colors cursor-pointer whitespace-nowrap",
                     selected
                       ? "border-xblue bg-xblue text-white"
                       : whenExpr

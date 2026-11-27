@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { Navigate, useSearchParams } from "react-router";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -13,7 +13,6 @@ import {
   ChevronUp,
   Code2,
   Database,
-  GitBranch,
   GitCompare,
   History,
   ListChecks,
@@ -61,7 +60,6 @@ import {
   Input,
   Modal,
   PageHeader,
-  SegmentedControl,
   Select,
   StatText,
   Switch,
@@ -71,7 +69,6 @@ import {
 import { ResizableWorkspace } from "@/components/ui/ResizableWorkspace";
 import { CanvasEdgeToggle } from "@/components/canvas/CanvasEdgeToggle";
 import { useCanvasHistory } from "@/components/canvas/useCanvasHistory";
-import { XBlueGraphPage } from "@/pages/XBlueGraphPage";
 import { cn } from "@/lib/utils";
 import { AiDraftWizard } from "@/components/xbluestudio/AiDraftWizard";
 import { CompetencySuiteModal } from "@/components/xbluestudio/CompetencySuiteModal";
@@ -98,7 +95,6 @@ import { StudioSubgraphBar } from "@/components/xbluestudio/StudioSubgraphBar";
 import { SubgraphMergeDialog } from "@/components/xbluestudio/SubgraphMergeDialog";
 import { VersionPanel } from "@/components/xbluestudio/VersionPanel";
 
-type StudioViewMode = "model" | "explorer";
 type InspectorTab = "basic" | "properties" | "rules" | "edge" | "mappings";
 type DockTab = "issues" | "nodes";
 
@@ -110,11 +106,11 @@ const EMPTY_DOC: SchemaDoc = {
 
 export function XBlueStudioPage() {
   const { tx, fmtNum } = useI18n();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const tabParam = searchParams.get("tab");
   const nodeParam = searchParams.get("node");
-  const studioMode: StudioViewMode =
-    tabParam === "explorer" || tabParam === "graph" ? "explorer" : "model";
+  const isLegacyExplorerRedirect =
+    tabParam === "explorer" || tabParam === "graph";
   const { can } = usePrincipal();
   const canEdit = can("STUDIO_EDIT");
   const canPublish = can("STUDIO_PUBLISH");
@@ -131,7 +127,7 @@ export function XBlueStudioPage() {
 
   const canvasHistory = useCanvasHistory<SchemaDoc>({
     currentDoc: workingDoc,
-    enabled: studioMode === "model" && canEdit,
+    enabled: !isLegacyExplorerRedirect && canEdit,
     limit: 50,
     onApplySnapshot: (snapshotDoc) => {
       setWorkingDoc(snapshotDoc);
@@ -146,7 +142,7 @@ export function XBlueStudioPage() {
 
   const [drafts, setDrafts] = useState<SchemaDraft[]>([]);
   const [activeDraft, setActiveDraft] = useState<SchemaDraft | null>(null);
-  const [draftTitle, setDraftTitle] = useState<string>("供应链建模演进草案");
+  const [draftTitle, setDraftTitle] = useState<string>("模型演进草案");
   const [changeSummary, setChangeSummary] = useState<string>("");
 
   const [versions, setVersions] = useState<SchemaVersionSummary[]>([]);
@@ -202,16 +198,6 @@ export function XBlueStudioPage() {
       setSelectedNodeName(nodeParam);
     }
   }, [nodeParam]);
-
-  const handleStudioModeChange = (nextMode: StudioViewMode) => {
-    const updated = new URLSearchParams(searchParams);
-    if (nextMode === "explorer") {
-      updated.set("tab", "explorer");
-    } else {
-      updated.delete("tab");
-    }
-    setSearchParams(updated, { replace: true });
-  };
 
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [conflictBanner, setConflictBanner] = useState<string | null>(null);
@@ -1693,6 +1679,10 @@ export function XBlueStudioPage() {
     </>
   );
 
+  if (isLegacyExplorerRedirect) {
+    return <Navigate to="/graph" replace />;
+  }
+
   return (
     <div
       className={cn(
@@ -1710,21 +1700,16 @@ export function XBlueStudioPage() {
         )}
         badges={
           <div className="flex items-center gap-3 pl-1">
-            {studioMode === "model" && (
-              <>
-                <StatText
-                  label={tx("类型", "Types")}
-                  value={workingDoc.node_types.length}
-                />
-                <span className="text-border">·</span>
-                <StatText
-                  label={tx("关系", "Relations")}
-                  value={workingDoc.edge_types.length}
-                />
-              </>
-            )}
-            {studioMode === "model" &&
-              activeSubgraphInfo?.is_dev_sandbox &&
+            <StatText
+              label={tx("类型", "Types")}
+              value={workingDoc.node_types.length}
+            />
+            <span className="text-border">·</span>
+            <StatText
+              label={tx("关系", "Relations")}
+              value={workingDoc.edge_types.length}
+            />
+            {activeSubgraphInfo?.is_dev_sandbox &&
               activeSubgraphInfo?.source_template_id && (
                 <Badge variant="xblue" data-testid="studio-trial-sandbox-badge">
                   {tx(
@@ -1733,30 +1718,10 @@ export function XBlueStudioPage() {
                   )}
                 </Badge>
               )}
-            <SegmentedControl<StudioViewMode>
-              value={studioMode}
-              onChange={handleStudioModeChange}
-              items={[
-                {
-                  key: "model",
-                  label: tx("模型设计", "Model"),
-                  icon: <Blocks className="h-3.5 w-3.5" />,
-                  testId: "studio-mode-model",
-                },
-                {
-                  key: "explorer",
-                  label: tx("图谱浏览", "Explorer"),
-                  icon: <GitBranch className="h-3.5 w-3.5" />,
-                  testId: "studio-mode-explorer",
-                },
-              ]}
-            />
           </div>
         }
         actions={
           <div ref={headerMenuRef} className="flex items-center flex-wrap gap-2">
-            {studioMode === "model" && (
-              <>
                 {canEdit && (
                   <div className="relative">
                     <Button
@@ -1778,7 +1743,7 @@ export function XBlueStudioPage() {
                             setHeaderMenu(null);
                             setFloatingCopilotOpen(true);
                           }}
-                          className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs hover:bg-muted cursor-pointer text-left"
+                          className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
                         >
                           <Sparkles className="h-3.5 w-3.5 text-xblue" />
                           <span>{tx("AI 诊断与改写", "AI Diagnostics")}</span>
@@ -1790,7 +1755,7 @@ export function XBlueStudioPage() {
                             setHeaderMenu(null);
                             setAiWizardOpen(true);
                           }}
-                          className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs hover:bg-muted cursor-pointer text-left"
+                          className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
                         >
                           <Sparkles className="h-3.5 w-3.5 text-xblue" />
                           <span>{tx("AI 草案生成", "AI Draft")}</span>
@@ -1802,7 +1767,7 @@ export function XBlueStudioPage() {
                             setHeaderMenu(null);
                             setKnowledgeCandidatesOpen(true);
                           }}
-                          className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs hover:bg-muted cursor-pointer text-left"
+                          className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
                         >
                           <BookOpenCheck className="h-3.5 w-3.5 text-xblue" />
                           <span>{tx("知识建点候选", "KG Candidates")}</span>
@@ -1832,7 +1797,7 @@ export function XBlueStudioPage() {
                           setHeaderMenu(null);
                           setSpecOverviewOpen(true);
                         }}
-                        className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs hover:bg-muted cursor-pointer text-left"
+                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
                       >
                         <BookOpen className="h-3.5 w-3.5 text-xblue" />
                         <span>{tx("模型规格书", "Spec Doc")}</span>
@@ -1844,7 +1809,7 @@ export function XBlueStudioPage() {
                           setHeaderMenu(null);
                           setCompetencyModalOpen(true);
                         }}
-                        className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs hover:bg-muted cursor-pointer text-left"
+                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
                       >
                         <ListChecks className="h-3.5 w-3.5 text-xblue" />
                         <span>{tx("能力验收", "Competency QA")}</span>
@@ -1856,7 +1821,7 @@ export function XBlueStudioPage() {
                           setHeaderMenu(null);
                           setVersionPanelOpen(true);
                         }}
-                        className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs hover:bg-muted cursor-pointer text-left"
+                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
                       >
                         <History className="h-3.5 w-3.5" />
                         <span>{tx("版本历史", "Versions")}</span>
@@ -1868,7 +1833,7 @@ export function XBlueStudioPage() {
                           setHeaderMenu(null);
                           setDomainDrawerOpen(true);
                         }}
-                        className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs hover:bg-muted cursor-pointer text-left"
+                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
                       >
                         <Code2 className="h-3.5 w-3.5 text-xblue" />
                         <span>{tx("领域接口", "Domain API")}</span>
@@ -1881,7 +1846,7 @@ export function XBlueStudioPage() {
                           setAppDrawerFilterNode(null);
                           setAppDrawerOpen(true);
                         }}
-                        className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs hover:bg-muted cursor-pointer text-left"
+                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
                       >
                         <Blocks className="h-3.5 w-3.5 text-xblue" />
                         <span>{tx("应用包装", "Package App")}</span>
@@ -1928,17 +1893,10 @@ export function XBlueStudioPage() {
                       : tx("发布版本", "Publish")}
                   </Button>
                 )}
-              </>
-            )}
           </div>
         }
       />
       )}
-
-      {!isCanvasFullscreen && studioMode === "explorer" ? (
-        <XBlueGraphPage embedded />
-      ) : (
-        <>
 
       {/* Condensed Single-Row Subgraph & Draft Context Bar */}
       {!isCanvasFullscreen && (
@@ -2075,7 +2033,7 @@ export function XBlueStudioPage() {
             panes={[
               {
                 id: "canvas",
-                defaultSize: !isCanvasFullscreen && inspectorOpen ? 68 : 100,
+                defaultSize: !isCanvasFullscreen && inspectorOpen ? 77 : 100,
                 minSize: 35,
                 handleTestId: "resizable-handle-right",
                 className:
@@ -2086,9 +2044,11 @@ export function XBlueStudioPage() {
                 ? [
                     {
                       id: "inspector",
-                      defaultSize: 34,
-                      minSize: 22,
-                      minPx: 336,
+                      defaultSize: 23,
+                      defaultPx: 320,
+                      minSize: 18,
+                      minPx: 300,
+                      maxSize: 45,
                       className: "pl-1",
                       children: (
                         <Card className="w-full h-full min-h-0 p-3 flex flex-col gap-2.5 overflow-hidden">
@@ -2115,7 +2075,7 @@ export function XBlueStudioPage() {
             ) : (
               <Card
                 data-testid="studio-fs-inspector-drawer"
-                className="fixed right-4 top-14 bottom-4 z-45 w-[356px] max-w-[calc(100vw-2rem)] p-3 flex flex-col gap-2.5 overflow-hidden backdrop-blur-md bg-card/92 shadow-2xl rounded-xl border border-border"
+                className="fixed right-4 top-14 bottom-4 z-45 w-[320px] max-w-[calc(100vw-2rem)] p-3 flex flex-col gap-2.5 overflow-hidden backdrop-blur-md bg-card/92 shadow-2xl rounded-xl border border-border"
               >
                 <div
                   onClick={() => setFsInspectorCollapsed(true)}
@@ -2162,7 +2122,7 @@ export function XBlueStudioPage() {
               ? tx("展开底部面板", "Expand bottom dock")
               : tx("收起底部面板", "Collapse bottom dock")
           }
-          className="flex items-center justify-between gap-2 bg-muted/25 hover:bg-muted/45 transition-colors px-3 py-1 cursor-pointer select-none"
+          className="flex items-center justify-between gap-2 bg-muted/25 hover:bg-hover-bg transition-colors px-3 py-1 cursor-pointer select-none"
         >
           <div className="flex flex-wrap items-center gap-2" role="tablist">
             <button
@@ -2179,7 +2139,7 @@ export function XBlueStudioPage() {
                 }
               }}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer",
+                "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer",
                 dockTab === "issues" && !dockCollapsed
                   ? "bg-xblue-soft text-xblue"
                   : "text-muted-foreground hover:text-foreground"
@@ -2245,7 +2205,7 @@ export function XBlueStudioPage() {
                 }
               }}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer",
+                "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer",
                 dockTab === "nodes" && !dockCollapsed
                   ? "bg-xblue-soft text-xblue"
                   : "text-muted-foreground hover:text-foreground"
@@ -2548,8 +2508,6 @@ export function XBlueStudioPage() {
             .catch(() => {});
         }}
       />
-        </>
-      )}
     </div>
   );
 }

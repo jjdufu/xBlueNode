@@ -315,7 +315,7 @@ export function RowPolicyEditor({
                 setTargetRef(datasets[0]?.id ?? "");
               }}
               className={cn(
-                "rounded px-2.5 py-1 text-xs font-medium cursor-pointer",
+                "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
                 targetKind === "DATASET"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground"
@@ -330,7 +330,7 @@ export function RowPolicyEditor({
                 setTargetRef(nodeTypes[0]?.name ?? "");
               }}
               className={cn(
-                "rounded px-2.5 py-1 text-xs font-medium cursor-pointer",
+                "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
                 targetKind === "NODE_TYPE"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground"
@@ -436,7 +436,7 @@ export function RowPolicyEditor({
                     "rounded-md border p-3 text-xs space-y-1.5 cursor-pointer transition-colors",
                     editingId === p.id
                       ? "border-xblue bg-xblue-soft/50"
-                      : "border-border hover:bg-muted/40"
+                      : "border-border hover:bg-hover-bg"
                   )}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -610,7 +610,7 @@ export function RowPolicyEditor({
                       type="button"
                       title={chip.hint}
                       onClick={() => appendChip(chip.token)}
-                      className="rounded border border-border bg-muted/50 hover:bg-muted px-1.5 py-0.5 text-[11px] font-mono-tech text-xblue cursor-pointer"
+                      className="rounded-md border border-border bg-muted/50 hover:bg-hover-bg px-1.5 py-0.5 text-[11px] font-mono-tech text-xblue cursor-pointer"
                     >
                       {chip.token}
                     </button>
@@ -772,7 +772,7 @@ export function RowPolicyEditor({
                     </tr>
                   ) : (
                     previewResult.rows.map((row, rIdx) => (
-                      <tr key={rIdx} className="hover:bg-muted/30">
+                      <tr key={rIdx} className="hover:bg-hover-bg">
                         {previewResult.columns.map((col) => (
                           <td
                             key={col.name}

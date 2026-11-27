@@ -9,8 +9,19 @@ import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import type { AlgoTopEntry, BlueNode } from "@/lib/api/xblue";
 import type { AlgoVisualMode } from "@/components/xbluegraph/AlgoPanel";
+import {
+  buildTypeColorMap,
+  computeGraphLayout,
+  DISTINCT_DARK_PALETTE,
+  DISTINCT_LIGHT_PALETTE,
+  isLeafClusterNodeId,
+  placeLabelsWithoutOverlap,
+  type GraphLayoutMode,
+  type LabelCandidate,
+} from "@/components/xbluegraph/graphLayout";
 
 export type GraphColorMode = "TYPE" | "METRIC" | "ALGO";
+export type { GraphLayoutMode };
 
 export interface CanvasEdge {
   id: string;
@@ -23,6 +34,8 @@ export interface CanvasEdge {
 export interface SigmaCanvasProps {
   nodes: BlueNode[];
   edges: CanvasEdge[];
+  /** Full unfiltered type list so type colors stay identical across filters and Ego mode. */
+  allDistinctTypes?: readonly string[];
   selectedNodeId: string | null;
   highlightedPathIds: string[];
   colorMode: GraphColorMode;
@@ -30,6 +43,9 @@ export interface SigmaCanvasProps {
   algoMode: AlgoVisualMode;
   algoEntries: AlgoTopEntry[];
   fa2Running: boolean;
+  layoutMode?: GraphLayoutMode;
+  anchorNodeId?: string | null;
+  layoutRevision?: number;
   isDark?: boolean;
   testId?: string;
   className?: string;
@@ -38,31 +54,9 @@ export interface SigmaCanvasProps {
   onSetPathEndpoint?: (role: "from" | "to", nodeId: string) => void;
 }
 
-export const LIGHT_TYPE_PALETTE = [
-  "#2563eb", // 0: Blue (Factory)
-  "#059669", // 1: Emerald (Warehouse)
-  "#d97706", // 2: Amber (Order)
-  "#7c3aed", // 3: Violet (Supplier / Line)
-  "#e11d48", // 4: Rose (WorkOrder / Store)
-  "#0891b2", // 5: Cyan (Machine / DOC)
-  "#ea580c", // 6: Orange (Sensor / ENTITY)
-  "#0d9488", // 7: Teal (Shipment)
-  "#c026d3", // 8: Fuchsia (Product)
-  "#4f46e5", // 9: Indigo (PARA)
-] as const;
-
-export const DARK_TYPE_PALETTE = [
-  "#3b82f6", // 0: Blue
-  "#10b981", // 1: Emerald
-  "#f59e0b", // 2: Amber
-  "#8b5cf6", // 3: Violet
-  "#fb7185", // 4: Rose
-  "#06b6d4", // 5: Cyan
-  "#f97316", // 6: Orange
-  "#2dd4bf", // 7: Teal
-  "#e879f9", // 8: Fuchsia
-  "#6366f1", // 9: Indigo
-] as const;
+export const LIGHT_TYPE_PALETTE = DISTINCT_LIGHT_PALETTE;
+export const DARK_TYPE_PALETTE = DISTINCT_DARK_PALETTE;
+export { buildTypeColorMap };
 
 const SEMANTIC_TYPE_SLOT: Readonly<Record<string, number>> = {
   factory: 0,
@@ -125,8 +119,15 @@ const NODE_TYPE_ZH_MAP: Readonly<Record<string, string>> = {
   substation: "变电站",
   feederline: "配电馈线",
   transformer: "主变压器",
+  disttransformer: "台区配变",
+  gridzonesummary: "供电分区汇总",
+  powerplant: "发电厂",
+  switchorder: "倒闸操作单",
   criticalload: "重点负荷用户",
   distributedgen: "分布式电源",
+  region: "区域",
+  sku: "商品SKU",
+  promotion: "促销活动",
 };
 
 const EDGE_TYPE_ZH_MAP: Readonly<Record<string, string>> = {
@@ -209,6 +210,7 @@ interface FallbackProjection {
 export function SigmaCanvas({
   nodes,
   edges,
+  allDistinctTypes,
   selectedNodeId,
   highlightedPathIds,
   colorMode,
@@ -216,6 +218,9 @@ export function SigmaCanvas({
   algoMode,
   algoEntries,
   fa2Running,
+  layoutMode = "CLUSTER",
+  anchorNodeId = null,
+  layoutRevision = 0,
   isDark: isDarkProp,
   testId = "xbluegraph-canvas",
   className,
@@ -229,10 +234,15 @@ export function SigmaCanvas({
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const labelOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const graph = useMemo(() => new Graph({ multi: true, type: "directed" }), []);
   const sigmaRef = useRef<Sigma | null>(null);
   const fa2Ref = useRef<FA2Layout | null>(null);
+  const hoveredNodeIdRef = useRef<string | null>(null);
+  const selectedNodeIdRef = useRef<string | null>(selectedNodeId);
+  const highlightedPathSetRef = useRef<Set<string>>(new Set(highlightedPathIds));
+  const drawOverlayLabelsRef = useRef<(() => void) | null>(null);
   const positionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const prevFingerprintRef = useRef<string>("");
   const drawFallbackRef = useRef<(() => void) | null>(null);
@@ -265,7 +275,10 @@ export function SigmaCanvas({
     selectRef.current = onSelectNode;
     expandRef.current = onExpandNode;
     isDarkRef.current = isDark;
-  }, [isDark, onExpandNode, onSelectNode]);
+    selectedNodeIdRef.current = selectedNodeId;
+    highlightedPathSetRef.current = new Set(highlightedPathIds);
+    drawOverlayLabelsRef.current?.();
+  }, [highlightedPathIds, isDark, onExpandNode, onSelectNode, selectedNodeId]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -289,10 +302,13 @@ export function SigmaCanvas({
     const palette = isDark ? DARK_TYPE_PALETTE : LIGHT_TYPE_PALETTE;
     const accentBlue = isDark ? "#3b82f6" : "#2563eb";
 
-    const distinctTypes = Array.from(
-      new Set(nodes.map((n) => n.type_name).filter(Boolean))
-    ).sort();
-    const typeIdxMap = new Map(distinctTypes.map((t, i) => [t, i]));
+    const distinctTypes =
+      allDistinctTypes && allDistinctTypes.length > 0
+        ? allDistinctTypes
+        : Array.from(
+            new Set(nodes.map((n) => n.type_name).filter(Boolean))
+          ).sort();
+    const typeColorMap = buildTypeColorMap(distinctTypes, isDark);
 
     const algoMap = new Map(algoEntries.map((e) => [e.node_id, e]));
     let maxScore = 0;
@@ -319,11 +335,17 @@ export function SigmaCanvas({
       const isSelected = n.id === selectedNodeId;
       const isInPath = pathSet.has(n.id);
       const isNeighbor = neighborIdSet.has(n.id);
+      const isCluster = isLeafClusterNodeId(n.id);
+      const clusterCount =
+        isCluster && typeof n.metrics?.count === "number" ? n.metrics.count : 0;
       const algoEntry = algoMap.get(n.id);
-      const typeIdx = typeIdxMap.get(n.type_name) ?? 0;
 
-      let baseSize = 6.5;
-      let color = resolveNodeTypeColor(n.type_name, typeIdx, isDark);
+      let baseSize = isCluster
+        ? Math.min(15, Math.round(9 + Math.log2(Math.max(2, clusterCount))))
+        : 7;
+      let color =
+        typeColorMap.get(n.type_name) ??
+        resolveNodeTypeColor(n.type_name, 0, isDark);
 
       if (colorMode === "METRIC" && colorMetricKey) {
         const val = n.metrics?.[colorMetricKey];
@@ -374,6 +396,7 @@ export function SigmaCanvas({
   }, [
     algoEntries,
     algoMode,
+    allDistinctTypes,
     colorMetricKey,
     colorMode,
     highlightedPathIds,
@@ -414,17 +437,21 @@ export function SigmaCanvas({
         highlighted: false,
       };
 
-      // Clean label: omit redundant suffix if title already contains node_key or if empty
+      // Compact label for collision-aware below-node pills; fullLabel shown on hover/selected
       const rawTitle = n.title.trim();
       const keySuffix =
-        n.node_key && !rawTitle.includes(n.node_key) ? ` (${n.node_key})` : "";
+        Boolean(n.node_key) && !rawTitle.includes(n.node_key)
+          ? ` (${n.node_key})`
+          : "";
       const fullLabel = `${rawTitle}${keySuffix}`;
-      const label =
-        fullLabel.length > 26 && n.id !== selectedNodeId
-          ? `${fullLabel.slice(0, 24)}…`
-          : fullLabel;
+      const isCluster = isLeafClusterNodeId(n.id);
+      const shortLabel =
+        isCluster || rawTitle.length <= 10
+          ? rawTitle
+          : `${rawTitle.slice(0, 9)}…`;
 
       const nodeLabelColor = isDark ? "#f4f4f5" : "#18181b";
+      const isPathNode = highlightedPathIds.includes(n.id);
 
       const attrs = {
         x,
@@ -432,8 +459,9 @@ export function SigmaCanvas({
         size: vis.size,
         color: vis.color,
         highlighted: vis.highlighted,
-        forceLabel: n.id === selectedNodeId || neighborIdSet.has(n.id),
-        label,
+        forceLabel: n.id === selectedNodeId || isPathNode || isCluster,
+        label: shortLabel,
+        fullLabel,
         labelColor: nodeLabelColor,
         nodeType: n.type_name,
       };
@@ -485,107 +513,55 @@ export function SigmaCanvas({
       }
     });
 
-    const fingerprint = `${nodes.length}:${edges.length}:${nodes[0]?.id ?? ""}`;
+    const effectiveAnchor = anchorNodeId ?? selectedNodeId;
+    const egoKey = layoutMode === "EGO" ? (effectiveAnchor ?? "") : "";
+    const fingerprint = `${layoutMode}:${layoutRevision}:${egoKey}:${nodes.length}:${edges.length}:${nodes[0]?.id ?? ""}:${nodes[nodes.length - 1]?.id ?? ""}`;
     if (
-      nodes.length > 1 &&
+      nodes.length >= 1 &&
       nodes.length <= 2500 &&
       prevFingerprintRef.current !== fingerprint
     ) {
       prevFingerprintRef.current = fingerprint;
-      const inferred = forceAtlas2.inferSettings(graph);
-      forceAtlas2.assign(graph, {
-        iterations: 100,
-        settings: {
-          ...inferred,
-          gravity: 0.25,
-          scalingRatio: 42,
-          barnesHutOptimize: true,
-          strongGravityMode: false,
-          slowDown: 2,
-        },
-      });
-
-      // Separate disconnected components into compact non-overlapping grid cells
-      const visited = new Set<string>();
-      const components: string[][] = [];
-      for (const nid of graph.nodes()) {
-        if (visited.has(nid)) continue;
-        const queue = [nid];
-        const comp: string[] = [];
-        visited.add(nid);
-        while (queue.length > 0) {
-          const cur = queue.shift();
-          if (!cur) break;
-          comp.push(cur);
-          for (const nb of graph.neighbors(cur)) {
-            if (!visited.has(nb)) {
-              visited.add(nb);
-              queue.push(nb);
-            }
-          }
+      const computed = computeGraphLayout(
+        nodes,
+        edges,
+        layoutMode,
+        effectiveAnchor
+      );
+      for (const [id, pos] of computed.entries()) {
+        if (graph.hasNode(id)) {
+          graph.setNodeAttribute(id, "x", pos.x);
+          graph.setNodeAttribute(id, "y", pos.y);
+          positionsRef.current.set(id, { x: pos.x, y: pos.y });
         }
-        components.push(comp);
       }
-
-      if (components.length > 1) {
-        components.sort((a, b) => b.length - a.length);
-        const cols = Math.max(2, Math.ceil(Math.sqrt(components.length)));
-        let cursorX = 0;
-        let cursorY = 0;
-        let rowMaxH = 0;
-        const cellGap = 140;
-
-        components.forEach((comp, cIdx) => {
-          let minX = Infinity;
-          let maxX = -Infinity;
-          let minY = Infinity;
-          let maxY = -Infinity;
-          for (const nid of comp) {
-            const nx = Number(graph.getNodeAttribute(nid, "x") ?? 0);
-            const ny = Number(graph.getNodeAttribute(nid, "y") ?? 0);
-            minX = Math.min(minX, nx);
-            maxX = Math.max(maxX, nx);
-            minY = Math.min(minY, ny);
-            maxY = Math.max(maxY, ny);
-          }
-          const spanW = Math.max(100, maxX - minX);
-          const spanH = Math.max(100, maxY - minY);
-          const ox = cursorX - minX;
-          const oy = cursorY - minY;
-          for (const nid of comp) {
-            const nx = Number(graph.getNodeAttribute(nid, "x") ?? 0);
-            const ny = Number(graph.getNodeAttribute(nid, "y") ?? 0);
-            graph.setNodeAttribute(nid, "x", nx + ox);
-            graph.setNodeAttribute(nid, "y", ny + oy);
-          }
-          rowMaxH = Math.max(rowMaxH, spanH);
-          if ((cIdx + 1) % cols === 0) {
-            cursorX = 0;
-            cursorY += rowMaxH + cellGap;
-            rowMaxH = 0;
-          } else {
-            cursorX += spanW + cellGap;
-          }
-        });
-      }
-
-      graph.forEachNode((id, attrs) => {
-        if (typeof attrs.x === "number" && typeof attrs.y === "number") {
-          positionsRef.current.set(id, { x: attrs.x, y: attrs.y });
+      if (sigmaRef.current) {
+        sigmaRef.current.resize(true);
+        sigmaRef.current.refresh();
+        if (nodes.length <= 1) {
+          sigmaRef.current.getCamera().setState({
+            x: 0.5,
+            y: 0.5,
+            ratio: 1,
+            angle: 0,
+          });
+        } else {
+          void sigmaRef.current.getCamera().reset({ duration: 200 });
         }
-      });
-    }
-
-    if (sigmaRef.current) {
+      }
+    } else if (sigmaRef.current) {
       sigmaRef.current.refresh();
     }
     drawFallbackRef.current?.();
   }, [
+    anchorNodeId,
     edges,
     graph,
     highlightedPathIds,
     isDark,
     isZh,
+    layoutMode,
+    layoutRevision,
     neighborIdSet,
     nodes,
     selectedNodeId,
@@ -624,13 +600,10 @@ export function SigmaCanvas({
         },
         settings: {
           itemSizesReference: "screen",
-          autoRescaleContent: "labels",
-          renderLabels: true,
+          autoRescaleContent: "nodes",
+          renderLabels: false,
           renderEdgeLabels: false,
-          labelDensity: 0.22,
-          labelGridCellSize: 80,
-          labelRenderedSizeThreshold: 6,
-          stagePadding: 48,
+          stagePadding: 68,
           allowInvalidContainer: true,
         },
       });
@@ -642,16 +615,168 @@ export function SigmaCanvas({
     setWebglReady(true);
     sigmaRef.current = sigma;
 
+    const drawOverlayLabels = () => {
+      const overlay = labelOverlayCanvasRef.current;
+      const inst = sigmaRef.current;
+      if (!overlay || !inst) return;
+      const w = container.offsetWidth;
+      const h = container.offsetHeight;
+      if (w <= 0 || h <= 0) return;
+
+      const dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
+      const targetW = Math.round(w * dpr);
+      const targetH = Math.round(h * dpr);
+      if (overlay.width !== targetW || overlay.height !== targetH) {
+        overlay.width = targetW;
+        overlay.height = targetH;
+      }
+
+      const ctx = overlay.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const dark = isDarkRef.current;
+      const hoveredId = hoveredNodeIdRef.current;
+      const selectedId = selectedNodeIdRef.current;
+      const pathSet = highlightedPathSetRef.current;
+
+      const fontRegular = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
+      const fontBold = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
+
+      const candidates: LabelCandidate[] = [];
+      graph.forEachNode((id, attrs) => {
+        const gx = Number(attrs.x ?? 0);
+        const gy = Number(attrs.y ?? 0);
+        const vp = inst.graphToViewport({ x: gx, y: gy });
+        if (
+          !Number.isFinite(vp.x) ||
+          !Number.isFinite(vp.y) ||
+          vp.x < -60 ||
+          vp.x > w + 60 ||
+          vp.y < -40 ||
+          vp.y > h + 40
+        ) {
+          return;
+        }
+        const isHovered = id === hoveredId;
+        const isSelected = id === selectedId;
+        const isPath = pathSet.has(id);
+        const isCluster = isLeafClusterNodeId(id);
+        const rawText = String(
+          isHovered || isSelected
+            ? (attrs.fullLabel ?? attrs.label ?? id)
+            : (attrs.label ?? id)
+        );
+        ctx.font = isHovered || isSelected || isCluster ? fontBold : fontRegular;
+        const textWidth = ctx.measureText(rawText).width;
+        const radius = Math.max(4, inst.scaleSize(Number(attrs.size ?? 7)));
+        const deg = graph.degree(id);
+        const priority = isHovered
+          ? 10000
+          : isSelected
+            ? 5000
+            : isPath
+              ? 3000
+              : isCluster
+                ? 2000 + deg
+                : deg;
+        candidates.push({
+          id,
+          text: rawText,
+          x: vp.x,
+          y: vp.y,
+          radius,
+          textWidth,
+          priority,
+          isPinned: isHovered,
+          isSelected,
+          isCluster,
+        });
+      });
+
+      const placed = placeLabelsWithoutOverlap(candidates, w, h);
+      const drawPill = (p: (typeof placed)[number]) => {
+        const pillRadius = 4;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(p.x + pillRadius, p.y);
+        ctx.lineTo(p.x + p.width - pillRadius, p.y);
+        ctx.quadraticCurveTo(p.x + p.width, p.y, p.x + p.width, p.y + pillRadius);
+        ctx.lineTo(p.x + p.width, p.y + p.height - pillRadius);
+        ctx.quadraticCurveTo(
+          p.x + p.width,
+          p.y + p.height,
+          p.x + p.width - pillRadius,
+          p.y + p.height
+        );
+        ctx.lineTo(p.x + pillRadius, p.y + p.height);
+        ctx.quadraticCurveTo(p.x, p.y + p.height, p.x, p.y + p.height - pillRadius);
+        ctx.lineTo(p.x, p.y + pillRadius);
+        ctx.quadraticCurveTo(p.x, p.y, p.x + pillRadius, p.y);
+        ctx.closePath();
+
+        if (p.isPinned) {
+          ctx.shadowColor = dark ? "rgba(0,0,0,0.45)" : "rgba(15,23,42,0.14)";
+          ctx.shadowBlur = 8;
+          ctx.shadowOffsetY = 2;
+        }
+        ctx.fillStyle = p.isPinned
+          ? dark
+            ? "rgba(24, 24, 27, 0.96)"
+            : "rgba(255, 255, 255, 0.97)"
+          : dark
+            ? "rgba(9, 9, 11, 0.82)"
+            : "rgba(255, 255, 255, 0.86)";
+        ctx.fill();
+
+        if (p.isPinned || p.isSelected || p.isCluster) {
+          ctx.shadowColor = "transparent";
+          ctx.lineWidth = p.isPinned ? 1.2 : 1;
+          ctx.strokeStyle = p.isPinned || p.isSelected
+            ? dark
+              ? "rgba(59, 130, 246, 0.75)"
+              : "rgba(37, 99, 235, 0.55)"
+            : dark
+              ? "rgba(161, 161, 170, 0.35)"
+              : "rgba(148, 163, 184, 0.45)";
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        ctx.font = p.isPinned || p.isSelected || p.isCluster ? fontBold : fontRegular;
+        ctx.fillStyle = dark ? "#f4f4f5" : "#18181b";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(p.text, p.centerX, p.centerY + 0.5);
+      };
+
+      // Draw regular/selected pills first, then hovered pill on top
+      for (const p of placed) {
+        if (!p.isPinned) drawPill(p);
+      }
+      for (const p of placed) {
+        if (p.isPinned) drawPill(p);
+      }
+    };
+
+    drawOverlayLabelsRef.current = drawOverlayLabels;
+    sigma.on("afterRender", drawOverlayLabels);
+
     let draggedNode: string | null = null;
     let isDragging = false;
 
-    sigma.on("enterNode", () => {
+    sigma.on("enterNode", ({ node }) => {
+      hoveredNodeIdRef.current = node;
+      drawOverlayLabels();
       if (!isDragging) {
         setCursorMode("grab");
       }
     });
 
     sigma.on("leaveNode", () => {
+      hoveredNodeIdRef.current = null;
+      drawOverlayLabels();
       if (!isDragging) {
         setCursorMode("default");
       }
@@ -732,7 +857,32 @@ export function SigmaCanvas({
       setContextMenu(null);
     });
 
+    // Observe container size changes (sidebar collapse, split-pane drag, summary drawer toggle)
+    // so Sigma's WebGL canvas & mouseLayer always match the viewport and re-center immediately.
+    let resizeRaf: number | null = null;
+    let lastW = container.offsetWidth;
+    let lastH = container.offsetHeight;
+    const ro = new ResizeObserver(() => {
+      const nextW = container.offsetWidth;
+      const nextH = container.offsetHeight;
+      if (nextW <= 0 || nextH <= 0) return;
+      if (nextW === lastW && nextH === lastH) return;
+      lastW = nextW;
+      lastH = nextH;
+      if (resizeRaf !== null) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = null;
+        if (!sigmaRef.current) return;
+        sigmaRef.current.resize(true);
+        sigmaRef.current.refresh();
+      });
+    });
+    ro.observe(container);
+
     return () => {
+      drawOverlayLabelsRef.current = null;
+      ro.disconnect();
+      if (resizeRaf !== null) cancelAnimationFrame(resizeRaf);
       if (fa2Ref.current) {
         fa2Ref.current.kill();
         fa2Ref.current = null;
@@ -742,7 +892,8 @@ export function SigmaCanvas({
     };
   }, [graph]);
 
-  // Manage ForceAtlas2 background layout worker
+  // Manage ForceAtlas2 background layout worker with span-calibrated repulsion
+  // so disconnected components relax cleanly instead of collapsing to the origin.
   useEffect(() => {
     if (!webglReady || !sigmaRef.current) return;
     if (fa2Ref.current) {
@@ -755,10 +906,14 @@ export function SigmaCanvas({
         const fa2 = new FA2Layout(graph, {
           settings: {
             ...inferred,
-            gravity: 0.12,
-            scalingRatio: 90,
+            linLogMode: true,
+            strongGravityMode: true,
+            gravity: 0.8,
+            scalingRatio: 40,
+            adjustSizes: true,
+            outboundAttractionDistribution: false,
             barnesHutOptimize: true,
-            strongGravityMode: false,
+            slowDown: 4,
           },
         });
         fa2.start();
@@ -897,8 +1052,19 @@ export function SigmaCanvas({
         const fillColor = String(attrs.color ?? "#2563eb");
         const isSel = id === selectedNodeId;
         const inPath = pathSet.has(id);
-        const isNeigh = neighborIdSet.has(id);
+        const isCluster = isLeafClusterNodeId(id);
         nextProjected.push({ id, title, x: px, y: py, r });
+
+        if (isCluster) {
+          ctx.save();
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = fillColor;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(px, py, r + 4, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
 
         if (isSel || inPath) {
           ctx.save();
@@ -924,7 +1090,7 @@ export function SigmaCanvas({
         }
 
         // Collision-aware label rendering with safe horizontal clamping
-        ctx.font = isSel ? "600 11px sans-serif" : "11px sans-serif";
+        ctx.font = isSel || isCluster ? "600 11px sans-serif" : "11px sans-serif";
         const textW = ctx.measureText(title).width;
         const clampedX = Math.max(
           textW / 2 + 8,
@@ -932,10 +1098,10 @@ export function SigmaCanvas({
         );
         const labelY = py + r + 13;
         const box = {
-          x1: clampedX - textW / 2 - 3,
-          y1: labelY - 11,
-          x2: clampedX + textW / 2 + 3,
-          y2: labelY + 3,
+          x1: clampedX - textW / 2 - 4,
+          y1: labelY - 12,
+          x2: clampedX + textW / 2 + 4,
+          y2: labelY + 4,
         };
         const collides = occupiedBoxes.some(
           (b) =>
@@ -947,7 +1113,7 @@ export function SigmaCanvas({
             )
         );
 
-        if (isSel || inPath || isNeigh || !collides) {
+        if (isSel || inPath || isCluster || !collides) {
           occupiedBoxes.push(box);
           ctx.fillStyle = isDark ? "#f4f4f5" : "#18181b";
           ctx.textAlign = "center";
@@ -997,6 +1163,8 @@ export function SigmaCanvas({
 
   const handleFitView = () => {
     if (sigmaRef.current) {
+      sigmaRef.current.resize(true);
+      sigmaRef.current.refresh();
       void sigmaRef.current.getCamera().reset({ duration: 220 });
     } else {
       fallbackZoomRef.current = 1;
@@ -1067,7 +1235,14 @@ export function SigmaCanvas({
       onContextMenu={(e) => e.preventDefault()}
     >
       {webglReady ? (
-        <div ref={containerRef} className={cn("w-full h-full", cursorClass)} />
+        <>
+          <div ref={containerRef} className={cn("w-full h-full", cursorClass)} />
+          <canvas
+            ref={labelOverlayCanvasRef}
+            className="pointer-events-none absolute inset-0 z-[2] w-full h-full"
+            data-testid="graph-label-overlay"
+          />
+        </>
       ) : (
         <canvas
           ref={fallbackCanvasRef}
@@ -1177,7 +1352,7 @@ export function SigmaCanvas({
 
       {/* Floating Viewport Controls (Zoom In / Zoom Out / Fit / Fullscreen) */}
       <div
-        className="absolute right-3 bottom-3 z-10 inline-flex items-center rounded-md border border-border bg-card/90 backdrop-blur-xs shadow-xs p-0.5"
+        className="absolute right-3 bottom-3 z-10 inline-flex items-center gap-0.5 rounded-md border border-border bg-card/95 backdrop-blur-xs shadow-xs p-0.5"
         data-testid="graph-viewport-controls"
       >
         <button
@@ -1185,7 +1360,7 @@ export function SigmaCanvas({
           onClick={handleZoomIn}
           title={tx("放大", "Zoom in")}
           aria-label={tx("放大", "Zoom in")}
-          className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg transition-colors cursor-pointer"
         >
           <ZoomIn className="h-3.5 w-3.5" />
         </button>
@@ -1194,7 +1369,7 @@ export function SigmaCanvas({
           onClick={handleZoomOut}
           title={tx("缩小", "Zoom out")}
           aria-label={tx("缩小", "Zoom out")}
-          className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg transition-colors cursor-pointer"
         >
           <ZoomOut className="h-3.5 w-3.5" />
         </button>
@@ -1203,7 +1378,7 @@ export function SigmaCanvas({
           onClick={handleFitView}
           title={tx("适应画布", "Fit view")}
           aria-label={tx("适应画布", "Fit view")}
-          className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg transition-colors cursor-pointer"
         >
           <LocateFixed className="h-3.5 w-3.5" />
         </button>
@@ -1216,7 +1391,7 @@ export function SigmaCanvas({
           aria-label={
             isFullscreen ? tx("退出全屏", "Exit fullscreen") : tx("全屏", "Fullscreen")
           }
-          className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg transition-colors cursor-pointer"
         >
           {isFullscreen ? (
             <Minimize2 className="h-3.5 w-3.5" />
@@ -1226,11 +1401,14 @@ export function SigmaCanvas({
         </button>
       </div>
 
-      {contextMenu && (onExpandNode || onSetPathEndpoint) && (
+      {contextMenu && (onExpandNode || onSetPathEndpoint) && (() => {
+        const maxMenuX = Math.max(8, (wrapperRef.current?.clientWidth ?? 480) - 204);
+        const maxMenuY = Math.max(8, (wrapperRef.current?.clientHeight ?? 400) - 148);
+        return (
         <div
           style={{
-            left: `${Math.max(8, Math.min(contextMenu.x, 420))}px`,
-            top: `${Math.max(8, Math.min(contextMenu.y, 380))}px`,
+            left: `${Math.max(8, Math.min(contextMenu.x, maxMenuX))}px`,
+            top: `${Math.max(8, Math.min(contextMenu.y, maxMenuY))}px`,
           }}
           className="absolute z-20 w-48 rounded-md border border-border bg-card shadow-lg p-1.5 text-xs space-y-1"
           data-testid="graph-context-menu"
@@ -1245,7 +1423,7 @@ export function SigmaCanvas({
                 onExpandNode(contextMenu.nodeId);
                 setContextMenu(null);
               }}
-              className="w-full text-left rounded px-2 py-1 hover:bg-muted cursor-pointer"
+              className="w-full text-left rounded-md px-2 py-1 hover:bg-hover-bg cursor-pointer"
             >
               {tx("展开 1 跳邻居", "Expand 1-Hop")}
             </button>
@@ -1258,7 +1436,7 @@ export function SigmaCanvas({
                   onSetPathEndpoint("from", contextMenu.nodeId);
                   setContextMenu(null);
                 }}
-                className="w-full text-left rounded px-2 py-1 hover:bg-muted cursor-pointer"
+                className="w-full text-left rounded-md px-2 py-1 hover:bg-hover-bg cursor-pointer"
               >
                 {tx("设为路径起点", "Set Path Start")}
               </button>
@@ -1268,14 +1446,15 @@ export function SigmaCanvas({
                   onSetPathEndpoint("to", contextMenu.nodeId);
                   setContextMenu(null);
                 }}
-                className="w-full text-left rounded px-2 py-1 hover:bg-muted text-xblue cursor-pointer"
+                className="w-full text-left rounded-md px-2 py-1 hover:bg-hover-bg text-xblue cursor-pointer"
               >
                 {tx("设为路径终点", "Set Path End")}
               </button>
             </>
           )}
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

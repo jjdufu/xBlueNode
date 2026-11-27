@@ -132,7 +132,7 @@ export function SchemaTree({
             disabled={loading}
             title={tx("刷新", "Refresh")}
             aria-label={tx("刷新", "Refresh")}
-            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer disabled:opacity-40"
+            className="rounded-md p-1 text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer disabled:opacity-40"
             data-testid="schema-tree-refresh-btn"
           >
             <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
@@ -184,7 +184,7 @@ export function SchemaTree({
                     }`}
                     data-testid={`schema-dataset-${ds.name}`}
                   >
-                    <div className="flex items-start justify-between gap-1.5 rounded-md px-2 py-1.5 hover:bg-muted/60 transition-colors">
+                    <div className="flex items-start justify-between gap-1.5 rounded-md px-2 py-1.5 hover:bg-hover-bg transition-colors">
                       <button
                         type="button"
                         title={ds.name}
@@ -224,7 +224,7 @@ export function SchemaTree({
                             onClick={() => onInsertIdentifier(ds.name)}
                             title={tx(`插入 ${ds.name}`, `Insert ${ds.name}`)}
                             data-testid={`schema-insert-${ds.name}`}
-                            className="rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                            className="rounded-md px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
                           >
                             <Plus className="h-3 w-3" />
                           </button>
@@ -235,7 +235,7 @@ export function SchemaTree({
                             onClick={() => onSelectForPivot(ds.name)}
                             title={tx(`透视 ${ds.name}`, `Pivot ${ds.name}`)}
                             data-testid={`schema-pivot-${ds.name}`}
-                            className="rounded px-1 py-0.5 text-[10px] text-xblue hover:bg-xblue-soft cursor-pointer"
+                            className="rounded-md px-1 py-0.5 text-[10px] text-xblue hover:bg-xblue-soft cursor-pointer"
                           >
                             <TableProperties className="h-3 w-3" />
                           </button>
@@ -254,7 +254,7 @@ export function SchemaTree({
                               onInsertIdentifier?.(col.column_name)
                             }
                             data-testid={`schema-col-${ds.name}-${col.column_name}`}
-                            className="flex w-full items-center justify-between gap-1 rounded px-1.5 py-1 text-left hover:bg-muted/60 cursor-pointer"
+                            className="flex w-full items-center justify-between gap-1 rounded-md px-1.5 py-1 text-left hover:bg-hover-bg cursor-pointer"
                           >
                             <div className="flex min-w-0 items-center gap-1.5">
                               <span className="truncate font-mono-tech text-[11px] text-foreground">
@@ -321,7 +321,7 @@ export function SchemaTree({
                     className="rounded-md"
                     data-testid={`schema-view-${view.name}`}
                   >
-                    <div className="flex items-center justify-between gap-1 rounded-md px-2 py-1.5 hover:bg-muted/60 transition-colors">
+                    <div className="flex items-center justify-between gap-1 rounded-md px-2 py-1.5 hover:bg-hover-bg transition-colors">
                       <button
                         type="button"
                         title={view.name}
@@ -344,7 +344,7 @@ export function SchemaTree({
                             type="button"
                             onClick={() => onInsertIdentifier(view.name)}
                             title={tx(`插入 ${view.name}`, `Insert ${view.name}`)}
-                            className="rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                            className="rounded-md px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
                           >
                             <Plus className="h-3 w-3" />
                           </button>
@@ -354,7 +354,7 @@ export function SchemaTree({
                             type="button"
                             onClick={() => onSelectForPivot(view.name)}
                             title={tx(`透视 ${view.name}`, `Pivot ${view.name}`)}
-                            className="rounded px-1 py-0.5 text-[10px] text-xblue hover:bg-xblue-soft cursor-pointer"
+                            className="rounded-md px-1 py-0.5 text-[10px] text-xblue hover:bg-xblue-soft cursor-pointer"
                           >
                             <TableProperties className="h-3 w-3" />
                           </button>
@@ -375,7 +375,7 @@ export function SchemaTree({
                             type="button"
                             title={`${view.name}.${col.name}`}
                             onClick={() => onInsertIdentifier?.(col.name)}
-                            className="flex w-full items-center justify-between gap-1 rounded px-1.5 py-1 text-left hover:bg-muted/60 cursor-pointer"
+                            className="flex w-full items-center justify-between gap-1 rounded-md px-1.5 py-1 text-left hover:bg-hover-bg cursor-pointer"
                           >
                             <span className="truncate font-mono-tech text-[11px] text-foreground">
                               {col.name}
@@ -419,7 +419,7 @@ export function SchemaTree({
                   title={live.alias}
                   onClick={() => onInsertIdentifier?.(live.alias)}
                   data-testid={`schema-live-${live.alias}`}
-                  className="flex w-full items-center justify-between gap-1 rounded-md px-2 py-1.5 text-left hover:bg-muted/60 transition-colors cursor-pointer"
+                  className="flex w-full items-center justify-between gap-1 rounded-md px-2 py-1.5 text-left hover:bg-hover-bg transition-colors cursor-pointer"
                 >
                   <div className="min-w-0">
                     <div className="truncate font-mono-tech text-[11px] font-medium text-foreground">

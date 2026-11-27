@@ -222,7 +222,7 @@ export function TemplateHubModal({
                       "w-full text-left rounded-md border p-3 space-y-1.5 transition-colors cursor-pointer",
                       active
                         ? "border-xblue bg-xblue-soft/45"
-                        : "border-border bg-background hover:bg-muted/40"
+                        : "border-border bg-background hover:bg-hover-bg"
                     )}
                   >
                     <div className="space-y-0.5">

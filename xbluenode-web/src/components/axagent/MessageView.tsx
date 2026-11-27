@@ -134,7 +134,7 @@ function ToolCallCardItem({
       <button
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-muted/70 transition-colors cursor-pointer"
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-hover-bg transition-colors cursor-pointer"
       >
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
           {expanded ? (

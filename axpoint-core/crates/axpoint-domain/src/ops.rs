@@ -787,6 +787,9 @@ pub struct SystemInfoResponse {
     pub data_root: String,
     /// Count of built-in industry template packs discovered on disk.
     pub template_packs_count: usize,
+    /// Whether one-click demo and showcase data loaders are enabled in this deployment.
+    #[serde(default)]
+    pub demo_enabled: bool,
 }
 
 /// Parameters for creating a `ax_template_installs` plan row in `OpsRepository`.

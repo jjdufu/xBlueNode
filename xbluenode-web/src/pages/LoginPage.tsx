@@ -217,7 +217,7 @@ export function LoginPage() {
             onClick={toggleLocale}
             aria-label={tx("切换语言", "Switch language")}
             title={tx("切换为 English", "Switch to 简体中文")}
-            className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
+            className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-hover-bg transition-colors cursor-pointer"
           >
             <Languages className="h-3.5 w-3.5 text-xblue" />
             <span className="font-mono-tech">{isZh ? "中文" : "EN"}</span>
@@ -378,7 +378,7 @@ export function LoginPage() {
               data-testid="pat-accordion-toggle"
               aria-expanded={patOpen}
               onClick={() => setPatOpen((prev) => !prev)}
-              className="w-full flex items-center justify-between rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors cursor-pointer"
+              className="w-full flex items-center justify-between rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-hover-bg transition-colors cursor-pointer"
             >
               <span className="flex items-center gap-1.5">
                 <KeyRound className="h-3.5 w-3.5 text-xblue" />

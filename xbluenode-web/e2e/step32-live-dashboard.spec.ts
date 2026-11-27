@@ -366,6 +366,23 @@ async function installDashboardRouteMocks(
       return;
     }
 
+    if (pathname === "/api/axops/system/info") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          version: "0.4.1",
+          env: "test",
+          tenant_id: "default",
+          uptime_s: 60,
+          data_root: "/tmp/data",
+          template_packs_count: 7,
+          demo_enabled: true,
+        }),
+      });
+      return;
+    }
+
     if (
       pathname === "/api/axops/demo/showcase/load" &&
       req.method() === "POST"
@@ -374,7 +391,15 @@ async function installDashboardRouteMocks(
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ loaded_subgraphs: ["power_grid", "supply_chain"] }),
+        body: JSON.stringify({
+          loaded_subgraphs: ["power_grid", "supply_chain"],
+          node_count: 324,
+          link_count: 552,
+          dataset_count: 4,
+          lake_total_rows: 145000,
+          metric_points_24h: 43200,
+          elapsed_ms: 1200,
+        }),
       });
       return;
     }
@@ -671,11 +696,15 @@ test("empty tenant keeps onboarding strip expanded by default and OPS_ADMIN show
   await expect(
     page.getByTestId("dashboard-onboarding-compact-toggle")
   ).toHaveCount(0);
+  await expect(page.getByTestId("dashboard-load-showcase-btn")).toHaveCount(0);
 
-  const showcaseBtn = page.getByTestId("dashboard-load-showcase-btn");
+  await page.goto("/ops?tab=demo");
+  const showcaseBtn = page.getByTestId("ops-load-showcase-btn");
   await expect(showcaseBtn).toBeVisible();
   await showcaseBtn.click();
+  await expect(page.getByTestId("ops-showcase-result")).toBeVisible();
 
+  await page.goto("/");
   await expect(page.getByTestId("pulse-kpi-value-nodes")).toHaveText("324");
   await expect(
     page.getByTestId("dashboard-onboarding-compact-toggle")

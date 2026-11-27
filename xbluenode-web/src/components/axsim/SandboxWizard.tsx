@@ -621,7 +621,7 @@ export function SandboxWizard({
                       setMenuOpen(false);
                       setConfirmResetOpen(true);
                     }}
-                    className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs hover:bg-muted cursor-pointer text-left"
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
                   >
                     <RotateCcw className="h-3.5 w-3.5 text-muted-foreground" />
                     <span>{tx("清空覆盖层", "Reset Overlay")}</span>
@@ -635,7 +635,7 @@ export function SandboxWizard({
                       setMenuOpen(false);
                       setConfirmDeleteOpen(true);
                     }}
-                    className="w-full flex items-center gap-2 rounded px-2.5 py-1.5 text-xs text-red-600 dark:text-red-400 hover:bg-red-500/10 cursor-pointer text-left"
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-red-600 dark:text-red-400 hover:bg-red-500/10 cursor-pointer text-left"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     <span>{tx("删除沙盘", "Delete Sandbox")}</span>
@@ -819,7 +819,7 @@ export function SandboxWizard({
                         key={t}
                         type="button"
                         onClick={() => toggleType(t)}
-                        className={`rounded px-2 py-1 text-[11px] font-mono-tech border transition-colors cursor-pointer ${
+                        className={`rounded-md px-2 py-1 text-[11px] font-mono-tech border transition-colors cursor-pointer ${
                           active
                             ? "border-xblue bg-xblue-soft text-xblue font-semibold"
                             : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -851,7 +851,7 @@ export function SandboxWizard({
                         key={lt}
                         type="button"
                         onClick={() => toggleLinkType(lt)}
-                        className={`rounded px-2 py-1 text-[11px] font-mono-tech border transition-colors cursor-pointer ${
+                        className={`rounded-md px-2 py-1 text-[11px] font-mono-tech border transition-colors cursor-pointer ${
                           active
                             ? "border-xblue bg-xblue-soft text-xblue font-semibold"
                             : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -927,10 +927,10 @@ export function SandboxWizard({
                         key={cand.id}
                         type="button"
                         onClick={() => toggleSeed(cand)}
-                        className={`rounded border px-2 py-1 text-[11px] cursor-pointer ${
+                        className={`rounded-md border px-2 py-1 text-[11px] cursor-pointer ${
                           picked
                             ? "border-xblue bg-xblue-soft text-xblue"
-                            : "border-border bg-background hover:bg-muted"
+                            : "border-border bg-background hover:bg-hover-bg"
                         }`}
                       >
                         [{cand.type_name}] {cand.title} ({cand.node_key})

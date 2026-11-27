@@ -1,23 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import {
   BookOpen,
   CheckCircle2,
   CopyPlus,
-  ExternalLink,
   Eye,
   Layers,
   Package,
-  Play,
   RefreshCw,
-  Rocket,
   Trash2,
 } from "lucide-react";
 import {
   axopsApi,
-  type DemoLoadResponse,
-  type DemoScenario,
   type TemplateConflictStrategy,
   type TemplateInstallRecord,
   type TemplateManifest,
@@ -25,7 +20,6 @@ import {
   type TemplateUninstallResponse,
 } from "@/lib/api/axops";
 import { xblueApi } from "@/lib/api/xblue";
-import { xblueviewApi } from "@/lib/api/xblueview";
 import { TemplateHubModal } from "@/components/dashboard/TemplateHubModal";
 import {
   Badge,
@@ -38,10 +32,7 @@ import {
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
-import {
-  DEMO_SCENARIO_SPECS,
-  TEMPLATE_CONFLICT_OPTIONS,
-} from "./constants";
+import { TEMPLATE_CONFLICT_OPTIONS } from "./constants";
 import { summarizeTemplatePlanConflicts } from "./logic";
 
 export interface TemplateGalleryProps {
@@ -57,9 +48,6 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
 
   const [templates, setTemplates] = useState<TemplateManifest[]>([]);
   const [installs, setInstalls] = useState<TemplateInstallRecord[]>([]);
-  const [existingDashboardSlugs, setExistingDashboardSlugs] = useState<
-    Set<string>
-  >(new Set());
   const [loading, setLoading] = useState(false);
 
   // Conflict strategy per pack
@@ -86,14 +74,6 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
   const [previewPackId, setPreviewPackId] = useState<string | null>(null);
   const [cloningPackId, setCloningPackId] = useState<string | null>(null);
 
-  // Demo scenario loading
-  const [loadingScenario, setLoadingScenario] = useState<DemoScenario | null>(
-    null
-  );
-  const [demoResults, setDemoResults] = useState<
-    Partial<Record<DemoScenario, DemoLoadResponse>>
-  >({});
-
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -101,25 +81,16 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [tplRes, instRes, dashRes] = await Promise.all([
+      const [tplRes, instRes] = await Promise.all([
         axopsApi.listTemplates(),
         canWrite
           ? axopsApi
               .listTemplateInstalls()
               .catch(() => ({ items: [] as TemplateInstallRecord[] }))
           : Promise.resolve({ items: [] as TemplateInstallRecord[] }),
-        xblueviewApi.listDashboards({ limit: 100 }).catch(() => ({
-          items: [],
-          next_cursor: null,
-        })),
       ]);
       setTemplates(Array.isArray(tplRes?.items) ? tplRes.items : []);
       setInstalls(Array.isArray(instRes?.items) ? instRes.items : []);
-      const slugs = new Set<string>();
-      for (const d of dashRes?.items ?? []) {
-        if (d.slug) slugs.add(d.slug);
-      }
-      setExistingDashboardSlugs(slugs);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -261,38 +232,6 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
     }
   };
 
-  const handleLoadDemo = async (scenario: DemoScenario) => {
-    setLoadingScenario(scenario);
-    setErrorMsg(null);
-    setNoticeMsg(null);
-    try {
-      const res = await axopsApi.loadDemoScenario(scenario);
-      setDemoResults((prev) => ({ ...prev, [scenario]: res }));
-      if (res.dashboard_slug) {
-        setExistingDashboardSlugs((prev) => {
-          const next = new Set(prev);
-          next.add(res.dashboard_slug);
-          return next;
-        });
-      }
-      setNoticeMsg(
-        tx(
-          `演示场景 ${scenario} 装载完成：写入 ${res.metric_points_written} 条时序点`,
-          `Demo scenario ${scenario} loaded: ${res.metric_points_written} metric points written`
-        )
-      );
-      await loadAll();
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : tx("装载演示场景失败", "Failed to load demo scenario")
-      );
-    } finally {
-      setLoadingScenario(null);
-    }
-  };
-
   const planSummary = summarizeTemplatePlanConflicts(activePlanRecord?.plan);
 
   return (
@@ -315,20 +254,13 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
         </div>
       )}
 
-      {/* 1. One-Click Demo Scenarios */}
-      <Card className="p-4 space-y-3" data-testid="demo-scenarios-section">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
-          <div className="space-y-0.5">
-            <div className="text-sm font-semibold flex items-center gap-2">
-              <Rocket className="h-4 w-4 text-xblue" />
-              {tx("全栈演示场景", "Full-Stack Demo Scenarios")}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {tx(
-                "自动安装行业模板包、刷新业务数据、写入 30 日历史时序回放并生成推演沙盘与驾驶舱。",
-                "Installs template packs, syncs datasets, replays 30-day telemetry, and provisions simulation scenarios and dashboards."
-              )}
-            </p>
+      {/* 1. Industry Template Packs */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <Package className="h-4 w-4 text-xblue" />
+            <span>{tx("行业标准模板包", "Industry Template Packs")}</span>
+            <Badge variant="outline">{fmtNum(templates.length, 0)}</Badge>
           </div>
           <Button
             type="button"
@@ -340,116 +272,6 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
             <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
             {tx("刷新", "Refresh")}
           </Button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {DEMO_SCENARIO_SPECS.map((spec) => {
-            const loaded = demoResults[spec.scenario];
-            const isRunning = loadingScenario === spec.scenario;
-            const targetSlug =
-              loaded?.dashboard_slug ?? spec.defaultDashboardSlug;
-            const isDashboardReady =
-              Boolean(loaded?.dashboard_slug) ||
-              existingDashboardSlugs.has(targetSlug);
-
-            return (
-              <Card
-                key={spec.scenario}
-                data-testid={`demo-card-${spec.scenario}`}
-                className="p-3.5 flex flex-col justify-between gap-3 bg-muted/15"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-foreground">
-                      {isZh ? spec.title : spec.enTitle}
-                    </span>
-                    <Badge variant="outline">
-                      {isZh ? spec.industry : spec.enIndustry}
-                    </Badge>
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {spec.nodeTypes.map((nt) => (
-                      <Badge key={nt} variant="neutral" className="text-[10px]">
-                        {nt}
-                      </Badge>
-                    ))}
-                  </div>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    {isZh ? spec.highlights : spec.enHighlights}
-                  </p>
-                </div>
-
-                <div className="space-y-2 pt-2 border-t border-border/70">
-                  {loaded && (
-                    <div
-                      data-testid={`demo-loaded-summary-${spec.scenario}`}
-                      className="rounded border border-xblue/35 bg-xblue-soft/60 p-2 text-[11px] space-y-1"
-                    >
-                      <div className="font-mono-tech text-xblue font-medium">
-                        {tx(
-                          `时序写入: ${fmtNum(loaded.metric_points_written, 0)} 点`,
-                          `Telemetry: ${fmtNum(loaded.metric_points_written, 0)} pts`
-                        )}
-                      </div>
-                      <Link
-                        to={`/view/${encodeURIComponent(loaded.dashboard_slug)}`}
-                        data-testid={`demo-dashboard-link-${spec.scenario}`}
-                        className="inline-flex items-center gap-1 font-medium text-xblue underline"
-                      >
-                        {tx("打开驾驶舱", "Open Dashboard")} (/view/
-                        {loaded.dashboard_slug})
-                        <ExternalLink className="h-3 w-3" />
-                      </Link>
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between gap-2">
-                    {isDashboardReady ? (
-                      <Link
-                        to={`/view/${encodeURIComponent(targetSlug)}`}
-                        className="text-[11px] font-mono-tech text-xblue hover:underline inline-flex items-center gap-1"
-                      >
-                        /view/{targetSlug}
-                        <ExternalLink className="h-2.5 w-2.5" />
-                      </Link>
-                    ) : (
-                      <Badge
-                        variant="outline"
-                        data-testid={`demo-dashboard-unavailable-${spec.scenario}`}
-                      >
-                        {tx("装载后可用", "Install to enable")}
-                      </Badge>
-                    )}
-
-                    {canWrite && (
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        data-testid={`load-demo-btn-${spec.scenario}`}
-                        disabled={loadingScenario !== null}
-                        onClick={() => void handleLoadDemo(spec.scenario)}
-                      >
-                        <Play className="h-3 w-3" />
-                        {isRunning
-                          ? tx("装载中…", "Loading…")
-                          : tx("装载演示", "Load Demo")}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              </Card>
-            );
-          })}
-        </div>
-      </Card>
-
-      {/* 2. Industry Template Packs */}
-      <div className="space-y-3">
-        <div className="flex items-center gap-2 text-sm font-semibold">
-          <Package className="h-4 w-4 text-xblue" />
-          <span>{tx("行业标准模板包", "Industry Template Packs")}</span>
-          <Badge variant="outline">{fmtNum(templates.length, 0)}</Badge>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -772,7 +594,7 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
                     <tr
                       key={inst.id}
                       data-testid={`template-install-row-${inst.id}`}
-                      className="hover:bg-muted/30"
+                      className="hover:bg-hover-bg"
                     >
                       <td className="py-2.5 px-3">
                         <div className="font-medium font-mono-tech">

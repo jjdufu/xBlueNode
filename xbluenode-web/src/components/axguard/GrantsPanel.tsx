@@ -344,7 +344,7 @@ export function GrantsPanel({
 
           <Link
             to="/flow"
-            className="inline-flex items-center gap-1 rounded-md border border-border bg-background hover:bg-muted px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground"
+            className="inline-flex items-center gap-1 rounded-md border border-border bg-background hover:bg-hover-bg px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground"
           >
             {tx("审批收件箱", "Approval Inbox")}
             <ArrowUpRight className="h-3.5 w-3.5 text-xblue" />
@@ -413,7 +413,7 @@ export function GrantsPanel({
                 </tr>
               ) : (
                 filteredGrants.map((g) => (
-                  <tr key={g.id} className="hover:bg-muted/30">
+                  <tr key={g.id} className="hover:bg-hover-bg">
                     <td className="px-3 py-2.5">
                       <Badge variant="outline">{tEnum(g.resource_kind)}</Badge>
                       {renderResourceCell(g)}
@@ -460,7 +460,7 @@ export function GrantsPanel({
                         {g.status === "PENDING" && (
                           <Link
                             to="/flow"
-                            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] hover:bg-muted"
+                            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] hover:bg-hover-bg"
                           >
                             {tx("审批单", "Approval")}
                             <ArrowUpRight className="h-3 w-3 text-xblue" />

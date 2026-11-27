@@ -319,9 +319,7 @@ export function ChartStudioPanel({
   const [sourceKind, setSourceKind] = useState<
     "SQL" | "METRIC" | "SAVED_QUERY"
   >("SQL");
-  const [sqlText, setSqlText] = useState(
-    "SELECT status, SUM(amount) AS total_amt FROM demo_orders GROUP BY status"
-  );
+  const [sqlText, setSqlText] = useState("");
   const [metricKey, setMetricKey] = useState("");
   const [savedQueryId, setSavedQueryId] = useState("");
 
@@ -444,17 +442,14 @@ export function ChartStudioPanel({
   }, [savedQueries, savedQueryId]);
 
   useEffect(() => {
-    if (!seed && catalog.datasets.length > 0 && !previewData) {
-      const hasDemoOrders = catalog.datasets.some(
-        (d) => d.name === "demo_orders"
-      );
-      if (!hasDemoOrders && catalog.datasets[0]) {
-        const ds = catalog.datasets[0];
+    if (!seed && catalog.datasets.length > 0 && !previewData && !sqlText.trim()) {
+      const ds = catalog.datasets[0];
+      if (ds) {
         const col0 = ds.columns[0]?.column_name ?? "*";
         setSqlText(`SELECT ${col0} FROM ${ds.name} LIMIT 20`);
       }
     }
-  }, [catalog.datasets, previewData, seed]);
+  }, [catalog.datasets, previewData, seed, sqlText]);
 
   const activeDef = useMemo(
     () =>
@@ -901,7 +896,7 @@ export function ChartStudioPanel({
                     className={`flex flex-col items-center justify-center gap-1 rounded-md border px-1.5 py-2 text-[11px] transition-colors cursor-pointer ${
                       active
                         ? "border-xblue bg-xblue-soft text-xblue font-semibold"
-                        : "border-border bg-background text-muted-foreground hover:text-foreground hover:bg-muted/40"
+                        : "border-border bg-background text-muted-foreground hover:text-foreground hover:bg-hover-bg"
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5 shrink-0" />

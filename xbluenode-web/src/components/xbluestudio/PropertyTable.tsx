@@ -216,7 +216,7 @@ export function PropertyTable({ properties, onChange }: PropertyTableProps) {
                         onClick={() =>
                           updateRow(idx, { maturity: "CONFIRMED" })
                         }
-                        className="inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                        className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
                       >
                         <Check className="h-2.5 w-2.5" />
                         {tx("确认", "Confirm")}
@@ -237,7 +237,7 @@ export function PropertyTable({ properties, onChange }: PropertyTableProps) {
                       <button
                         type="button"
                         onClick={() => removeRow(idx)}
-                        className="rounded p-1 text-muted-foreground hover:text-red-600 hover:bg-muted cursor-pointer"
+                        className="rounded-md p-1 text-muted-foreground hover:text-red-600 hover:bg-hover-bg cursor-pointer"
                         title={tx("删除字段", "Delete field")}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -459,7 +459,7 @@ export function PropertyTable({ properties, onChange }: PropertyTableProps) {
             </thead>
             <tbody className="divide-y divide-border">
               {properties.map((row, idx) => (
-                <tr key={idx} className="hover:bg-muted/20">
+                <tr key={idx} className="hover:bg-hover-bg">
                   <td className="p-2">
                     <div className="flex items-center gap-1.5">
                       <Input
@@ -580,7 +580,7 @@ export function PropertyTable({ properties, onChange }: PropertyTableProps) {
                       <button
                         type="button"
                         onClick={() => removeRow(idx)}
-                        className="rounded p-1.5 text-muted-foreground hover:text-red-600 hover:bg-muted cursor-pointer"
+                        className="rounded-md p-1.5 text-muted-foreground hover:text-red-600 hover:bg-hover-bg cursor-pointer"
                         title={tx("删除字段", "Delete field")}
                       >
                         <Trash2 className="h-3.5 w-3.5" />

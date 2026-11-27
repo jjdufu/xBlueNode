@@ -45,8 +45,8 @@ function resolveRoutePreset(pathname: string): RoutePresetConfig {
   if (pathname.startsWith("/studio")) {
     return {
       domainKey: "studio",
-      zhTitle: "建模工作室",
-      enTitle: "Modeling Studio",
+      zhTitle: "模型设计",
+      enTitle: "Model Design",
       quickPrompts: [
         {
           zh: "分析当前业务模型节点的指标与关系结构是否完备",
@@ -59,23 +59,40 @@ function resolveRoutePreset(pathname: string): RoutePresetConfig {
       ],
     };
   }
+  if (pathname.startsWith("/graph")) {
+    return {
+      domainKey: "graph",
+      zhTitle: "图谱探索",
+      enTitle: "Graph Explorer",
+      quickPrompts: [
+        {
+          zh: "梳理当前关联图谱中的核心实体枢纽与多跳影响路径",
+          en: "Trace core entity hubs and multi-hop impact paths in the graph",
+        },
+        {
+          zh: "筛选异常节点并检查其上下游业务对象依赖",
+          en: "Filter anomalous nodes and inspect upstream/downstream dependencies",
+        },
+      ],
+    };
+  }
   if (pathname.startsWith("/analytics")) {
     return {
       domainKey: "analytics",
-      zhTitle: "查询与制图",
+      zhTitle: "查询制图",
       enTitle: "Analytics & SQL",
       quickPrompts: [
         {
-          zh: "统计订单总金额与订单数量",
-          en: "Summarize total order amount and count",
+          zh: "统计当前核心数据集的记录总数与关键数值汇总",
+          en: "Summarize row counts and key numeric totals across active datasets",
         },
         {
-          zh: "按仓储枢纽查看当前可用库存分布",
-          en: "Check inventory distribution by warehouse",
+          zh: "按业务分类查看核心指标分布与排名",
+          en: "Compare key metrics grouped by business category",
         },
         {
-          zh: "查询高风险对公资金划转前 10 条明细",
-          en: "Top 10 wire transfer records",
+          zh: "查询最近异常或高值记录前 10 条明细",
+          en: "Show top 10 recent high-value or anomalous records",
         },
       ],
     };
@@ -83,16 +100,33 @@ function resolveRoutePreset(pathname: string): RoutePresetConfig {
   if (pathname.startsWith("/hub")) {
     return {
       domainKey: "hub",
-      zhTitle: "数据与知识",
-      enTitle: "Data & Knowledge",
+      zhTitle: "数据源接入",
+      enTitle: "Data Connections",
       quickPrompts: [
-        {
-          zh: "总结华东仓知识文档与履约约束制度",
-          en: "Summarize warehouse knowledge docs and fulfillment rules",
-        },
         {
           zh: "梳理当前已入湖数据集及上下游血缘关系",
           en: "Review ingested datasets and upstream/downstream lineage",
+        },
+        {
+          zh: "说明连接源配置校验与增量同步策略要点",
+          en: "Explain connector validation and incremental sync strategy",
+        },
+      ],
+    };
+  }
+  if (pathname.startsWith("/knowledge")) {
+    return {
+      domainKey: "knowledge",
+      zhTitle: "知识与目录",
+      enTitle: "Knowledge & Catalog",
+      quickPrompts: [
+        {
+          zh: "总结当前知识库中的核心业务规范与约束制度",
+          en: "Summarize operational policies and compliance rules in the knowledge base",
+        },
+        {
+          zh: "检索业务术语目录并定位对应湖表资产",
+          en: "Search glossary terms and locate mapped lakehouse assets",
         },
       ],
     };
@@ -108,8 +142,8 @@ function resolveRoutePreset(pathname: string): RoutePresetConfig {
           en: "Explain intervention deadlines and breach timing",
         },
         {
-          zh: "评估仓储库存下降 30% 对下游履约的传导影响",
-          en: "Trace impact path of a 30% warehouse inventory drop",
+          zh: "评估关键上游指标下降 30% 对下游节点的传导影响",
+          en: "Trace downstream impact of a 30% drop on a key upstream metric",
         },
       ],
     };
@@ -117,16 +151,33 @@ function resolveRoutePreset(pathname: string): RoutePresetConfig {
   if (pathname.startsWith("/flow")) {
     return {
       domainKey: "flow",
-      zhTitle: "编排与告警",
-      enTitle: "Automation & Alerts",
+      zhTitle: "流程编排",
+      enTitle: "Workflows",
+      quickPrompts: [
+        {
+          zh: "说明动态指标聚合算子参数与审批门禁配置要点",
+          en: "Explain dynamic aggregation parameters and approval gates",
+        },
+        {
+          zh: "排查流程运行记录中的失败节点与重试策略",
+          en: "Diagnose failed workflow nodes and retry policies",
+        },
+      ],
+    };
+  }
+  if (pathname.startsWith("/alerts")) {
+    return {
+      domainKey: "alerts",
+      zhTitle: "告警中心",
+      enTitle: "Alert Center",
       quickPrompts: [
         {
           zh: "汇总当前活跃业务告警及建议优先处置动作",
           en: "Summarize active alerts and recommended triage actions",
         },
         {
-          zh: "说明动态指标聚合算子参数与审批门禁配置要点",
-          en: "Explain dynamic aggregation parameters and approval gates",
+          zh: "如何合理配置阈值告警规则、通知通道与静默期？",
+          en: "How to configure alert rules, notification channels, and silences?",
         },
       ],
     };
@@ -151,16 +202,101 @@ function resolveRoutePreset(pathname: string): RoutePresetConfig {
   if (pathname.startsWith("/agents")) {
     return {
       domainKey: "agents",
-      zhTitle: "智能体与接口",
-      enTitle: "Agents & APIs",
+      zhTitle: "智能体",
+      enTitle: "Agents",
       quickPrompts: [
         {
           zh: "对比当前已发布智能体的职能分工与工具范围",
           en: "Compare published agents and their tool permissions",
         },
         {
-          zh: "发布外部 API 与模型协议端点前有哪些安全核查项？",
+          zh: "如何为业务智能体编排工具集与系统提示词？",
+          en: "How to configure agent toolkits and system prompts?",
+        },
+      ],
+    };
+  }
+  if (pathname.startsWith("/integrations")) {
+    return {
+      domainKey: "integrations",
+      zhTitle: "模型与接口",
+      enTitle: "Models & APIs",
+      quickPrompts: [
+        {
+          zh: "发布外部 API 与 MCP 工具协议端点前有哪些安全核查项？",
           en: "Security checklist before publishing endpoints and MCP tools",
+        },
+        {
+          zh: "说明模型通道路由、密钥轮换与 IM 机器人联动配置",
+          en: "Explain model routing, credential rotation, and IM bot setup",
+        },
+      ],
+    };
+  }
+  if (pathname.startsWith("/guard")) {
+    return {
+      domainKey: "guard",
+      zhTitle: "用户与权限",
+      enTitle: "Users & Access",
+      quickPrompts: [
+        {
+          zh: "如何创建平台成员、分配角色并管理活跃会话？",
+          en: "How to create users, assign roles, and revoke active sessions?",
+        },
+        {
+          zh: "说明组织部门架构与 RBAC 最小权限分配原则",
+          en: "Explain department hierarchy and least-privilege RBAC setup",
+        },
+      ],
+    };
+  }
+  if (pathname.startsWith("/security")) {
+    return {
+      domainKey: "security",
+      zhTitle: "安全脱敏",
+      enTitle: "Security & Masking",
+      quickPrompts: [
+        {
+          zh: "列级敏感脱敏与行级访问策略是如何协同生效的？",
+          en: "How do PII column masking and row-level policies work together?",
+        },
+        {
+          zh: "说明 ABAC 动态属性策略与字段授权的测试验证步骤",
+          en: "Explain ABAC policy and field grant verification steps",
+        },
+      ],
+    };
+  }
+  if (pathname.startsWith("/audit")) {
+    return {
+      domainKey: "audit",
+      zhTitle: "审计日志",
+      enTitle: "Audit Logs",
+      quickPrompts: [
+        {
+          zh: "检索高危变更与跨设备登录相关的审计事件记录",
+          en: "Search audit records for sensitive mutations and session events",
+        },
+        {
+          zh: "如何按操作人、资源类型与结果状态筛选审计轨迹？",
+          en: "How to filter audit trails by actor, resource, and outcome?",
+        },
+      ],
+    };
+  }
+  if (pathname.startsWith("/ops")) {
+    return {
+      domainKey: "ops",
+      zhTitle: "运维监控",
+      enTitle: "Operations",
+      quickPrompts: [
+        {
+          zh: "如何排查系统健康巡检降级项与异步队列积压？",
+          en: "How to troubleshoot degraded health probes or queue backlog?",
+        },
+        {
+          zh: "检查实时指标、告警趋势与后台任务执行耗时",
+          en: "Inspect live telemetry metrics, alert trends, and job durations",
         },
       ],
     };
@@ -574,7 +710,7 @@ export function FloatingAiCopilot({
         if (!targetAgent) {
           setErrorMsg(
             tx(
-              "暂未检测到可用智能体，请先在「智能体与接口」发布。",
+              "暂未检测到可用智能体，请先在「智能体」发布。",
               "No agent available yet."
             )
           );
@@ -705,7 +841,7 @@ export function FloatingAiCopilot({
                   data-testid="floating-ai-mode-chat"
                   onClick={() => setViewTab("chat")}
                   className={cn(
-                    "rounded px-2.5 py-0.5 transition-colors cursor-pointer",
+                    "rounded-md px-2.5 py-0.5 transition-colors cursor-pointer",
                     viewTab === "chat"
                       ? "bg-card text-xblue font-semibold shadow-2xs"
                       : "text-muted-foreground hover:text-foreground"
@@ -718,7 +854,7 @@ export function FloatingAiCopilot({
                   data-testid="floating-ai-mode-studio"
                   onClick={() => setViewTab("studio_patch")}
                   className={cn(
-                    "rounded px-2.5 py-0.5 transition-colors cursor-pointer",
+                    "rounded-md px-2.5 py-0.5 transition-colors cursor-pointer",
                     viewTab === "studio_patch"
                       ? "bg-card text-xblue font-semibold shadow-2xs"
                       : "text-muted-foreground hover:text-foreground"
@@ -773,7 +909,7 @@ export function FloatingAiCopilot({
                         "flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors",
                         isCurrent
                           ? "border-xblue bg-xblue-soft/35"
-                          : "border-border bg-background hover:bg-muted/40"
+                          : "border-border bg-background hover:bg-hover-bg"
                       )}
                     >
                       <button
@@ -819,7 +955,7 @@ export function FloatingAiCopilot({
                       key={c.id}
                       type="button"
                       onClick={() => void loadRemoteConversation(c)}
-                      className="w-full text-left rounded-md border border-border bg-background hover:bg-muted/40 px-2.5 py-2 space-y-0.5 cursor-pointer"
+                      className="w-full text-left rounded-md border border-border bg-background hover:bg-hover-bg px-2.5 py-2 space-y-0.5 cursor-pointer"
                     >
                       <div className="font-medium truncate">
                         {c.title || c.id.slice(0, 8)}
@@ -840,7 +976,7 @@ export function FloatingAiCopilot({
                   type="button"
                   onClick={() => setAttachRouteContext((v) => !v)}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors cursor-pointer truncate",
+                    "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors cursor-pointer truncate",
                     attachRouteContext
                       ? "bg-xblue-soft text-xblue font-medium"
                       : "text-muted-foreground hover:text-foreground"
@@ -910,7 +1046,7 @@ export function FloatingAiCopilot({
                               isAnalyticsRoute
                             )
                           }
-                          className="text-left rounded-md border border-border bg-background hover:border-xblue hover:bg-xblue-soft/30 px-2.5 py-2 text-[11px] leading-snug transition-colors cursor-pointer flex items-center justify-between gap-2"
+                          className="text-left rounded-md border border-border bg-background hover:border-xblue hover:bg-xblue-soft-hover px-2.5 py-2 text-[11px] leading-snug transition-colors cursor-pointer flex items-center justify-between gap-2"
                         >
                           <span>{tx(qp.zh, qp.en)}</span>
                           <ArrowRight className="h-3 w-3 text-xblue shrink-0" />

@@ -547,7 +547,7 @@ export function Scene3dWidget({
                       top: `${lbl.y}px`,
                       borderColor: lbl.color,
                     }}
-                    className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-full rounded border bg-background/90 px-1.5 py-0.5 text-[10px] shadow-xs cursor-pointer ${
+                    className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-full rounded-md border bg-background/90 px-1.5 py-0.5 text-[10px] shadow-xs cursor-pointer ${
                       lbl.openAlerts > 0 ? "animate-pulse" : ""
                     }`}
                   >
@@ -612,7 +612,7 @@ export function Scene3dWidget({
                       onCrossFilter?.("node_key", n.nodeKey);
                     }}
                     style={{ borderLeftColor: color, borderLeftWidth: "3px" }}
-                    className={`rounded border border-border bg-background p-2 text-left hover:bg-muted/50 cursor-pointer ${
+                    className={`rounded-md border border-border bg-background p-2 text-left hover:bg-hover-bg cursor-pointer ${
                       n.openAlerts > 0 ? "ring-1 ring-xblue" : ""
                     }`}
                   >

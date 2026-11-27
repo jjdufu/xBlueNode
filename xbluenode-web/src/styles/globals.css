@@ -10,15 +10,20 @@
     --card: #ffffff;
     --card-foreground: #09090b;
     --muted: #f4f4f5;
-    --muted-foreground: #71717a;
+    --muted-foreground: #64748b;
+    --hover-bg: #e2e8f0;
+    --active-bg: #cbd5e1;
     --border: #e4e4e7;
     --border-subtle: #e4e4e7;
-    --input: #e4e4e7;
+    --border-hover: #94a3b8;
+    --input: #d4d4d8;
     --primary: #2563eb;
     --primary-foreground: #ffffff;
     --accent-primary: #2563eb;
     --xblue: #2563eb;
+    --xblue-hover: #1d4ed8;
     --xblue-soft: #eff6ff;
+    --xblue-soft-hover: #dbeafe;
     --radius: 0.5rem;
   }
 
@@ -32,14 +37,19 @@
     --card-foreground: #fafafa;
     --muted: #171b26;
     --muted-foreground: #a1a1aa;
-    --border: rgba(148, 163, 184, 0.16);
+    --hover-bg: #262f45;
+    --active-bg: #313d59;
+    --border: rgba(148, 163, 184, 0.18);
     --border-subtle: rgba(148, 163, 184, 0.14);
-    --input: rgba(148, 163, 184, 0.22);
+    --border-hover: rgba(148, 163, 184, 0.48);
+    --input: rgba(148, 163, 184, 0.24);
     --primary: #3b82f6;
     --primary-foreground: #ffffff;
     --accent-primary: #3b82f6;
     --xblue: #3b82f6;
+    --xblue-hover: #60a5fa;
     --xblue-soft: #172554;
+    --xblue-soft-hover: #1e3a8a;
   }
 }
 
@@ -52,24 +62,31 @@
   --color-card-foreground: var(--card-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-hover-bg: var(--hover-bg);
+  --color-active-bg: var(--active-bg);
   --color-border: var(--border);
+  --color-border-hover: var(--border-hover);
   --color-input: var(--input);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-xblue: var(--xblue);
+  --color-xblue-hover: var(--xblue-hover);
   --color-xblue-soft: var(--xblue-soft);
+  --color-xblue-soft-hover: var(--xblue-soft-hover);
 }
 
-* {
-  border-color: var(--border);
-}
+@layer base {
+  * {
+    border-color: var(--border);
+  }
 
-body {
-  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-  font-size: 13px;
-  line-height: 1.5;
-  background-color: var(--background);
-  color: var(--foreground);
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    background-color: var(--background);
+    color: var(--foreground);
+  }
 }
 
 .font-mono-tech {
@@ -246,7 +263,8 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
 }
 
 .react-flow__controls-button:hover {
-  background: var(--muted) !important;
+  background: var(--hover-bg) !important;
+  color: var(--foreground) !important;
 }
 
 .react-flow__minimap {

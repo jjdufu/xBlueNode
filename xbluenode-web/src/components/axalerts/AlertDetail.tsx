@@ -498,7 +498,7 @@ export function AlertDetail({
               <Link
                 to="/flow"
                 data-testid="alert-deep-link-flow"
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-hover-bg"
               >
                 <GitBranch className="h-3 w-3 text-xblue" />
                 {tx("查看联动流程", "View Linked Flow")} ({flowRunId.slice(0, 8)})

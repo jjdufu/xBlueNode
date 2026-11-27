@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router";
-import { BookOpen, Cable, FileUp, Search } from "lucide-react";
+import { Navigate, useSearchParams } from "react-router";
+import { Cable, FileUp } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { MODULE_META } from "@/modules/meta";
 import {
@@ -15,7 +15,6 @@ import {
   SegmentedControl,
   StatText,
 } from "@/components/ui/primitives";
-import { CatalogSearch } from "@/components/axhub/CatalogSearch";
 import { ConnectionForm } from "@/components/axhub/ConnectionForm";
 import {
   type DatasetDetailTab,
@@ -24,23 +23,13 @@ import {
 import { LineageGraph } from "@/components/axhub/LineageGraph";
 import { SyncHistory } from "@/components/axhub/SyncHistory";
 import { UploadDropzone } from "@/components/axhub/UploadDropzone";
-import { AxIngestPage } from "@/pages/AxIngestPage";
 
-type HubWorkspaceView = "workspace" | "uploads" | "knowledge" | "catalog";
+type HubWorkspaceView = "workspace" | "uploads";
 
 function resolveHubViewFromTab(rawTab: string | null): HubWorkspaceView {
   const normalized = (rawTab ?? "").trim().toLowerCase();
-  if (normalized === "knowledge" || normalized === "docs" || normalized === "ingest") {
-    return "knowledge";
-  }
   if (normalized === "uploads" || normalized === "files") {
     return "uploads";
-  }
-  if (normalized === "catalog") {
-    return "catalog";
-  }
-  if (normalized === "connectors" || normalized === "datasets") {
-    return "workspace";
   }
   return "workspace";
 }
@@ -167,6 +156,18 @@ export function AxHubPage() {
     handleOpenDatasetDetail(datasetId, "preview");
   };
 
+  const normalizedTab = (tabParam ?? "").trim().toLowerCase();
+  if (
+    normalizedTab === "knowledge" ||
+    normalizedTab === "docs" ||
+    normalizedTab === "ingest"
+  ) {
+    return <Navigate to="/knowledge" replace />;
+  }
+  if (normalizedTab === "catalog") {
+    return <Navigate to="/knowledge?tab=catalog" replace />;
+  }
+
   return (
     <div className="space-y-3.5" data-testid="axhub-page">
       <PageHeader
@@ -200,18 +201,6 @@ export function AxHubPage() {
                 label: tx("文件入湖", "File Upload"),
                 icon: <FileUp className="h-3.5 w-3.5" />,
                 testId: "axhub-nav-uploads",
-              },
-              {
-                key: "knowledge",
-                label: tx("知识文档", "Knowledge"),
-                icon: <BookOpen className="h-3.5 w-3.5" />,
-                testId: "axhub-nav-knowledge",
-              },
-              {
-                key: "catalog",
-                label: tx("资产目录", "Catalog"),
-                icon: <Search className="h-3.5 w-3.5" />,
-                testId: "axhub-nav-catalog",
               },
             ]}
           />
@@ -259,12 +248,6 @@ export function AxHubPage() {
           onCommitted={() => loadDatasets()}
           onSelectDatasetId={(dsId) => handleJumpToDataset(dsId)}
         />
-      )}
-
-      {activeView === "knowledge" && <AxIngestPage embedded />}
-
-      {activeView === "catalog" && (
-        <CatalogSearch onSelectDataset={(dsId) => handleJumpToDataset(dsId)} />
       )}
     </div>
   );

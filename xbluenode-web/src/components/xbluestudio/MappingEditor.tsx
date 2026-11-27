@@ -134,8 +134,8 @@ export function MappingEditor({
   const addMapping = () => {
     if (!canEdit) return;
     const idx = mappings.length + 1;
-    const defaultDs = datasets[0]?.name ?? "demo_orders";
-    const defaultNt = nodeTypes[0]?.name ?? "Order";
+    const defaultDs = datasets[0]?.name ?? "";
+    const defaultNt = nodeTypes[0]?.name ?? "";
     const next: MappingSpec = {
       name: `mapping_${idx}`,
       dataset: defaultDs,
@@ -607,7 +607,7 @@ export function MappingEditor({
                     <button
                       type="button"
                       onClick={() => removeLinkRule(lIdx)}
-                      className="rounded p-1 text-muted-foreground hover:text-red-600 cursor-pointer shrink-0"
+                      className="rounded-md p-1 text-muted-foreground hover:text-red-600 cursor-pointer shrink-0"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

@@ -588,10 +588,10 @@ export const QueryScopeBar = forwardRef<
                     onClick={() => handleSelectCandidate(item)}
                     data-testid={`query-scope-option-${item.kind}-${item.id}`}
                     className={cn(
-                      "w-full flex items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
+                      "w-full flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
                       highlighted
                         ? "bg-xblue-soft text-xblue font-medium"
-                        : "hover:bg-muted/60 text-foreground"
+                        : "hover:bg-hover-bg text-foreground"
                     )}
                   >
                     <div className="min-w-0 flex-1 truncate">

@@ -22,7 +22,7 @@ export function DrillBreadcrumb({
       <button
         type="button"
         onClick={() => onPopToLevel(0)}
-        className="rounded px-1.5 py-0.5 bg-muted hover:bg-xblue-soft hover:text-xblue cursor-pointer"
+        className="rounded-md px-1.5 py-0.5 bg-muted hover:bg-xblue-soft hover:text-xblue cursor-pointer"
       >
         {tx("全部", "All")}
       </button>
@@ -35,7 +35,7 @@ export function DrillBreadcrumb({
           <button
             type="button"
             onClick={() => onPopToLevel(idx + 1)}
-            className={`rounded px-1.5 py-0.5 cursor-pointer ${
+            className={`rounded-md px-1.5 py-0.5 cursor-pointer ${
               idx === drillPath.length - 1
                 ? "bg-xblue-soft text-xblue font-semibold border border-xblue/25"
                 : "bg-muted hover:bg-xblue-soft hover:text-xblue"

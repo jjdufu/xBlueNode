@@ -231,8 +231,8 @@ export function TableWidget({ widget, data, onRowClick }: TableWidgetProps) {
                       }}
                       className={
                         onRowClick
-                          ? "hover:bg-muted/60 cursor-pointer transition-colors"
-                          : "hover:bg-muted/30"
+                          ? "hover:bg-hover-bg cursor-pointer transition-colors"
+                          : "hover:bg-hover-bg"
                       }
                     >
                       {data.columns.map((col, cIdx) => {

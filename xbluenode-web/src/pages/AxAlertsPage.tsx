@@ -101,12 +101,20 @@ export function AxAlertsPage({
 
   const [searchParams] = useSearchParams();
   const deepLinkedAlertId = searchParams.get("alertId");
+  const rawTab = (searchParams.get("tab") ?? "").trim().toLowerCase();
 
   useEffect(() => {
-    if (initialTab) {
+    if (
+      rawTab === "alerts" ||
+      rawTab === "rules" ||
+      rawTab === "channels" ||
+      rawTab === "silences"
+    ) {
+      setActiveTab(rawTab);
+    } else if (initialTab) {
       setActiveTab(initialTab);
     }
-  }, [initialTab]);
+  }, [initialTab, rawTab]);
 
   useEffect(() => {
     if (deepLinkedAlertId) {
@@ -307,9 +315,6 @@ export function AxAlertsPage({
       ) {
         names.add(a.detail.type_name.trim());
       }
-    }
-    if (names.size === 0) {
-      names.add("Warehouse");
     }
     return Array.from(names);
   }, [kpiAlerts, rules, schemaTypesQuery.data]);

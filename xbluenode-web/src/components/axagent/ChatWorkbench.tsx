@@ -624,7 +624,7 @@ export function ChatWorkbench({
                         "group flex items-center justify-between gap-1.5 rounded-md border px-2.5 py-2 text-xs transition-colors",
                         isActive
                           ? "border-xblue bg-xblue-soft/50 text-foreground"
-                          : "border-transparent hover:border-border hover:bg-muted/60 text-muted-foreground hover:text-foreground"
+                          : "border-transparent hover:border-border-hover hover:bg-hover-bg text-muted-foreground hover:text-foreground"
                       )}
                     >
                       <button
@@ -648,7 +648,7 @@ export function ChatWorkbench({
                           title={tx("删除会话", "Delete")}
                           data-testid={`delete-conv-btn-${conv.id}`}
                           onClick={() => void handleDeleteConversation(conv.id)}
-                          className="opacity-60 hover:opacity-100 p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground cursor-pointer"
+                          className="opacity-60 hover:opacity-100 p-1 rounded-md hover:bg-hover-bg text-muted-foreground hover:text-foreground cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

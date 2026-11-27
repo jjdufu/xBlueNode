@@ -75,6 +75,7 @@ impl<S, P> OpsServices<S, P> {
             uptime_s: self.started_at.elapsed().as_secs(),
             data_root: self.data_root.to_string_lossy().into_owned(),
             template_packs_count: discover_packs_count(),
+            demo_enabled: super::demo::is_demo_enabled(),
         }
     }
 }

@@ -142,7 +142,7 @@ export function BigScreen({
             <button
               type="button"
               onClick={() => void toggleFullscreen()}
-              className="inline-flex items-center gap-1 rounded border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800 cursor-pointer"
               data-testid="big-screen-fullscreen-btn"
             >
               {isFullscreen ? (
@@ -157,7 +157,7 @@ export function BigScreen({
             <button
               type="button"
               onClick={onExitScreen}
-              className="inline-flex items-center gap-1 rounded border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800 cursor-pointer"
               data-testid="big-screen-exit-btn"
             >
               <ArrowLeft className="h-3.5 w-3.5" />

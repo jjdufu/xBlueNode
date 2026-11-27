@@ -546,7 +546,7 @@ export function RuleEditor({
                           onClick={() =>
                             updateAggRule(idx, { maturity: "CONFIRMED" })
                           }
-                          className="inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                          className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
                         >
                           <Check className="h-2.5 w-2.5" />
                           {tx("确认", "Confirm")}
@@ -556,7 +556,7 @@ export function RuleEditor({
                         <button
                           type="button"
                           onClick={() => removeAggRule(idx)}
-                          className="rounded p-1 text-muted-foreground hover:text-red-600 cursor-pointer shrink-0"
+                          className="rounded-md p-1 text-muted-foreground hover:text-red-600 cursor-pointer shrink-0"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -924,7 +924,7 @@ export function RuleEditor({
                           onClick={() =>
                             updateDerivedRule(idx, { maturity: "CONFIRMED" })
                           }
-                          className="inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                          className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
                         >
                           <Check className="h-2.5 w-2.5" />
                           {tx("确认", "Confirm")}
@@ -947,7 +947,7 @@ export function RuleEditor({
                         <button
                           type="button"
                           onClick={() => removeDerivedRule(idx)}
-                          className="rounded p-1 text-muted-foreground hover:text-red-600 cursor-pointer"
+                          className="rounded-md p-1 text-muted-foreground hover:text-red-600 cursor-pointer"
                           title={tx("删除公式", "Delete formula")}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -1022,7 +1022,7 @@ export function RuleEditor({
                               key={`m-${m}`}
                               type="button"
                               onClick={() => insertTokenIntoDerived(idx, m)}
-                              className="rounded border border-xblue/30 bg-xblue-soft px-1.5 py-0.5 font-mono-tech text-[10px] text-xblue cursor-pointer"
+                              className="rounded-md border border-xblue/30 bg-xblue-soft px-1.5 py-0.5 font-mono-tech text-[10px] text-xblue cursor-pointer"
                             >
                               {m}
                             </button>
@@ -1041,7 +1041,7 @@ export function RuleEditor({
                               onClick={() =>
                                 insertTokenIntoDerived(idx, `prop.${a}`)
                               }
-                              className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono-tech text-[10px] cursor-pointer"
+                              className="rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono-tech text-[10px] cursor-pointer"
                             >
                               prop.{a}
                             </button>
@@ -1058,7 +1058,7 @@ export function RuleEditor({
                               key={fn}
                               type="button"
                               onClick={() => insertTokenIntoDerived(idx, fn)}
-                              className="rounded border border-border bg-background px-1.5 py-0.5 font-mono-tech text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
+                              className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono-tech text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
                             >
                               {fn})
                             </button>

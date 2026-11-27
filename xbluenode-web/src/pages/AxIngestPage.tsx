@@ -561,7 +561,7 @@ export function AxIngestPage({
                       className={`border-b border-border last:border-0 cursor-pointer transition-colors ${
                         activeInspect
                           ? "bg-xblue-soft/55"
-                          : "hover:bg-muted/35"
+                          : "hover:bg-hover-bg"
                       }`}
                     >
                       <td className="px-3 py-2 max-w-[340px]">
@@ -621,7 +621,7 @@ export function AxIngestPage({
                               }}
                               title={tx("复制来源名称", "Copy source name")}
                               aria-label={tx("复制来源名称", "Copy source name")}
-                              className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-muted-foreground hover:text-foreground hover:bg-muted transition-opacity shrink-0 cursor-pointer"
+                              className="opacity-0 group-hover:opacity-100 rounded-md p-0.5 text-muted-foreground hover:text-foreground hover:bg-hover-bg transition-opacity shrink-0 cursor-pointer"
                             >
                               {copiedId === doc.id ? (
                                 <Check className="h-3 w-3 text-emerald-600" />
@@ -642,7 +642,7 @@ export function AxIngestPage({
                             e.stopPropagation();
                             void openInspectDrawer(doc, "chunks");
                           }}
-                          className="rounded px-1.5 py-0.5 text-xblue hover:bg-xblue-soft/70 cursor-pointer"
+                          className="rounded-md px-1.5 py-0.5 text-xblue hover:bg-xblue-soft-hover cursor-pointer"
                           title={tx("核验切片段落", "Inspect chunks")}
                         >
                           {fmtNum(doc.para_count, 0)}
@@ -656,7 +656,7 @@ export function AxIngestPage({
                             e.stopPropagation();
                             void openInspectDrawer(doc, "entities");
                           }}
-                          className="rounded px-1.5 py-0.5 text-xblue hover:bg-xblue-soft/70 cursor-pointer"
+                          className="rounded-md px-1.5 py-0.5 text-xblue hover:bg-xblue-soft-hover cursor-pointer"
                           title={tx("查看抽取实体", "Inspect entities")}
                         >
                           {fmtNum(doc.entity_count, 0)}
@@ -675,7 +675,7 @@ export function AxIngestPage({
                               e.stopPropagation();
                               void openInspectDrawer(doc, "chunks");
                             }}
-                            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-xblue hover:bg-xblue-soft/70 transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-xblue hover:bg-xblue-soft-hover transition-colors cursor-pointer"
                             data-testid={`ingest-doc-inspect-${doc.id}`}
                           >
                             {tx("切片详情", "Inspect")}

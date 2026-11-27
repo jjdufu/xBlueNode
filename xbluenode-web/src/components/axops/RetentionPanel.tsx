@@ -271,7 +271,7 @@ export function RetentionPanel() {
                   <tr
                     key={row.target}
                     data-testid={`retention-row-${row.target}`}
-                    className="hover:bg-muted/30 transition-colors"
+                    className="hover:bg-hover-bg transition-colors"
                   >
                     <td className="py-3 px-3 align-top">
                       <div className="font-medium text-foreground">

@@ -200,7 +200,7 @@ export function PolicyEditor({
 
   const handleSimulate = async () => {
     const effectiveResourceRef =
-      simResourceRef.trim() || datasets[0]?.name || "demo_orders";
+      simResourceRef.trim() || datasets[0]?.name || "";
     if (!simUserId.trim() || !effectiveResourceRef) {
       setBanner(
         tx(
@@ -283,7 +283,7 @@ export function PolicyEditor({
                       "flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs cursor-pointer transition-colors",
                       active
                         ? "border-xblue bg-xblue-soft/50"
-                        : "border-border hover:bg-muted/40"
+                        : "border-border hover:bg-hover-bg"
                     )}
                   >
                     <div className="min-w-0">
@@ -335,7 +335,7 @@ export function PolicyEditor({
                       setPolicyText(tpl.policyText);
                       setValidation(null);
                     }}
-                    className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 hover:bg-muted px-2 py-1 text-[11px] cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/40 hover:bg-hover-bg px-2 py-1 text-[11px] cursor-pointer"
                   >
                     <Sparkles className="h-3 w-3 text-xblue" />
                     {isZh ? tpl.title : tpl.enTitle}

@@ -49,8 +49,8 @@ export function CanvasEdgeToggle({
           ? "right-px rounded-l-md border-r-0"
           : "left-px rounded-r-md border-l-0",
         open
-          ? "border-border/80 bg-card/85 hover:bg-card text-muted-foreground hover:text-foreground px-1.5 py-2 shadow-xs backdrop-blur-xs"
-          : "border-border bg-card/95 hover:bg-card hover:border-xblue/60 text-foreground px-2 py-1.5 shadow-sm backdrop-blur-sm",
+          ? "border-border bg-card/90 hover:bg-hover-bg hover:border-border-hover text-muted-foreground hover:text-foreground px-1.5 py-2 shadow-xs backdrop-blur-xs"
+          : "border-border bg-card/95 hover:bg-hover-bg hover:border-xblue/70 text-foreground px-2 py-1.5 shadow-sm backdrop-blur-sm",
         className
       )}
     >

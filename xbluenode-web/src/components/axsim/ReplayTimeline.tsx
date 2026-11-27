@@ -347,7 +347,7 @@ export function ReplayTimeline({
                   className={`flex-1 rounded-t transition-colors cursor-pointer ${
                     idx === stepIdx
                       ? "bg-xblue"
-                      : "bg-muted-foreground/30 hover:bg-muted-foreground/50"
+                      : "bg-muted-foreground/30 hover:bg-hover-bg-foreground/50"
                   }`}
                   style={{ height: `${heightPct}%` }}
                 />

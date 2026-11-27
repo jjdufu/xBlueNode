@@ -161,7 +161,7 @@ export function FilterBar({
                             : [...selectedArr, opt];
                           safeChange(next.length > 0 ? next : undefined);
                         }}
-                        className={`rounded px-1.5 py-0.5 text-[11px] font-mono-tech ${
+                        className={`rounded-md px-1.5 py-0.5 text-[11px] font-mono-tech ${
                           isLocked
                             ? "opacity-60 cursor-not-allowed"
                             : "cursor-pointer"

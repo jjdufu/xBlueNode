@@ -944,7 +944,7 @@ export function SqlEditor({
                           e.preventDefault();
                           applySuggestion(item);
                         }}
-                        className="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-xs hover:bg-muted cursor-pointer"
+                        className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-hover-bg cursor-pointer"
                       >
                         <span className="font-mono-tech font-medium text-foreground">
                           {item.label}
@@ -990,7 +990,7 @@ export function SqlEditor({
                   sqlSavedQueries.map((sq) => (
                     <div
                       key={sq.id}
-                      className="flex items-center justify-between gap-2 rounded border border-border/70 px-2.5 py-1.5 hover:bg-muted/40"
+                      className="flex items-center justify-between gap-2 rounded border border-border/70 px-2.5 py-1.5 hover:bg-hover-bg"
                     >
                       <button
                         type="button"
@@ -1028,7 +1028,7 @@ export function SqlEditor({
                     key={entry.id}
                     type="button"
                     onClick={() => onChangeSql(entry.sql_text)}
-                    className="w-full rounded border border-border/70 px-2.5 py-1.5 text-left hover:bg-muted/40 cursor-pointer space-y-0.5"
+                    className="w-full rounded-md border border-border/70 px-2.5 py-1.5 text-left hover:bg-hover-bg cursor-pointer space-y-0.5"
                   >
                     <div className="flex items-center justify-between gap-1">
                       {entry.status === "TIMEOUT" ? (

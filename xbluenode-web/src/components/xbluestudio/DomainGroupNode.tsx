@@ -59,7 +59,7 @@ export function DomainGroupNode({ data }: NodeProps<StudioDomainGroupNode>) {
             e.stopPropagation();
             onToggleCollapse(domainGroup);
           }}
-          className="nodrag nopan inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:border-xblue cursor-pointer shrink-0"
+          className="nodrag nopan inline-flex items-center gap-0.5 rounded-md border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:border-xblue cursor-pointer shrink-0"
         >
           {collapsed ? (
             <>

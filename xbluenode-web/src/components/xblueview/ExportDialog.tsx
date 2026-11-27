@@ -439,7 +439,7 @@ export function ExportDialog({
                     className={`rounded-md border p-2.5 text-left transition-colors cursor-pointer ${
                       selected
                         ? "border-xblue bg-xblue-soft/60 text-foreground"
-                        : "border-border bg-card hover:bg-muted/50 text-muted-foreground hover:text-foreground"
+                        : "border-border bg-card hover:bg-hover-bg text-muted-foreground hover:text-foreground"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">

@@ -291,7 +291,7 @@ export function ToolPicker({
                   "flex items-start gap-2.5 rounded-md border p-2.5 text-xs transition-colors cursor-pointer",
                   checked
                     ? "border-xblue bg-xblue-soft/40 text-foreground"
-                    : "border-border bg-background hover:bg-muted/50 text-foreground"
+                    : "border-border bg-background hover:bg-hover-bg text-foreground"
                 )}
               >
                 <input
@@ -347,7 +347,7 @@ export function ToolPicker({
                     "flex items-start gap-2.5 rounded-md border p-2.5 text-xs transition-colors cursor-pointer",
                     checked
                       ? "border-xblue bg-xblue-soft/40"
-                      : "border-border bg-background hover:bg-muted/50"
+                      : "border-border bg-background hover:bg-hover-bg"
                   )}
                 >
                   <input
@@ -398,7 +398,7 @@ export function ToolPicker({
                     "flex items-start gap-2.5 rounded-md border p-2.5 text-xs transition-colors cursor-pointer",
                     checked
                       ? "border-xblue bg-xblue-soft/40"
-                      : "border-border bg-background hover:bg-muted/50"
+                      : "border-border bg-background hover:bg-hover-bg"
                   )}
                 >
                   <input
