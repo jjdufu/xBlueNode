@@ -11,7 +11,6 @@ import {
   KeyRound,
   Languages,
   LogOut,
-  Monitor,
   Moon,
   Search,
   ShieldOff,
@@ -44,6 +43,7 @@ import { validateLocalPassword } from "@/components/axguard/logic";
 import { CommandPalette } from "@/components/ui/CommandPalette";
 import { FloatingAiCopilot } from "@/components/ui/FloatingAiCopilot";
 import {
+  AutoThemeIcon,
   Button,
   IconButton,
   Modal,
@@ -67,21 +67,16 @@ import { LoginPage } from "@/pages/LoginPage";
 function HeaderAiCopilotButton({ tx }: { tx: (zh: string, en: string) => string }) {
   const bridge = useCopilotBridge();
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="md"
+    <IconButton
       active={bridge.open}
       data-testid="floating-ai-trigger"
       onClick={toggleFloatingCopilot}
       aria-label={tx("打开 AI 助手", "Open AI Copilot")}
       aria-expanded={bridge.open}
       title={tx("AI 助手（全局上下文对话）", "AI Copilot (Context-aware)")}
-      className="px-2.5"
     >
-      <Sparkles className="h-3.5 w-3.5 text-xblue shrink-0" />
-      <span className="hidden sm:inline">{tx("AI 助手", "AI")}</span>
-    </Button>
+      <Sparkles className="h-4 w-4 shrink-0" />
+    </IconButton>
   );
 }
 
@@ -347,10 +342,10 @@ function ShellLayout() {
   const userInitial = (cachedMe?.username?.trim().charAt(0) || "A").toUpperCase();
   const themeTooltip =
     preference === "auto"
-      ? tx("主题：跟随系统（点击切换）", "Theme: Auto (click to switch)")
+      ? tx("跟随系统", "Auto")
       : preference === "dark"
-        ? tx("主题：暗色（点击切换）", "Theme: Dark (click to switch)")
-        : tx("主题：亮色（点击切换）", "Theme: Light (click to switch)");
+        ? tx("暗色", "Dark")
+        : tx("亮色", "Light");
 
   const renderSidebarLink = (item: SidebarNavItemSpec) => {
     const Icon = item.icon;
@@ -364,14 +359,21 @@ function ShellLayout() {
         title={label}
         data-testid={item.testId}
         className={cn(
-          "relative w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer",
+          "group relative w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer",
           sidebarCollapsed && "justify-center px-0 py-1.5",
           active
-            ? "bg-xblue-soft text-xblue font-semibold before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[3px] before:rounded-r before:bg-xblue"
-            : "font-medium text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg"
+            ? "bg-background text-xblue font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.07),0_0_0_1px_var(--border-subtle)] dark:bg-card before:absolute before:left-1 before:top-2 before:bottom-2 before:w-[2.5px] before:rounded-full before:bg-primary"
+            : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg active:bg-active-bg active:scale-[0.98]"
         )}
       >
-        <Icon className={cn("h-4 w-4 shrink-0", active && "text-xblue")} />
+        <Icon
+          className={cn(
+            "h-4 w-4 shrink-0 transition-all duration-150",
+            active
+              ? "text-xblue"
+              : "text-muted-foreground group-hover:text-xblue group-hover:scale-108"
+          )}
+        />
         {!sidebarCollapsed && <span className="truncate">{label}</span>}
       </NavLink>
     );
@@ -380,39 +382,44 @@ function ShellLayout() {
   return (
     <div
       className={cn(
-        "flex flex-col bg-background text-foreground",
+        "flex bg-app-frame text-foreground",
         isFullBleed ? "h-screen overflow-hidden" : "min-h-screen"
       )}
     >
-      {/* Global Sticky Top Header: 3-zone layout (Left Brand + SidebarTrigger | Centered Search | Right Actions) */}
-      <header
-        data-testid="app-top-header"
-        className="sticky top-0 z-30 h-12 border-b border-border bg-card/95 backdrop-blur-xs flex items-center justify-between gap-2 shrink-0"
+      {/* Full-Height Ambient Sidebar (Scheme A Inset Frame: Zero border-r, Zero crosshair) */}
+      <aside
+        data-testid="app-sidebar"
+        className={cn(
+          "sticky top-0 h-screen bg-app-frame flex flex-col justify-between shrink-0 transition-all overflow-y-auto",
+          sidebarCollapsed ? "w-15 px-2 py-2.5" : "w-52 px-2.5 py-2.5"
+        )}
       >
-        {/* Top-Left Brand Zone + Fixed-Position Minimal Sidebar Toggle */}
-        <div className="h-full flex items-center shrink-0">
+        <div className="space-y-3">
+          {/* Sidebar Brand & Minimal Collapse Toggle */}
           <div
             className={cn(
-              "h-full flex items-center border-r border-border transition-all shrink-0",
-              sidebarCollapsed ? "px-3.5 justify-start" : "w-52 justify-start px-3.5"
+              "flex items-center select-none",
+              sidebarCollapsed
+                ? "flex-col gap-1.5 pt-0.5"
+                : "h-9 justify-between pl-1.5 pr-0.5"
             )}
           >
-            <div className="flex items-center gap-2 min-w-0 select-none">
-              <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-xblue text-white text-xs font-bold tracking-tight shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-foreground text-xs font-bold tracking-tight shadow-2xs shrink-0">
                 xB
               </span>
-              <span className="text-[15px] font-semibold tracking-tight text-foreground truncate">
-                xBlueNode
-              </span>
+              {!sidebarCollapsed && (
+                <span className="text-[15px] font-semibold tracking-tight text-foreground truncate">
+                  xBlueNode
+                </span>
+              )}
             </div>
-          </div>
 
-          <div className="pl-2 flex items-center">
             <IconButton
               size="sm"
               data-testid="sidebar-collapse-btn"
               onClick={toggleSidebarCollapsed}
-              className="text-muted-foreground hover:text-foreground"
+              className="text-muted-foreground/80 hover:text-foreground"
               aria-label={
                 sidebarCollapsed
                   ? tx("展开导航栏 (⌘B)", "Expand sidebar (⌘B)")
@@ -431,170 +438,7 @@ function ShellLayout() {
               )}
             </IconButton>
           </div>
-        </div>
 
-        {/* Top-Center: Global Command Palette Trigger */}
-        <div className="flex-1 flex justify-center px-2 md:px-4 min-w-0">
-          <button
-            type="button"
-            data-testid="global-cmdk-trigger"
-            onClick={() => setCmdkOpen(true)}
-            aria-label={tx("打开命令面板", "Open command palette")}
-            className="inline-flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-md border border-border bg-card px-3 text-xs text-muted-foreground hover:text-foreground hover:bg-hover-bg hover:border-border-hover transition-all duration-150 cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-2 min-w-0">
-              <Search className="h-3.5 w-3.5 text-xblue shrink-0" />
-              <span className="hidden sm:inline truncate">
-                {tx(
-                  "搜索视图、模型、数据集、指标与看板…",
-                  "Search views, models, datasets, metrics, cockpits…"
-                )}
-              </span>
-            </span>
-            <kbd className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-mono-tech text-muted-foreground shrink-0">
-              ⌘K
-            </kbd>
-          </button>
-        </div>
-
-        {/* Top-Right: AI Copilot + Language Icon + Theme Tri-State Icon + Compact User Avatar */}
-        <div className="flex items-center gap-1.5 px-3 md:px-4 shrink-0">
-          <HeaderAiCopilotButton tx={tx} />
-
-          <IconButton
-            data-testid="locale-toggle-btn"
-            onClick={toggleLocale}
-            aria-label={tx(
-              "当前语言：中文（点击切换 English）",
-              "Language: English (Switch to 中文)"
-            )}
-            title={tx(
-              "当前语言：中文（点击切换 English）",
-              "Language: English (Switch to 中文)"
-            )}
-          >
-            <Languages className="h-4 w-4 text-xblue" />
-          </IconButton>
-
-          <IconButton
-            data-testid="theme-toggle-btn"
-            onClick={toggleTheme}
-            aria-label={themeTooltip}
-            title={themeTooltip}
-          >
-            {preference === "auto" ? (
-              <Monitor className="h-4 w-4 text-xblue" />
-            ) : preference === "dark" ? (
-              <Moon className="h-4 w-4" />
-            ) : (
-              <Sun className="h-4 w-4" />
-            )}
-          </IconButton>
-
-          <div className="h-4 w-px bg-border mx-0.5" />
-
-          {/* Unified Compact User Menu Dropdown */}
-          <Popover
-            open={accountMenuOpen}
-            onOpenChange={setAccountMenuOpen}
-            align="right"
-            contentClassName="w-56 py-1"
-            trigger={
-              <Button
-                type="button"
-                variant="outline"
-                size="md"
-                active={accountMenuOpen}
-                data-testid="shell-user-menu-btn"
-                aria-expanded={accountMenuOpen}
-                aria-haspopup="menu"
-                onClick={() => setAccountMenuOpen((v) => !v)}
-                className="pl-1.5 pr-2"
-              >
-                <span className="inline-flex h-5 w-5 items-center justify-center rounded-sm bg-xblue-soft text-xblue text-[11px] font-semibold shrink-0">
-                  {userInitial}
-                </span>
-                <span
-                  data-testid="shell-user-badge"
-                  className="hidden sm:inline font-medium max-w-[96px] truncate"
-                >
-                  {cachedMe?.username ?? tx("账号", "Account")}
-                </span>
-                <ChevronDown
-                  className={cn(
-                    "h-3.5 w-3.5 text-muted-foreground transition-transform",
-                    accountMenuOpen && "rotate-180"
-                  )}
-                />
-              </Button>
-            }
-          >
-            <div role="menu">
-              {cachedMe && (
-                <div className="px-3 py-2 border-b border-border space-y-0.5">
-                  <div className="text-xs font-semibold truncate">
-                    {cachedMe.username}
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <span>{cachedMe.dept_id}</span>
-                    {primaryRole && (
-                      <>
-                        <span>·</span>
-                        <span>{tEnum(primaryRole)}</span>
-                      </>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <div className="p-1 space-y-0.5">
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="shell-account-security-btn"
-                  onClick={() => {
-                    setAccountMenuOpen(false);
-                    setPwdError(null);
-                    setPwdModalOpen(true);
-                  }}
-                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-hover-bg transition-colors cursor-pointer"
-                >
-                  <KeyRound className="h-3.5 w-3.5 text-xblue" />
-                  <span>{tx("账号安全", "Account Security")}</span>
-                </button>
-              </div>
-
-              <div className="border-t border-border p-1">
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="shell-logout-btn"
-                  onClick={() => void handleLogout()}
-                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-red-600 dark:text-red-400 hover:bg-red-500/18 transition-colors cursor-pointer"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span>{tx("退出登录", "Sign out")}</span>
-                </button>
-              </div>
-            </div>
-          </Popover>
-        </div>
-      </header>
-
-      {/* Main Workspace Body */}
-      <div
-        className={cn(
-          "flex flex-1 min-h-0",
-          isFullBleed && "overflow-hidden"
-        )}
-      >
-        <aside
-          data-testid="app-sidebar"
-          className={cn(
-            "sticky top-12 h-[calc(100vh-3rem)] border-r border-border bg-card/35 flex flex-col justify-between shrink-0 transition-all overflow-y-auto",
-            sidebarCollapsed ? "w-16 px-2 py-2.5" : "w-52 px-2.5 py-3"
-          )}
-        >
           <nav
             data-testid="primary-domain-nav"
             className="space-y-0.5"
@@ -602,10 +446,10 @@ function ShellLayout() {
             {visibleSidebarGroups.map((grp, grpIdx) => (
               <div
                 key={grp.key}
-                className={cn(grpIdx > 0 && (sidebarCollapsed ? "pt-1.5 mt-1.5 border-t border-border/50" : "pt-3"))}
+                className={cn(grpIdx > 0 && (sidebarCollapsed ? "pt-2.5" : "pt-3"))}
               >
                 {!sidebarCollapsed && (
-                  <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground/70 tracking-wide select-none">
+                  <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground/85 tracking-wide select-none">
                     {isZh ? grp.zh : grp.en}
                   </div>
                 )}
@@ -615,38 +459,199 @@ function ShellLayout() {
               </div>
             ))}
           </nav>
+        </div>
 
-          <div className="mt-3 space-y-2">
-            {/* Subtle version anchor at sidebar bottom */}
-            <div
-              title={`xBlueNode v${__APP_VERSION__}`}
-              className={cn(
-                "pt-2 border-t border-border/60 text-[11px] text-muted-foreground/70 select-none",
-                sidebarCollapsed
-                  ? "flex items-center justify-center font-mono-tech"
-                  : "px-2.5 flex items-center justify-between"
-              )}
-            >
-              {sidebarCollapsed ? (
-                <span className="text-[10px] font-mono-tech tracking-tight text-muted-foreground">
-                  v{__APP_VERSION__.split(".").slice(0, 2).join(".")}
-                </span>
-              ) : (
-                <>
-                  <span>xBlueNode</span>
-                  <span className="font-mono-tech">v{__APP_VERSION__}</span>
-                </>
-              )}
-            </div>
+        <div className="mt-3 pt-2">
+          {/* Subtle borderless version anchor at sidebar bottom */}
+          <div
+            title={`xBlueNode v${__APP_VERSION__}`}
+            className={cn(
+              "text-[11px] text-muted-foreground/60 select-none",
+              sidebarCollapsed
+                ? "flex items-center justify-center font-mono-tech"
+                : "px-2.5 flex items-center justify-between"
+            )}
+          >
+            {sidebarCollapsed ? (
+              <span className="text-[10px] font-mono-tech tracking-tight">
+                v{__APP_VERSION__.split(".").slice(0, 2).join(".")}
+              </span>
+            ) : (
+              <>
+                <span>xBlueNode</span>
+                <span className="font-mono-tech">v{__APP_VERSION__}</span>
+              </>
+            )}
           </div>
-        </aside>
+        </div>
+      </aside>
+
+      {/* Right-Hand Floating Rounded Inset Workspace Sheet */}
+      <div
+        className={cn(
+          "flex-1 min-w-0 flex flex-col bg-background md:my-2 md:mr-2 md:rounded-xl md:shadow-[0_1px_3px_rgba(15,23,42,0.045),0_0_0_1px_var(--border)] dark:md:shadow-[0_0_0_1px_var(--border)]",
+          isFullBleed
+            ? "h-screen md:h-[calc(100vh-1rem)] overflow-hidden"
+            : "min-h-screen md:min-h-[calc(100vh-1rem)]"
+        )}
+      >
+        {/* Borderless Top Header: Centered Soft-Pill Search + Right Borderless Action Icons */}
+        <header
+          data-testid="app-top-header"
+          className="sticky top-0 z-30 h-11 bg-background/92 backdrop-blur-md md:rounded-t-xl flex items-center justify-between gap-2 px-3.5 md:px-5 shrink-0"
+        >
+          <span className="sr-only">xBlueNode</span>
+
+          <div className="hidden lg:block w-28 shrink-0" aria-hidden="true" />
+
+          {/* Top-Center: Soft Sunken Command Palette Trigger */}
+          <div className="flex-1 flex justify-center min-w-0">
+            <button
+              type="button"
+              data-testid="global-cmdk-trigger"
+              onClick={() => setCmdkOpen(true)}
+              aria-label={tx("打开命令面板", "Open command palette")}
+              className="inline-flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-border-subtle bg-control-bg px-3 text-xs text-muted-foreground hover:text-foreground hover:bg-control-hover hover:border-border-hover active:scale-[0.99] transition-all duration-150 cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <Search className="h-3.5 w-3.5 text-xblue shrink-0" />
+                <span className="hidden sm:inline truncate">
+                  {tx(
+                    "搜索视图、模型、数据集、指标与看板…",
+                    "Search views, models, datasets, metrics, cockpits…"
+                  )}
+                </span>
+              </span>
+              <kbd className="rounded bg-background/90 px-1.5 py-0.5 text-[10px] font-mono-tech text-muted-foreground shadow-2xs shrink-0">
+                ⌘K
+              </kbd>
+            </button>
+          </div>
+
+          {/* Top-Right: Unified Borderless Toolbar (AI Copilot + Language + Auto-A Theme + User Menu) */}
+          <div className="flex items-center gap-1 shrink-0">
+            <HeaderAiCopilotButton tx={tx} />
+
+            <IconButton
+              data-testid="locale-toggle-btn"
+              onClick={toggleLocale}
+              aria-label={tx("语言", "Language")}
+              title={tx("English", "中文")}
+            >
+              <Languages className="h-4 w-4 shrink-0" />
+            </IconButton>
+
+            <IconButton
+              data-testid="theme-toggle-btn"
+              onClick={toggleTheme}
+              aria-label={themeTooltip}
+              title={themeTooltip}
+            >
+              {preference === "auto" ? (
+                <AutoThemeIcon className="h-4 w-4 shrink-0" />
+              ) : preference === "dark" ? (
+                <Moon className="h-4 w-4 shrink-0" />
+              ) : (
+                <Sun className="h-4 w-4 shrink-0" />
+              )}
+            </IconButton>
+
+            {/* Borderless User Menu Pill (100% unified hover physics with IconButtons) */}
+            <Popover
+              open={accountMenuOpen}
+              onOpenChange={setAccountMenuOpen}
+              align="right"
+              contentClassName="w-56 py-1"
+              trigger={
+                <button
+                  type="button"
+                  data-testid="shell-user-menu-btn"
+                  aria-expanded={accountMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setAccountMenuOpen((v) => !v)}
+                  className={cn(
+                    "inline-flex h-8 items-center gap-1.5 rounded-lg pl-1.5 pr-2 text-xs transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 ml-0.5 active:scale-[0.95]",
+                    accountMenuOpen
+                      ? "bg-xblue-soft text-xblue"
+                      : "text-foreground/82 hover:bg-hover-bg hover:text-foreground active:bg-active-bg"
+                  )}
+                >
+                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-xblue-soft text-xblue text-[11px] font-semibold shrink-0">
+                    {userInitial}
+                  </span>
+                  <span
+                    data-testid="shell-user-badge"
+                    className="hidden sm:inline font-medium max-w-[96px] truncate"
+                  >
+                    {cachedMe?.username ?? tx("账号", "Account")}
+                  </span>
+                  <ChevronDown
+                    className={cn(
+                      "h-3.5 w-3.5 text-muted-foreground transition-transform",
+                      accountMenuOpen && "rotate-180 text-xblue"
+                    )}
+                  />
+                </button>
+              }
+            >
+              <div role="menu">
+                {cachedMe && (
+                  <div className="px-3 py-2 border-b border-border-subtle space-y-0.5">
+                    <div className="text-xs font-semibold truncate">
+                      {cachedMe.username}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <span>{cachedMe.dept_id}</span>
+                      {primaryRole && (
+                        <>
+                          <span>·</span>
+                          <span>{tEnum(primaryRole)}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="p-1 space-y-0.5">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="shell-account-security-btn"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      setPwdError(null);
+                      setPwdModalOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-hover-bg transition-colors cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-xblue" />
+                    <span>{tx("账号安全", "Account Security")}</span>
+                  </button>
+                </div>
+
+                <div className="border-t border-border-subtle p-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="shell-logout-btn"
+                    onClick={() => void handleLogout()}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-red-600 dark:text-red-400 hover:bg-red-500/15 transition-colors cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>{tx("退出登录", "Sign out")}</span>
+                  </button>
+                </div>
+              </div>
+            </Popover>
+          </div>
+        </header>
 
         <main
           className={cn(
             "flex-1 min-w-0 w-full",
             isFullBleed
-              ? "h-[calc(100vh-3rem)] overflow-hidden flex flex-col p-2.5 md:p-3"
-              : "max-w-[1920px] mx-auto p-4 md:p-6"
+              ? "min-h-0 overflow-hidden flex flex-col px-3 pb-2.5 pt-1"
+              : "max-w-[1920px] mx-auto px-4 pb-5 pt-2 md:px-6 md:pb-6 md:pt-2.5"
           )}
         >
           <Outlet />

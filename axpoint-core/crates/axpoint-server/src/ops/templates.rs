@@ -1458,6 +1458,7 @@ where
             .execute_graph_aggregate(
                 &session.tenant_id,
                 &GraphAggregateJobPayload {
+                    subgraph_slug: None,
                     full: true,
                     full_type: None,
                     node_ids: Vec::new(),

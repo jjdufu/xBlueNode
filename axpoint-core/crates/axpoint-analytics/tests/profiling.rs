@@ -398,6 +398,7 @@ fn build_sales_order_mapping_fixture() -> (NodeTypeSpec, MappingSpec) {
         geo: MappingGeoSpec {
             lng_column: Some(String::from("lng")),
             lat_column: Some(String::from("lat")),
+            shape_column: None,
         },
         links: vec![MappingLinkSpec {
             link_type: String::from("FULFILLS"),

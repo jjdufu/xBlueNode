@@ -1002,6 +1002,36 @@ fn validate_mapping_time_and_geo(
             }
         }
     }
+    if let Some(shape_col) = mapping
+        .geo
+        .shape_column
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match ds_meta.columns.get(shape_col) {
+            None => push_err(
+                issues,
+                format!("{prefix}.geo.shape_column"),
+                "MAPPING_INVALID",
+                format!(
+                    "geo shape column '{shape_col}' not found in dataset '{}'",
+                    ds_meta.name
+                ),
+            ),
+            Some(&dt) if !matches!(dt, DataType::String | DataType::Json | DataType::Struct) => {
+                push_err(
+                    issues,
+                    format!("{prefix}.geo.shape_column"),
+                    "MAPPING_INVALID",
+                    format!(
+                        "geo shape column '{shape_col}' ({dt}) must be STRING, JSON, or STRUCT"
+                    ),
+                );
+            }
+            Some(_) => {}
+        }
+    }
 }
 
 fn validate_mapping_links(

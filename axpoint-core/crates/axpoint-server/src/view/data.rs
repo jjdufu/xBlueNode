@@ -1531,6 +1531,7 @@ fn build_nodes_geo_response(
     include_links: bool,
     drill_level: usize,
 ) -> WidgetDataResponse {
+    let include_shapes = items.iter().any(|r| r.geo_shape.is_some());
     let mut columns = vec![
         col_def("node_id", DataType::String),
         col_def("type_name", DataType::String),
@@ -1552,10 +1553,17 @@ fn build_nodes_geo_response(
             col_def("weight", DataType::Float64),
         ]);
     }
+    if include_shapes {
+        columns.push(col_def("geo_shape", DataType::Json));
+    }
 
     let mut rows: Vec<Vec<serde_json::Value>> =
         Vec::with_capacity(items.len().saturating_add(links.len()));
     for r in items {
+        let shape_json = r
+            .geo_shape
+            .and_then(|s| serde_json::to_value(s).ok())
+            .unwrap_or(serde_json::Value::Null);
         let mut row = vec![
             serde_json::Value::String(r.node_id.to_string()),
             serde_json::Value::String(r.type_name),
@@ -1577,12 +1585,15 @@ fn build_nodes_geo_response(
                 serde_json::Value::Null,
             ]);
         }
+        if include_shapes {
+            row.push(shape_json);
+        }
         rows.push(row);
     }
 
     if include_links {
         for l in links {
-            rows.push(vec![
+            let mut lrow = vec![
                 serde_json::Value::String(l.link_id.to_string()),
                 serde_json::Value::String(l.link_type.clone()),
                 serde_json::Value::Null,
@@ -1598,7 +1609,11 @@ fn build_nodes_geo_response(
                 opt_f64_json(Some(l.dst_lng)),
                 opt_f64_json(Some(l.dst_lat)),
                 opt_f64_json(Some(l.weight)),
-            ]);
+            ];
+            if include_shapes {
+                lrow.push(serde_json::Value::Null);
+            }
+            rows.push(lrow);
         }
     }
 

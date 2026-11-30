@@ -132,6 +132,47 @@ const fn export_format_slug(format: ExportFormat) -> &'static str {
     }
 }
 
+impl HttpSidecarClient {
+    /// Invokes `POST /parse/preview` on the Sidecar without persisting staged Parquet files.
+    ///
+    /// # Errors
+    /// Returns [`AppError::BadRequest`] if parse options cannot be serialized, or [`AppError::Parser`]
+    /// if the Sidecar request fails.
+    pub(crate) async fn parse_preview(
+        &self,
+        tenant_id: &str,
+        timezone: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+        options: &BTreeMap<String, String>,
+    ) -> Result<UnifiedParseResponse, AppError> {
+        let part = reqwest::multipart::Part::bytes(bytes).file_name(filename.to_owned());
+        let mut form = reqwest::multipart::Form::new().part("file", part);
+        if !options.is_empty() {
+            let opts_json = serde_json::to_string(options).map_err(|err| {
+                AppError::bad(
+                    "INVALID_ARGUMENT",
+                    format!("invalid parse options JSON: {err}"),
+                )
+            })?;
+            form = form.text("options", opts_json);
+        }
+
+        let resp = self
+            .http
+            .post(self.endpoint("/parse/preview"))
+            .header("X-AxPoint-Tenant", tenant_id)
+            .header("X-AxPoint-Timezone", timezone)
+            .header("traceparent", outbound_traceparent())
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|err| AppError::Parser(format!("sidecar /parse/preview failed: {err}")))?;
+
+        Self::decode_response(resp).await
+    }
+}
+
 impl SidecarPort for HttpSidecarClient {
     async fn parse_unified(
         &self,

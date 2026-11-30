@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router";
 import {
   createColumnHelper,
   tableFeatures,
@@ -6,6 +7,7 @@ import {
 } from "@tanstack/react-table";
 import {
   Clock,
+  Network,
   Plus,
   RefreshCw,
   Save,
@@ -13,6 +15,7 @@ import {
   ShieldAlert,
   Tag,
   Trash2,
+  Wand2,
   Webhook,
   X,
 } from "lucide-react";
@@ -133,6 +136,7 @@ export function DatasetTable({
   renderLineageSlot,
 }: DatasetTableProps) {
   const { tx, tEnum, fmtNum, fmtTime } = useI18n();
+  const navigate = useNavigate();
   const { can } = usePrincipal();
   const canSync = can("DATA_SYNC");
   const canAdmin = can("DATA_ADMIN");
@@ -455,23 +459,21 @@ export function DatasetTable({
                   )}
                   {tx("同步", "Sync")}
                 </button>
-                <span className="ml-1 pl-1 border-l border-border inline-flex">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={!canAdmin}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPendingDeleteDs(ds);
-                    }}
-                    aria-label={tx("删除", "Delete")}
-                    className="hover:text-red-600 hover:bg-red-500/10"
-                    data-testid={`delete-dataset-btn-${ds.name}`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={!canAdmin}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPendingDeleteDs(ds);
+                  }}
+                  aria-label={tx("删除", "Delete")}
+                  className="hover:text-red-600 hover:bg-red-500/10"
+                  data-testid={`delete-dataset-btn-${ds.name}`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
               </div>
             );
           },
@@ -883,19 +885,19 @@ export function DatasetTable({
           </div>
         )}
 
-        {/* Dataset Table */}
-        <div className="overflow-x-auto rounded border border-border">
+        {/* Flush Borderless Dataset Table (No concentric box-inside-Card) */}
+        <div className="overflow-x-auto -mx-3.5 -mb-3.5">
           <table
             className="w-full text-left text-xs"
             data-testid="dataset-table"
           >
-            <thead className="bg-muted/60 border-b border-border">
+            <thead className="bg-muted/50 text-[11px] border-y border-border-subtle">
               {table.getHeaderGroups().map((headerGroup) => (
                 <tr key={headerGroup.id}>
                   {headerGroup.headers.map((header) => (
                     <th
                       key={header.id}
-                      className="px-3 py-2 font-medium text-muted-foreground whitespace-nowrap"
+                      className="px-4 py-2 font-medium text-muted-foreground whitespace-nowrap"
                     >
                       {header.isPlaceholder ? null : (
                         <table.FlexRender header={header} />
@@ -905,12 +907,12 @@ export function DatasetTable({
                 </tr>
               ))}
             </thead>
-            <tbody>
+            <tbody className="divide-y divide-border-subtle">
               {table.getRowModel().rows.length === 0 ? (
                 <tr>
                   <td
                     colSpan={6}
-                    className="px-3 py-8 text-center text-muted-foreground"
+                    className="px-4 py-8 text-center text-muted-foreground"
                   >
                     {tx("暂无数据集", "No datasets registered")}
                   </td>
@@ -924,16 +926,16 @@ export function DatasetTable({
                       key={row.id}
                       onClick={() => onSelectDataset(ds.id)}
                       data-testid={`dataset-row-${ds.name}`}
-                      className={`border-b border-border last:border-0 cursor-pointer transition-colors ${
+                      className={`cursor-pointer transition-colors ${
                         isSelected
                           ? "bg-xblue-soft/55"
-                          : "hover:bg-hover-bg"
+                          : "hover:bg-row-hover"
                       }`}
                     >
                       {row.getAllCells().map((cell, cIdx) => (
                         <td
                           key={cell.id}
-                          className={`px-3 py-2 ${
+                          className={`px-4 py-2.5 ${
                             cIdx === 0 && isSelected
                               ? "border-l-2 border-l-xblue"
                               : ""
@@ -1000,6 +1002,34 @@ export function DatasetTable({
                   #{fmtNum(selectedDataset.last_snapshot_id, 0)}
                 </span>
               )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  navigate(
+                    `/analytics?tab=transform&dataset=${encodeURIComponent(selectedDataset.id)}`
+                  );
+                }}
+                data-testid="inspector-goto-transform-btn"
+              >
+                <Wand2 className="h-3.5 w-3.5" />
+                {tx("加工派生", "Transform")}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  navigate("/studio");
+                }}
+                data-testid="inspector-goto-studio-btn"
+              >
+                <Network className="h-3.5 w-3.5" />
+                {tx("模型映射", "Model Studio")}
+              </Button>
             </div>
           ) : (
             tx("数据集详情", "Dataset Details")

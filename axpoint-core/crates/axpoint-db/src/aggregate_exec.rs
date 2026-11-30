@@ -52,10 +52,17 @@ struct ChildMetricSample {
 }
 
 struct TargetResolveCtx<'a> {
+    subgraph_slug: &'a str,
     is_full_all: bool,
     full_type_opt: Option<&'a str>,
     direct_seed_by_type: &'a BTreeMap<String, BTreeSet<Uuid>>,
     dirty_instances: &'a BTreeSet<DirtyInstance>,
+}
+
+struct StepExecScope<'a> {
+    tenant_id: &'a str,
+    subgraph_slug: &'a str,
+    batch_id: Uuid,
 }
 
 struct MetricUpdateCtx<'a> {
@@ -193,9 +200,10 @@ async fn run_graph_aggregate_locked(
     tenant_id: &str,
     payload: &GraphAggregateJobPayload,
 ) -> Result<serde_json::Value, AppError> {
-    let doc = load_main_schema_doc(store, tenant_id).await?;
+    let subgraph_slug = payload.effective_subgraph();
+    let doc = load_subgraph_schema_doc(store, tenant_id, subgraph_slug).await?;
     if has_four_path_edge_rules(&doc) {
-        return run_four_path_aggregate_locked(store, tenant_id, &doc).await;
+        return run_four_path_aggregate_locked(store, tenant_id, subgraph_slug, &doc).await;
     }
     let plan = MetricDependencyPlan::from_schema(&doc);
     let layers = plan.layers();
@@ -219,10 +227,16 @@ async fn run_graph_aggregate_locked(
         points_written: 0,
     };
     let batch_id = Uuid::new_v4();
+    let scope = StepExecScope {
+        tenant_id,
+        subgraph_slug,
+        batch_id,
+    };
 
     for layer in &layers {
         for step in layer {
             let resolve_ctx = TargetResolveCtx {
+                subgraph_slug,
                 is_full_all,
                 full_type_opt,
                 direct_seed_by_type: &direct_seed_by_type,
@@ -234,8 +248,7 @@ async fn run_graph_aggregate_locked(
             }
             execute_rule_step_batches(
                 store,
-                tenant_id,
-                batch_id,
+                &scope,
                 step,
                 &target_ids,
                 &mut dirty_instances,
@@ -281,19 +294,21 @@ async fn initialize_dirty_seeds(
         })
         .collect();
 
+    let subgraph_slug = payload.effective_subgraph();
     let mut dirty = BTreeSet::new();
     let mut direct_by_type: BTreeMap<String, BTreeSet<Uuid>> = BTreeMap::new();
     let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
 
     if let Some(ft) = full_type_opt {
         let rows = sqlx::query(
-            "SELECT id FROM xb_nodes WHERE tenant_id = $1 AND subgraph_slug = 'main' AND type_name = $2",
+            "SELECT id FROM xb_nodes WHERE tenant_id = $1 AND subgraph_slug = $2 AND type_name = $3",
         )
-            .bind(tenant_id)
-            .bind(ft)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|err| AppError::Database(format!("load full_type seed nodes: {err}")))?;
+        .bind(tenant_id)
+        .bind(subgraph_slug)
+        .bind(ft)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("load full_type seed nodes: {err}")))?;
         let ms = declared_metrics.get(ft).cloned().unwrap_or_default();
         for r in rows {
             let nid: Uuid = r.get("id");
@@ -313,9 +328,10 @@ async fn initialize_dirty_seeds(
 
     if !payload.node_ids.is_empty() {
         let rows = sqlx::query(
-            "SELECT id, type_name, metrics FROM xb_nodes WHERE tenant_id = $1 AND subgraph_slug = 'main' AND id = ANY($2)",
+            "SELECT id, type_name, metrics FROM xb_nodes WHERE tenant_id = $1 AND subgraph_slug = $2 AND id = ANY($3)",
         )
         .bind(tenant_id)
+        .bind(subgraph_slug)
         .bind(&payload.node_ids)
         .fetch_all(&mut *tx)
         .await
@@ -371,13 +387,14 @@ async fn resolve_step_targets(
 
     if ctx.is_full_all || ctx.full_type_opt == Some(target_v.type_name.as_str()) {
         let rows = sqlx::query(
-            "SELECT id FROM xb_nodes WHERE tenant_id = $1 AND subgraph_slug = 'main' AND type_name = $2",
+            "SELECT id FROM xb_nodes WHERE tenant_id = $1 AND subgraph_slug = $2 AND type_name = $3",
         )
-            .bind(tenant_id)
-            .bind(&target_v.type_name)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|err| AppError::Database(format!("load full target nodes: {err}")))?;
+        .bind(tenant_id)
+        .bind(ctx.subgraph_slug)
+        .bind(&target_v.type_name)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("load full target nodes: {err}")))?;
         let out: BTreeSet<Uuid> = rows.into_iter().map(|r| r.get("id")).collect();
         tx.commit()
             .await
@@ -418,26 +435,27 @@ async fn resolve_step_targets(
                            FROM xb_links l
                            JOIN xb_nodes p ON p.tenant_id = l.tenant_id AND p.id = l.src_node_id
                           WHERE l.tenant_id = $1
-                            AND l.subgraph_slug = 'main'
-                            AND p.subgraph_slug = 'main'
-                            AND l.link_type = $2
-                            AND l.dst_node_id = ANY($3)
-                            AND p.type_name = $4"
+                            AND l.subgraph_slug = $2
+                            AND p.subgraph_slug = $2
+                            AND l.link_type = $3
+                            AND l.dst_node_id = ANY($4)
+                            AND p.type_name = $5"
                     }
                     LinkDirection::In => {
                         "SELECT DISTINCT p.id
                            FROM xb_links l
                            JOIN xb_nodes p ON p.tenant_id = l.tenant_id AND p.id = l.dst_node_id
                           WHERE l.tenant_id = $1
-                            AND l.subgraph_slug = 'main'
-                            AND p.subgraph_slug = 'main'
-                            AND l.link_type = $2
-                            AND l.src_node_id = ANY($3)
-                            AND p.type_name = $4"
+                            AND l.subgraph_slug = $2
+                            AND p.subgraph_slug = $2
+                            AND l.link_type = $3
+                            AND l.src_node_id = ANY($4)
+                            AND p.type_name = $5"
                     }
                 };
                 let rows = sqlx::query(sql)
                     .bind(tenant_id)
+                    .bind(ctx.subgraph_slug)
                     .bind(&rule.via_link_type)
                     .bind(&dirty_children)
                     .bind(parent_type)
@@ -461,8 +479,7 @@ async fn resolve_step_targets(
 
 async fn execute_rule_step_batches(
     store: &PgStore,
-    tenant_id: &str,
-    batch_id: Uuid,
+    scope: &StepExecScope<'_>,
     step: &MetricRuleStep,
     target_ids: &BTreeSet<Uuid>,
     dirty_instances: &mut BTreeSet<DirtyInstance>,
@@ -476,19 +493,26 @@ async fn execute_rule_step_batches(
     };
 
     for chunk in all_ids.chunks(BATCH_LIMIT) {
-        let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
+        let mut tx = begin_tenant_tx(store.pool(), scope.tenant_id).await?;
         let computed = match step {
             MetricRuleStep::Derived { expression, .. } => {
-                compute_derived_batch_tx(&mut tx, tenant_id, chunk, expression).await?
+                compute_derived_batch_tx(&mut tx, scope.tenant_id, chunk, expression).await?
             }
             MetricRuleStep::Aggregation { rule, .. } => {
-                compute_aggregation_batch_tx(&mut tx, tenant_id, chunk, rule).await?
+                compute_aggregation_batch_tx(
+                    &mut tx,
+                    scope.tenant_id,
+                    scope.subgraph_slug,
+                    chunk,
+                    rule,
+                )
+                .await?
             }
         };
 
         let upd_ctx = MetricUpdateCtx {
-            tenant_id,
-            batch_id,
+            tenant_id: scope.tenant_id,
+            batch_id: scope.batch_id,
             target_v: &target_v,
             source_tag,
         };
@@ -545,6 +569,7 @@ async fn compute_derived_batch_tx(
 async fn compute_aggregation_batch_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
+    subgraph_slug: &str,
     parent_ids: &[Uuid],
     rule: &AggRuleSpec,
 ) -> Result<BTreeMap<Uuid, Option<f64>>, AppError> {
@@ -561,7 +586,15 @@ async fn compute_aggregation_batch_tx(
             Some(ast) => try_translate_pg_child_filter(ast),
         };
         if let Some(where_pred) = pg_filter {
-            return compute_aggregation_sql_tx(tx, tenant_id, parent_ids, rule, &where_pred).await;
+            return compute_aggregation_sql_tx(
+                tx,
+                tenant_id,
+                subgraph_slug,
+                parent_ids,
+                rule,
+                &where_pred,
+            )
+            .await;
         }
     }
 
@@ -571,6 +604,7 @@ async fn compute_aggregation_batch_tx(
 async fn compute_aggregation_sql_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
+    subgraph_slug: &str,
     parent_ids: &[Uuid],
     rule: &AggRuleSpec,
     where_pred: &str,
@@ -616,7 +650,7 @@ async fn compute_aggregation_sql_tx(
                 AND c.type_name = $4
                 AND ({where_pred})
            ) ON l.tenant_id = $1
-            AND l.subgraph_slug = 'main'
+            AND l.subgraph_slug = $6
             AND l.link_type = $3
             AND {join_cond}
           GROUP BY p.parent_id"
@@ -628,6 +662,7 @@ async fn compute_aggregation_sql_tx(
         .bind(&rule.via_link_type)
         .bind(&rule.source_type_name)
         .bind(&rule.source_metric)
+        .bind(subgraph_slug)
         .fetch_all(&mut **tx)
         .await
         .map_err(|err| AppError::Database(format!("execute SQL neighbor aggregation: {err}")))?;
@@ -1127,7 +1162,7 @@ pub async fn explain_node_metric_impl(
     } else {
         build_non_rule_explain_tx(
             &mut tx,
-            tenant_id,
+            (tenant_id, &subgraph_slug),
             &node,
             metric_name,
             value,
@@ -1417,26 +1452,28 @@ async fn build_edge_to_vertex_explain_tx(
 
 async fn build_non_rule_explain_tx(
     tx: &mut Transaction<'_, Postgres>,
-    tenant_id: &str,
+    scope: (&str, &str),
     node: &BlueNode,
     metric_name: &str,
     value: Option<f64>,
     computed_at: Option<DateTime<Utc>>,
     latest_tag: Option<&str>,
 ) -> Result<MetricExplainResponse, AppError> {
+    let (tenant_id, subgraph_slug) = scope;
     let mapping_row = if let Some(ds_id) = node.source_dataset_id {
         sqlx::query(
             "SELECT m.id, m.name, d.name AS dataset_name, m.spec
                FROM xb_mappings m
                JOIN ds_datasets d ON d.id = m.dataset_id AND d.tenant_id = m.tenant_id
               WHERE m.tenant_id = $1
-                AND m.subgraph_slug = 'main'
-                AND m.dataset_id = $2
-                AND m.node_type = $3
+                AND m.subgraph_slug = $2
+                AND m.dataset_id = $3
+                AND m.node_type = $4
               ORDER BY m.enabled DESC, m.name ASC
               LIMIT 1",
         )
         .bind(tenant_id)
+        .bind(subgraph_slug)
         .bind(ds_id)
         .bind(&node.type_name)
         .fetch_optional(&mut **tx)
@@ -1496,12 +1533,18 @@ async fn build_non_rule_explain_tx(
     })
 }
 
-async fn load_main_schema_doc(store: &PgStore, tenant_id: &str) -> Result<SchemaDoc, AppError> {
+async fn load_subgraph_schema_doc(
+    store: &PgStore,
+    tenant_id: &str,
+    subgraph_slug: &str,
+) -> Result<SchemaDoc, AppError> {
     let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
-    let doc = crate::studio_repo::load_schema_doc_tx(&mut tx, tenant_id, "main").await?;
-    tx.commit()
-        .await
-        .map_err(|err| AppError::Database(format!("commit load_main_schema_doc: {err}")))?;
+    let doc = crate::studio_repo::load_schema_doc_tx(&mut tx, tenant_id, subgraph_slug).await?;
+    tx.commit().await.map_err(|err| {
+        AppError::Database(format!(
+            "commit load_subgraph_schema_doc({subgraph_slug}): {err}"
+        ))
+    })?;
     Ok(doc)
 }
 
@@ -1521,10 +1564,11 @@ fn has_four_path_edge_rules(doc: &SchemaDoc) -> bool {
 async fn run_four_path_aggregate_locked(
     store: &PgStore,
     tenant_id: &str,
+    subgraph_slug: &str,
     doc: &SchemaDoc,
 ) -> Result<serde_json::Value, AppError> {
     let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
-    let stats = propagate_subgraph_4path_tx(&mut tx, tenant_id, "main", doc).await?;
+    let stats = propagate_subgraph_4path_tx(&mut tx, tenant_id, subgraph_slug, doc).await?;
     tx.commit()
         .await
         .map_err(|err| AppError::Database(format!("commit run_four_path_aggregate: {err}")))?;

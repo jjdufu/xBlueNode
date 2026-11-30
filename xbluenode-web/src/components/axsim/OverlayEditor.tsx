@@ -270,10 +270,10 @@ export function OverlayEditor({
 
     const typeColors = [
       accentBlue,
-      isDark ? "#2dd4bf" : "#0d9488",
-      isDark ? "#a78bfa" : "#7c3aed",
-      isDark ? "#fbbf24" : "#d97706",
-      isDark ? "#34d399" : "#059669",
+      isDark ? "#38bdf8" : "#0d9488",
+      isDark ? "#c084fc" : "#7c3aed",
+      isDark ? "#facc15" : "#d97706",
+      isDark ? "#ff8e5e" : "#059669",
     ];
     const distinctTypes = Array.from(
       new Set(filteredNodes.map((n) => n.type_name).filter(Boolean))

@@ -56,11 +56,11 @@ export function SimNodeCardG6({
   const absPct = deltaPct !== null ? Math.abs(deltaPct) : 0;
   let accentColor = "#71717a";
   if (acted) {
-    accentColor = "#2563eb";
+    accentColor = "var(--primary)";
   } else if (deltaPct !== null && deltaPct < 0) {
-    accentColor = absPct >= 15 ? "#dc2626" : "#d97706";
+    accentColor = absPct >= 15 ? "var(--status-err-fg)" : "var(--status-warn-fg)";
   } else if (deltaPct !== null && deltaPct > 0) {
-    accentColor = "#059669";
+    accentColor = "var(--status-ok-fg)";
   }
 
   const hasCi =

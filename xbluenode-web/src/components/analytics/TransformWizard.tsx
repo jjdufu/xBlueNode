@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   CheckCircle2,
+  Code2,
+  Play,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -20,24 +22,33 @@ import {
   Button,
   Card,
   Input,
+  SegmentedControl,
   StatusBadge,
   Textarea,
 } from "@/components/ui/primitives";
 
 export interface TransformWizardProps {
   catalog: AnalyticsCatalogResponse;
+  initialDatasetId?: string | null;
   onMaterialized?: () => Promise<void> | void;
 }
 
+type TransformMode = "ai" | "sql";
+
 export function TransformWizard({
   catalog,
+  initialDatasetId,
   onMaterialized,
 }: TransformWizardProps) {
   const { tx, tEnum, fmtNum } = useI18n();
   const { canAny } = usePrincipal();
   const canTransform = canAny(["DATA_SYNC", "DATA_ADMIN", "STUDIO_EDIT"]);
 
+  const [mode, setMode] = useState<TransformMode>(() =>
+    initialDatasetId ? "sql" : "ai"
+  );
   const [instruction, setInstruction] = useState("");
+  const [directSql, setDirectSql] = useState("");
   const [sourceDatasetIds, setSourceDatasetIds] = useState<string[]>([]);
   const [sourceFilter, setSourceFilter] = useState("");
   const [targetName, setTargetName] = useState("");
@@ -55,14 +66,73 @@ export function TransformWizard({
 
   useEffect(() => {
     const datasets = catalog.datasets ?? [];
+    if (initialDatasetId) {
+      const matched = datasets.find(
+        (d) => d.id === initialDatasetId || d.name === initialDatasetId
+      );
+      if (matched) {
+        setSourceDatasetIds([matched.id]);
+        setMode("sql");
+        setDirectSql((prev) =>
+          prev.trim() ? prev : `SELECT * FROM ${matched.name} LIMIT 1000`
+        );
+        setTargetName((prev) =>
+          prev.trim() ? prev : `${matched.name}_clean`.slice(0, 60)
+        );
+        return;
+      }
+    }
     const preferred = datasets[0];
     if (sourceDatasetIds.length === 0 && preferred) {
       setSourceDatasetIds([preferred.id]);
     }
-  }, [catalog.datasets, sourceDatasetIds.length]);
+  }, [catalog.datasets, initialDatasetId, sourceDatasetIds.length]);
+
+  const firstSelectedDs = (catalog.datasets ?? []).find((d) =>
+    sourceDatasetIds.includes(d.id)
+  );
+  const secondSelectedDs = (catalog.datasets ?? []).find(
+    (d) => sourceDatasetIds.includes(d.id) && d.id !== firstSelectedDs?.id
+  );
+
+  const applySqlTemplate = (kind: "dedup" | "join" | "trajectory" | "rollup") => {
+    const t1 = firstSelectedDs?.name ?? "source_table";
+    const t2 = secondSelectedDs?.name ?? "other_table";
+    if (kind === "dedup") {
+      setDirectSql(
+        `WITH ranked AS (\n  SELECT *, ROW_NUMBER() OVER (PARTITION BY vin ORDER BY ts DESC) AS _rn\n  FROM ${t1}\n)\nSELECT * EXCLUDE (_rn) FROM ranked WHERE _rn = 1`
+      );
+      setInstruction(tx("按主键去重保留最新记录", "Deduplicate by key keeping latest row"));
+      setTargetName((prev) => prev.trim() || `${t1}_latest`.slice(0, 60));
+    } else if (kind === "join") {
+      setDirectSql(
+        `SELECT a.*, b.* EXCLUDE (vin)\nFROM ${t1} a\nLEFT JOIN ${t2} b ON a.vin = b.vin`
+      );
+      setInstruction(tx("多接口宽表关联融合", "Join multiple API tables by key"));
+      setTargetName((prev) => prev.trim() || `${t1}_joined`.slice(0, 60));
+    } else if (kind === "trajectory") {
+      setDirectSql(
+        `SELECT\n  vin,\n  MAX(ts) AS last_ts,\n  ARG_MAX(lng, ts) AS last_lng,\n  ARG_MAX(lat, ts) AS last_lat,\n  COUNT(*) AS point_count,\n  json_object(\n    'type', 'LineString',\n    'coordinates', list([lng, lat] ORDER BY ts)\n  )::VARCHAR AS trajectory_geojson\nFROM ${t1}\nWHERE lng IS NOT NULL AND lat IS NOT NULL\nGROUP BY vin\nHAVING COUNT(*) >= 2`
+      );
+      setInstruction(tx("打点坐标聚合为 GeoJSON 轨迹折线", "Aggregate GPS points into GeoJSON LineString"));
+      setTargetName((prev) => prev.trim() || `${t1}_trajectory_geo`.slice(0, 60));
+    } else {
+      setDirectSql(
+        `SELECT\n  api_code,\n  COUNT(*) AS call_count,\n  AVG(latency_ms) AS avg_latency_ms,\n  SUM(cost_fen) / 100.0 AS total_cost_yuan\nFROM ${t1}\nGROUP BY api_code`
+      );
+      setInstruction(tx("按维度分组汇总指标", "Group and aggregate metrics"));
+      setTargetName((prev) => prev.trim() || `${t1}_summary`.slice(0, 60));
+    }
+  };
+
+  const canSubmit =
+    canTransform &&
+    !generating &&
+    sourceDatasetIds.length > 0 &&
+    (mode === "sql" ? directSql.trim().length > 0 : instruction.trim().length > 0);
 
   const handleGenerateDraft = async () => {
-    if (!canTransform || !instruction.trim() || sourceDatasetIds.length === 0) {
+    if (!canSubmit) {
       return;
     }
     const effectiveTargetName = targetName.trim() || "transformed_dataset";
@@ -71,7 +141,10 @@ export function TransformWizard({
     setAppliedInfo(null);
     try {
       const created = await analyticsApi.createTransformDraft({
-        instruction: instruction.trim(),
+        instruction:
+          instruction.trim() ||
+          (mode === "sql" ? "Direct SQL transform" : ""),
+        ...(mode === "sql" ? { sql_text: directSql.trim() } : {}),
         source_datasets: sourceDatasetIds,
         target_dataset_name: effectiveTargetName,
       });
@@ -152,33 +225,124 @@ export function TransformWizard({
 
   return (
     <div className="space-y-3" data-testid="analytics-transform-wizard">
-      {/* Step 1: Natural Language Specification */}
+      {/* Step 1: SQL / AI Specification */}
       <Card className="p-4 space-y-3">
-        <div className="flex items-center justify-between border-b border-border pb-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2 text-xs">
           <div className="flex items-center gap-2 font-semibold">
             <Wand2 className="h-3.5 w-3.5 text-xblue" />
-            <span>{tx("智能数据变换与派生视图", "AI Data Transform")}</span>
+            <span>
+              {tx("数据加工与派生视图", "Data Preparation & Derived View")}
+            </span>
           </div>
-          <Badge variant="outline">{tEnum("DERIVED_VIEW")}</Badge>
+          <div className="flex items-center gap-2">
+            <SegmentedControl<TransformMode>
+              value={mode}
+              onChange={(next) => setMode(next)}
+              items={[
+                {
+                  key: "sql",
+                  label: tx("SQL / 模板加工（零 AI）", "Direct SQL (No AI)"),
+                  icon: <Code2 className="h-3 w-3" />,
+                  testId: "transform-mode-sql",
+                },
+                {
+                  key: "ai",
+                  label: tx("AI 生成 SQL", "AI Generate SQL"),
+                  icon: <Sparkles className="h-3 w-3" />,
+                  testId: "transform-mode-ai",
+                },
+              ]}
+            />
+            <Badge variant="outline">{tEnum("DERIVED_VIEW")}</Badge>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
-          <div className="md:col-span-7 space-y-1.5">
-            <label className="font-medium text-muted-foreground">
-              {tx("清洗与聚合指令", "Transform Instruction")}
-            </label>
-            <Textarea
-              rows={3}
-              value={instruction}
-              disabled={!canTransform}
-              onChange={(e) => setInstruction(e.target.value)}
-              placeholder={tx(
-                "筛选已支付订单并按仓库编码汇总笔数与总金额",
-                "Filter paid orders and aggregate order count and total amount by warehouse"
-              )}
-              className="text-xs"
-              data-testid="transform-instruction-input"
-            />
+          <div className="md:col-span-7 space-y-2">
+            {mode === "sql" ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <label className="font-medium text-muted-foreground">
+                    {tx("DuckDB 加工 SQL（只读 SELECT）", "DuckDB Transform SQL (Read-Only SELECT)")}
+                  </label>
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      disabled={!canTransform}
+                      onClick={() => applySqlTemplate("dedup")}
+                      className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:border-xblue cursor-pointer"
+                      data-testid="transform-tpl-dedup"
+                    >
+                      {tx("主键去重最新", "Dedup Latest")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canTransform}
+                      onClick={() => applySqlTemplate("join")}
+                      className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:border-xblue cursor-pointer"
+                      data-testid="transform-tpl-join"
+                    >
+                      {tx("多表宽表关联", "Multi-Table Join")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canTransform}
+                      onClick={() => applySqlTemplate("trajectory")}
+                      className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:border-xblue cursor-pointer"
+                      data-testid="transform-tpl-trajectory"
+                    >
+                      {tx("轨迹折线聚合", "GeoJSON Trajectory")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canTransform}
+                      onClick={() => applySqlTemplate("rollup")}
+                      className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:border-xblue cursor-pointer"
+                      data-testid="transform-tpl-rollup"
+                    >
+                      {tx("指标分组汇总", "Group Rollup")}
+                    </button>
+                  </div>
+                </div>
+                <Textarea
+                  rows={5}
+                  value={directSql}
+                  disabled={!canTransform}
+                  onChange={(e) => setDirectSql(e.target.value)}
+                  placeholder="SELECT * FROM your_dataset LIMIT 1000"
+                  className="text-xs font-mono-tech"
+                  data-testid="transform-direct-sql-input"
+                />
+                <Input
+                  value={instruction}
+                  disabled={!canTransform}
+                  onChange={(e) => setInstruction(e.target.value)}
+                  placeholder={tx(
+                    "可选：填写加工备注说明（不调用 AI）",
+                    "Optional note describing this transform (no AI invoked)"
+                  )}
+                  className="h-7 text-xs"
+                />
+              </>
+            ) : (
+              <>
+                <label className="font-medium text-muted-foreground">
+                  {tx("清洗与聚合指令", "Transform Instruction")}
+                </label>
+                <Textarea
+                  rows={3}
+                  value={instruction}
+                  disabled={!canTransform}
+                  onChange={(e) => setInstruction(e.target.value)}
+                  placeholder={tx(
+                    "筛选已支付订单并按仓库编码汇总笔数与总金额",
+                    "Filter paid orders and aggregate order count and total amount by warehouse"
+                  )}
+                  className="text-xs"
+                  data-testid="transform-instruction-input"
+                />
+              </>
+            )}
           </div>
 
           <div className="md:col-span-5 space-y-2.5">
@@ -263,19 +427,20 @@ export function TransformWizard({
                 <Button
                   type="button"
                   variant="primary"
-                  disabled={
-                    !canTransform ||
-                    generating ||
-                    !instruction.trim() ||
-                    sourceDatasetIds.length === 0
-                  }
+                  disabled={!canSubmit}
                   onClick={() => void handleGenerateDraft()}
                   data-testid="transform-generate-btn"
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
+                  {mode === "sql" ? (
+                    <Play className="h-3.5 w-3.5" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
                   {generating
-                    ? tx("生成中…", "Generating…")
-                    : tx("生成草案", "Generate")}
+                    ? tx("试跑预览中…", "Running preview…")
+                    : mode === "sql"
+                      ? tx("校验并试跑预览", "Validate & Preview")
+                      : tx("生成草案", "Generate")}
                 </Button>
               </div>
             </div>

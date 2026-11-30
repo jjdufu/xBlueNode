@@ -429,11 +429,11 @@ export function PropertyTable({ properties, onChange }: PropertyTableProps) {
           </>
         }
       >
-        <div className="overflow-x-auto rounded-md border border-border">
+        <div className="overflow-x-auto -mx-4">
           <table className="w-full border-collapse text-left text-xs">
-            <thead className="bg-muted/60 text-[11px] text-muted-foreground">
+            <thead className="bg-muted/50 text-[11px] text-muted-foreground border-y border-border-subtle">
               <tr>
-                <th className="px-2.5 py-2 font-medium">
+                <th className="px-3 py-2 font-medium">
                   {tx("字段名", "Field")}
                 </th>
                 <th className="px-2.5 py-2 font-medium">
@@ -457,7 +457,7 @@ export function PropertyTable({ properties, onChange }: PropertyTableProps) {
                 {canEdit && <th className="px-2 py-2 font-medium w-10" />}
               </tr>
             </thead>
-            <tbody className="divide-y divide-border">
+            <tbody className="divide-y divide-border-subtle">
               {properties.map((row, idx) => (
                 <tr key={idx} className="hover:bg-hover-bg">
                   <td className="p-2">

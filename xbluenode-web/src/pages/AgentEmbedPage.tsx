@@ -22,6 +22,7 @@ import {
   type StreamingToolItem,
 } from "@/components/axagent/MessageView";
 import {
+  AutoThemeIcon,
   Badge,
   Button,
   Card,
@@ -39,7 +40,7 @@ interface EmbedErrorBannerState {
 
 export function AgentEmbedPage() {
   const { token } = useParams<{ token: string }>();
-  const { isDark, toggleTheme } = useTheme();
+  const { isDark, preference, toggleTheme } = useTheme();
   const { isZh, toggleLocale, tx } = useI18n();
 
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -378,7 +379,9 @@ export function AgentEmbedPage() {
               : tx("暗色模式", "Dark mode")
           }
         >
-          {isDark ? (
+          {preference === "auto" ? (
+            <AutoThemeIcon className="h-4 w-4 text-xblue" />
+          ) : isDark ? (
             <Sun className="h-4 w-4" />
           ) : (
             <Moon className="h-4 w-4" />

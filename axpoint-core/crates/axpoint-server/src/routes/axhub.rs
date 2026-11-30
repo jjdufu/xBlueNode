@@ -449,6 +449,7 @@ pub(crate) fn router() -> Router<AppState> {
         )
         .route("/axhub/datasets/{id}/lineage", get(get_lineage_handler))
         .route("/axhub/uploads", post(upload_file_handler))
+        .route("/axhub/uploads/preview", post(preview_upload_handler))
         .route("/axhub/uploads/{id}", get(get_upload_handler))
         .route(
             "/axhub/webhooks",
@@ -1154,7 +1155,10 @@ async fn read_upload_multipart(
                     dataset_prefix = Some(sanitize_dataset_prefix(trimmed));
                 }
             }
-            "log_format" | "json_explode" | "ocr" | "record_tag" if !text_val.trim().is_empty() => {
+            "log_format" | "json_explode" | "ocr" | "record_tag" | "split_by"
+            | "parse_nested_json"
+                if !text_val.trim().is_empty() =>
+            {
                 options.insert(name, text_val.trim().to_owned());
             }
             _ => {}
@@ -1275,6 +1279,35 @@ async fn upload_file_handler(
             deduplicated: false,
         }),
     ))
+}
+
+async fn preview_upload_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    multipart: Multipart,
+) -> Result<Json<axpoint_domain::axhub::UnifiedParseResponse>, HttpError> {
+    principal.require(Permission::DataSync)?;
+    let ParsedMultipartUpload {
+        file_name,
+        raw_bytes,
+        options,
+        ..
+    } = read_upload_multipart(multipart).await?;
+    let timezone = state
+        .store
+        .get_tenant_timezone(&principal.tenant_id)
+        .await?;
+    let parsed = state
+        .sidecar
+        .parse_preview(
+            &principal.tenant_id,
+            &timezone,
+            &file_name,
+            raw_bytes,
+            &options,
+        )
+        .await?;
+    Ok(Json(parsed))
 }
 
 async fn get_upload_handler(

@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
+import { copyTextToClipboard } from "@/lib/utils";
 
 const EMBED_CANDIDATE_PERMISSIONS: readonly Permission[] = [
   "DATA_READ",
@@ -77,12 +78,9 @@ export function EmbedDialog({
 
   const copyText = useCallback(
     async (text: string, field: "url" | "iframe") => {
-      try {
-        await navigator.clipboard.writeText(text);
+      if (await copyTextToClipboard(text)) {
         setCopiedField(field);
         setTimeout(() => setCopiedField(null), 1800);
-      } catch {
-        // Clipboard API may be unavailable in headless contexts.
       }
     },
     []

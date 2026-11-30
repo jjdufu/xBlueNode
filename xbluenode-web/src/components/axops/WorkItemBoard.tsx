@@ -57,7 +57,7 @@ function getPriorityBadgeClass(priority: WorkItemPriority): string {
 }
 
 export function WorkItemBoard() {
-  const { isZh, tx, tEnum, fmtNum, fmtTime } = useI18n();
+  const { isZh, tx, tEnum, fmtTime } = useI18n();
   const { me, can, canAny } = usePrincipal();
   const canWrite = canAny(["OPS_ADMIN", "FLOW_RUN", "ALERT_ACK"]);
   const canReadUsers = can("GUARD_ADMIN");
@@ -381,9 +381,6 @@ export function WorkItemBoard() {
                 {tx("列表", "List")}
               </button>
             </div>
-            <Badge variant="outline">
-              {tx(`${fmtNum(items.length, 0)} 项`, `${fmtNum(items.length, 0)} items`)}
-            </Badge>
           </div>
 
           <div className="flex items-center gap-2">

@@ -24,6 +24,148 @@ from security import SidecarError
 
 _STREAM_THRESHOLD_BYTES = 64 * 1024 * 1024
 _MAX_FLATTEN_DEPTH = 6
+_MAX_SPLIT_GROUPS = 32
+_DISCRIMINATOR_CANDIDATES: tuple[str, ...] = (
+    "api_code",
+    "event_type",
+    "msg_type",
+    "log_type",
+    "interface_code",
+    "action",
+    "type",
+    "kind",
+    "topic",
+    "event_name",
+)
+
+
+def _try_parse_nested_json_str(val: str) -> dict[str, Any] | list[Any] | None:
+    """Parse a JSON-encoded object or array stored inside a string field."""
+    stripped = val.strip()
+    if len(stripped) < 2:
+        return None
+    if not (
+        (stripped[0] == "{" and stripped[-1] == "}")
+        or (stripped[0] == "[" and stripped[-1] == "]")
+    ):
+        return None
+    try:
+        parsed = orjson.loads(stripped)
+    except orjson.JSONDecodeError:
+        return None
+    if isinstance(parsed, (dict, list)):
+        return parsed
+    return None
+
+
+def _extract_split_key(rec: dict[str, Any], field_path: str) -> str | None:
+    """Extract a scalar grouping key by dotted path from a JSON record."""
+    cur: Any = rec
+    for seg in field_path.split("."):
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(seg)
+    if cur is None or isinstance(cur, (dict, list)):
+        return None
+    val = str(cur).strip()
+    return val if val else None
+
+
+def _record_schema_keys(rec: dict[str, Any], parse_nested_json: bool) -> set[str]:
+    """Collect effective leaf key paths (up to depth 3) to estimate schema heterogeneity."""
+    keys: set[str] = set()
+
+    def _walk(obj: dict[str, Any], prefix: str, depth: int) -> None:
+        for k, v in obj.items():
+            full = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, dict) and depth < 3:
+                if v:
+                    _walk(v, full, depth + 1)
+                else:
+                    keys.add(full)
+            elif isinstance(v, str) and parse_nested_json and depth < 3:
+                nested = _try_parse_nested_json_str(v)
+                if isinstance(nested, dict) and nested:
+                    _walk(nested, full, depth + 1)
+                else:
+                    keys.add(full)
+            else:
+                keys.add(full)
+
+    _walk(rec, "", 1)
+    return keys
+
+
+def _resolve_split_field(
+    records: Sequence[dict[str, Any]],
+    requested: str,
+    *,
+    parse_nested_json: bool,
+) -> str | None:
+    """Resolve explicit or AUTO discriminator field for heterogeneous JSON log demuxing."""
+    req = requested.strip()
+    if not req or req.upper() in {"OFF", "NONE", "FALSE"}:
+        return None
+    if req.upper() != "AUTO":
+        return req
+
+    if len(records) < 4:
+        return None
+
+    sample = records[:500]
+    n_sample = len(sample)
+    all_top_keys: list[str] = []
+    seen_top: set[str] = set()
+    for rec in sample[:50]:
+        for k in rec:
+            if k not in seen_top:
+                seen_top.add(k)
+                all_top_keys.append(k)
+
+    ordered_keys = [k for k in _DISCRIMINATOR_CANDIDATES if k in seen_top] + [
+        k for k in all_top_keys if k not in _DISCRIMINATOR_CANDIDATES
+    ]
+
+    schema_sample = sample[:200]
+    row_key_sets = [_record_schema_keys(r, parse_nested_json) for r in schema_sample]
+    union_keys: set[str] = set()
+    for ks in row_key_sets:
+        union_keys.update(ks)
+    if len(union_keys) < 8:
+        return None
+
+    for key in ordered_keys:
+        vals: list[str] = []
+        valid_len = True
+        for rec in sample:
+            v = rec.get(key)
+            if v is None or isinstance(v, (dict, list, bool)):
+                continue
+            s = str(v).strip()
+            if not s:
+                continue
+            if len(s) > 64:
+                valid_len = False
+                break
+            vals.append(s)
+        if not valid_len or len(vals) / n_sample < 0.90:
+            continue
+        distinct = set(vals)
+        if not (2 <= len(distinct) <= _MAX_SPLIT_GROUPS):
+            continue
+
+        group_unions: dict[str, set[str]] = {}
+        for rec, ks in zip(schema_sample, row_key_sets, strict=True):
+            gv = _extract_split_key(rec, key)
+            if gv is not None:
+                group_unions.setdefault(gv, set()).update(ks)
+        if len(group_unions) < 2:
+            continue
+        avg_group_cols = sum(len(s) for s in group_unions.values()) / len(group_unions)
+        if avg_group_cols / len(union_keys) <= 0.72:
+            return key
+
+    return None
 
 
 @dataclass
@@ -77,6 +219,7 @@ def flatten_json_records(
     *,
     json_explode: str = "AUTO",
     max_depth: int = _MAX_FLATTEN_DEPTH,
+    parse_nested_json: bool = False,
 ) -> FlattenedJsonTables:
     """Flatten nested objects with '.' up to depth 6 and handle array fields per json_explode."""
     mode = json_explode.upper()
@@ -104,8 +247,14 @@ def flatten_json_records(
         nonlocal depth_hit
         cartesian_arrays: list[tuple[str, list[dict[str, Any]]]] = []
 
-        for k, v in obj.items():
+        for k, raw_v in obj.items():
             full_key = f"{prefix}.{k}" if prefix else str(k)
+            v: Any = raw_v
+            if isinstance(raw_v, str) and parse_nested_json and depth < max_depth:
+                parsed_nested = _try_parse_nested_json_str(raw_v)
+                if parsed_nested is not None:
+                    v = parsed_nested
+
             if isinstance(v, dict):
                 if not v:
                     out[full_key] = None
@@ -214,9 +363,19 @@ class JsonParser:
     def parse(self, data: bytes, ctx: ParseContext) -> ParseResult:
         suffix = Path(ctx.filename).suffix.lower()
         stem = Path(ctx.filename).stem or "json_data"
-        is_jsonl = suffix in {".jsonl", ".ndjson"}
+        is_jsonl = suffix in {".jsonl", ".ndjson", ".log"}
         source_format = "jsonl" if is_jsonl else "json"
-        explode_mode = ctx.options.get("json_explode", "AUTO").upper()
+        explode_raw = ctx.options.get("json_explode", "AUTO").strip().upper()
+        explode_mode = (
+            "NONE"
+            if explode_raw in {"NONE", "FALSE", "0", "OFF"}
+            else ("ALL" if explode_raw == "ALL" else "AUTO")
+        )
+        parse_nested_raw = ctx.options.get("parse_nested_json", "AUTO").strip().upper()
+        parse_nested = parse_nested_raw not in {"OFF", "NONE", "FALSE", "0"}
+        split_by_opt = ctx.options.get("split_by", "").strip()
+        preview_limit_raw = ctx.options.get("preview_limit", "").strip()
+        preview_limit = int(preview_limit_raw) if preview_limit_raw.isdigit() else 0
 
         if is_jsonl:
             records, origin = self._read_jsonl(data, ctx)
@@ -243,14 +402,39 @@ class JsonParser:
                 origin = f"record_path={rec_path}"
                 engine = "orjson"
 
-        flat = flatten_json_records(records, json_explode=explode_mode)
+        if preview_limit > 0 and len(records) > preview_limit:
+            step = max(1, len(records) // preview_limit)
+            records = records[::step][:preview_limit]
+
+        base_norm_name = normalize_table_name(stem)
+        split_field = _resolve_split_field(
+            records, split_by_opt, parse_nested_json=parse_nested
+        )
+        if split_field is not None:
+            return self._parse_split_records(
+                records,
+                ctx,
+                base_norm_name=base_norm_name,
+                stem=stem,
+                source_format=source_format,
+                engine=engine,
+                origin=origin,
+                explode_mode=explode_mode,
+                parse_nested=parse_nested,
+                split_field=split_field,
+            )
+
+        flat = flatten_json_records(
+            records,
+            json_explode=explode_mode,
+            parse_nested_json=parse_nested,
+        )
         if flat.depth_limit_hit:
             ctx.add_warning(
                 "NESTED_DEPTH_LIMIT",
                 f"nested JSON object exceeded max flatten depth {_MAX_FLATTEN_DEPTH}",
             )
 
-        base_norm_name = normalize_table_name(stem)
         norm_cols, comments, renamed = normalize_column_names(flat.main_columns)
         for orig, new in renamed:
             ctx.add_warning("COLUMN_RENAMED", f"column {orig!r} normalized to {new!r}")
@@ -305,6 +489,149 @@ class JsonParser:
             source_format=source_format,
             engine=engine,
             markdown="\n\n".join(md_sections),
+            tables=tables,
+        )
+
+    def _parse_split_records(
+        self,
+        records: Sequence[dict[str, Any]],
+        ctx: ParseContext,
+        *,
+        base_norm_name: str,
+        stem: str,
+        source_format: str,
+        engine: str,
+        origin: str,
+        explode_mode: str,
+        parse_nested: bool,
+        split_field: str,
+    ) -> ParseResult:
+        """Demux heterogeneous JSON records by `split_field` into envelope + per-group tables."""
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for rec in records:
+            gval = _extract_split_key(rec, split_field) or "other"
+            grouped.setdefault(gval, []).append(rec)
+
+        if len(grouped) > _MAX_SPLIT_GROUPS:
+            ordered_groups = sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+            kept: dict[str, list[dict[str, Any]]] = {}
+            overflow: list[dict[str, Any]] = []
+            for idx, (gk, grecs) in enumerate(ordered_groups):
+                if idx < _MAX_SPLIT_GROUPS - 1:
+                    kept[gk] = grecs
+                else:
+                    overflow.extend(grecs)
+            if overflow:
+                kept.setdefault("other", []).extend(overflow)
+            grouped = kept
+
+        tables: list[ExtractedTable] = []
+        summary_rows: list[list[Any]] = [["group", "table_name", "row_count", "columns"]]
+
+        # 1. Envelope table with common top-level scalar fields across all records
+        probe = records[:300]
+        n_probe = max(1, len(probe))
+        key_hits: dict[str, int] = {}
+        key_is_complex: set[str] = set()
+        key_order: list[str] = []
+        for rec in probe:
+            for k, v in rec.items():
+                if k not in key_hits:
+                    key_hits[k] = 0
+                    key_order.append(k)
+                if v is None:
+                    continue
+                if isinstance(v, (dict, list)):
+                    key_is_complex.add(k)
+                    continue
+                if (
+                    isinstance(v, str)
+                    and parse_nested
+                    and _try_parse_nested_json_str(v) is not None
+                ):
+                    key_is_complex.add(k)
+                    continue
+                key_hits[k] += 1
+
+        env_raw_cols = [
+            k
+            for k in key_order
+            if k not in key_is_complex and (key_hits[k] / n_probe >= 0.50 or k == split_field)
+        ]
+        if env_raw_cols:
+            env_cols, env_comments, env_renamed = normalize_column_names(env_raw_cols)
+            for orig, new in env_renamed:
+                ctx.add_warning("COLUMN_RENAMED", f"envelope column {orig!r} normalized to {new!r}")
+            env_rows = [
+                [
+                    None if isinstance(rec.get(k), (dict, list)) else rec.get(k)
+                    for k in env_raw_cols
+                ]
+                for rec in records
+            ]
+            env_tbl = write_rows_to_staging(
+                ctx,
+                f"{base_norm_name}__envelope",
+                env_cols,
+                env_rows,
+                origin=f"{origin};envelope=true;split_by={split_field}",
+                source_comments=env_comments,
+                already_normalized_cols=True,
+            )
+            tables.append(env_tbl)
+            summary_rows.append(
+                ["__envelope__", env_tbl.table_name, env_tbl.row_count, len(env_cols)]
+            )
+
+        # 2. Per-group clean flattened subtables
+        for gval, grecs in sorted(grouped.items()):
+            g_flat = flatten_json_records(
+                grecs,
+                json_explode=explode_mode,
+                parse_nested_json=parse_nested,
+            )
+            if g_flat.depth_limit_hit:
+                ctx.add_warning(
+                    "NESTED_DEPTH_LIMIT",
+                    f"group {gval!r} exceeded max flatten depth {_MAX_FLATTEN_DEPTH}",
+                )
+            if not g_flat.main_columns:
+                continue
+            g_cols, g_comments, g_renamed = normalize_column_names(g_flat.main_columns)
+            for orig, new in g_renamed:
+                ctx.add_warning(
+                    "COLUMN_RENAMED",
+                    f"group {gval!r} column {orig!r} normalized to {new!r}",
+                )
+            group_slug = normalize_table_name(gval)
+            g_tbl = write_rows_to_staging(
+                ctx,
+                f"{base_norm_name}__{group_slug}",
+                g_cols,
+                g_flat.main_rows,
+                origin=f"{origin};split_by={split_field}={gval}",
+                source_comments=g_comments,
+                already_normalized_cols=True,
+            )
+            tables.append(g_tbl)
+            summary_rows.append([gval, g_tbl.table_name, g_tbl.row_count, len(g_cols)])
+
+        summary_line = (
+            f"- **解析引擎**：`{engine}`（按 `{split_field}` 分流，"
+            f"共 {len(records)} 条记录，产出 {len(tables)} 张表）"
+        )
+        md = "\n\n".join(
+            [
+                f"# {stem}",
+                summary_line,
+                "## 分流数据表清单\n\n" + render_markdown_table(summary_rows, max_rows=40),
+            ]
+        )
+        return ParseResult(
+            title=stem,
+            source_format=source_format,
+            engine=f"{engine}+split",
+            markdown=md,
             tables=tables,
         )
 

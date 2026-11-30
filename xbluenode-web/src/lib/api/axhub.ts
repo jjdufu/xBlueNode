@@ -215,6 +215,31 @@ export interface EnqueueUploadResponse {
   deduplicated: boolean;
 }
 
+export interface ParsedTablePreview {
+  table_name: string;
+  origin: string;
+  row_count: number;
+  staging_path: string;
+  columns: ColumnProfile[];
+  header_rows?: number;
+}
+
+export interface ParseWarningPreview {
+  code: string;
+  detail: string;
+}
+
+export interface UnifiedParsePreviewResponse {
+  parse_id: string;
+  title: string;
+  source_format: string;
+  engine: string;
+  sha256: string;
+  markdown: string;
+  tables: ParsedTablePreview[];
+  warnings: ParseWarningPreview[];
+}
+
 export interface WebhookConfig {
   id: string;
   dataset_id: string;
@@ -501,6 +526,12 @@ export const axhubApi = {
 
   uploadFile: (formData: FormData) =>
     requestJson<EnqueueUploadResponse>("/api/axhub/uploads", {
+      method: "POST",
+      body: formData,
+    }),
+
+  previewUpload: (formData: FormData) =>
+    requestJson<UnifiedParsePreviewResponse>("/api/axhub/uploads/preview", {
       method: "POST",
       body: formData,
     }),

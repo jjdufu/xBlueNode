@@ -43,22 +43,22 @@ export interface AlertTableProps {
 export function getSeverityBadgeClass(severity: Severity): string {
   switch (severity) {
     case "CRITICAL":
-      return "border border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400";
+      return "border border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)]";
     case "WARN":
-      return "border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400";
+      return "border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)]";
     case "INFO":
-      return "border border-xblue/30 bg-xblue-soft text-xblue";
+      return "border border-xblue/35 bg-xblue-soft text-xblue";
   }
 }
 
 export function getStatusBadgeClass(status: AlertStatus): string {
   switch (status) {
     case "OPEN":
-      return "border border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400";
+      return "border border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)]";
     case "ACK":
       return "border border-xblue/35 bg-xblue-soft text-xblue";
     case "RESOLVED":
-      return "border border-border bg-muted text-muted-foreground";
+      return "border border-control-border bg-muted text-foreground/86";
   }
 }
 
@@ -141,9 +141,6 @@ export function AlertTable({
           <div className="flex items-center gap-2 text-xs font-medium text-foreground">
             <Filter className="h-3.5 w-3.5 text-xblue" />
             <span>{tx("运营告警队列", "Operational Alert Queue")}</span>
-            <Badge variant="outline">
-              {tx(`${fmtNum(alerts.length, 0)} 条`, `${fmtNum(alerts.length, 0)} items`)}
-            </Badge>
           </div>
           <div className="flex items-center gap-2">
             {hasFilters && (

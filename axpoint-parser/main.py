@@ -26,7 +26,7 @@ from lake.writer import (
     preview_lake,
     sync_dataset,
 )
-from parsers.engine import parse_bytes_to_markdown, parse_unified
+from parsers.engine import parse_bytes_to_markdown, parse_preview, parse_unified
 from pii import analyze_texts, anonymize_texts
 from schemas import (
     CommitStagingRequest,
@@ -91,7 +91,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="AxPoint Document & Data Parser Sidecar",
-    version="0.4.1",
+    version="0.4.2",
     lifespan=_lifespan,
 )
 app.add_middleware(InternalTokenMiddleware)
@@ -186,22 +186,16 @@ async def parse_document(
     return ParseResponse(title=title, markdown=markdown, engine=engine)
 
 
-@app.post("/parse/unified", response_model=UnifiedParseResponse)
-async def parse_unified_endpoint(
-    request: Request,
-    file: Annotated[UploadFile, File(...)],
-    options: Annotated[str | None, Form()] = None,
-    log_format: Annotated[str | None, Form()] = None,
-    json_explode: Annotated[str | None, Form()] = None,
-    ocr: Annotated[str | None, Form()] = None,
-    record_tag: Annotated[str | None, Form()] = None,
-) -> UnifiedParseResponse:
-    tenant_id = _header_tenant(request)
-    tz = _header_timezone(request)
-    raw = await read_limited(file)
-    if not raw:
-        raise SidecarError(400, "INVALID_ARGUMENT", "Uploaded file is empty")
-
+def _merge_parse_options(
+    options: str | None,
+    *,
+    log_format: str | None = None,
+    json_explode: str | None = None,
+    ocr: str | None = None,
+    record_tag: str | None = None,
+    split_by: str | None = None,
+    parse_nested_json: str | None = None,
+) -> dict[str, str]:
     merged_opts: dict[str, str] = {}
     if options:
         try:
@@ -219,11 +213,80 @@ async def parse_unified_endpoint(
         ("json_explode", json_explode),
         ("ocr", ocr),
         ("record_tag", record_tag),
+        ("split_by", split_by),
+        ("parse_nested_json", parse_nested_json),
     ):
         if val is not None and val != "":
             merged_opts[key] = val
+    return merged_opts
+
+
+@app.post("/parse/unified", response_model=UnifiedParseResponse)
+async def parse_unified_endpoint(
+    request: Request,
+    file: Annotated[UploadFile, File(...)],
+    options: Annotated[str | None, Form()] = None,
+    log_format: Annotated[str | None, Form()] = None,
+    json_explode: Annotated[str | None, Form()] = None,
+    ocr: Annotated[str | None, Form()] = None,
+    record_tag: Annotated[str | None, Form()] = None,
+    split_by: Annotated[str | None, Form()] = None,
+    parse_nested_json: Annotated[str | None, Form()] = None,
+) -> UnifiedParseResponse:
+    tenant_id = _header_tenant(request)
+    tz = _header_timezone(request)
+    raw = await read_limited(file)
+    if not raw:
+        raise SidecarError(400, "INVALID_ARGUMENT", "Uploaded file is empty")
+
+    merged_opts = _merge_parse_options(
+        options,
+        log_format=log_format,
+        json_explode=json_explode,
+        ocr=ocr,
+        record_tag=record_tag,
+        split_by=split_by,
+        parse_nested_json=parse_nested_json,
+    )
 
     return parse_unified(
+        file.filename or "document.txt",
+        raw,
+        tenant_id=tenant_id,
+        timezone=tz,
+        options=merged_opts,
+    )
+
+
+@app.post("/parse/preview", response_model=UnifiedParseResponse)
+async def parse_preview_endpoint(
+    request: Request,
+    file: Annotated[UploadFile, File(...)],
+    options: Annotated[str | None, Form()] = None,
+    log_format: Annotated[str | None, Form()] = None,
+    json_explode: Annotated[str | None, Form()] = None,
+    ocr: Annotated[str | None, Form()] = None,
+    record_tag: Annotated[str | None, Form()] = None,
+    split_by: Annotated[str | None, Form()] = None,
+    parse_nested_json: Annotated[str | None, Form()] = None,
+) -> UnifiedParseResponse:
+    tenant_id = _header_tenant(request)
+    tz = _header_timezone(request)
+    raw = await read_limited(file)
+    if not raw:
+        raise SidecarError(400, "INVALID_ARGUMENT", "Uploaded file is empty")
+
+    merged_opts = _merge_parse_options(
+        options,
+        log_format=log_format,
+        json_explode=json_explode,
+        ocr=ocr,
+        record_tag=record_tag,
+        split_by=split_by,
+        parse_nested_json=parse_nested_json,
+    )
+
+    return parse_preview(
         file.filename or "document.txt",
         raw,
         tenant_id=tenant_id,

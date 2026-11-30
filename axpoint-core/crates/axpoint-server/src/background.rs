@@ -392,7 +392,15 @@ impl OutboxSubscriber for NodeMetricsChangedSubscriber {
             }
 
             let metrics = parse_string_array(&event.payload, "metrics");
+            let subgraph_slug = event
+                .payload
+                .get("subgraph_slug")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "main")
+                .map(String::from);
             let payload = axpoint_domain::rollup::GraphAggregateJobPayload {
+                subgraph_slug,
                 full: false,
                 full_type: None,
                 node_ids,

@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
-import { cn } from "@/lib/utils";
+import { cn, copyTextToClipboard } from "@/lib/utils";
 import { EndpointPublishDialog } from "./EndpointPublishDialog";
 
 export interface EndpointListProps {
@@ -72,12 +72,9 @@ export function EndpointList({
   );
 
   const copyJson = async (key: string, data: unknown) => {
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
+    if (await copyTextToClipboard(JSON.stringify(data, null, 2))) {
       setCopiedId(key);
       setTimeout(() => setCopiedId(null), 1600);
-    } catch {
-      // Ignore clipboard failure in headless browsers.
     }
   };
 
@@ -85,12 +82,9 @@ export function EndpointList({
     const path = `/api/published/${ep.environment.toLowerCase()}/${ep.tenant_id}/${ep.slug}`;
     const origin =
       typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:9995";
-    try {
-      await navigator.clipboard.writeText(`${origin}${path}`);
+    if (await copyTextToClipboard(`${origin}${path}`)) {
       setCopiedId(`url-${ep.id}`);
       setTimeout(() => setCopiedId(null), 1600);
-    } catch {
-      // Ignore clipboard failure in headless browsers.
     }
   };
 
@@ -204,12 +198,9 @@ export function EndpointList({
     const origin =
       typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:9995";
     const cmd = `curl -X POST "${origin}/api/published/${ep.environment.toLowerCase()}/${ep.tenant_id}/${ep.slug}" -H "Authorization: Bearer axp_<PAT>" -H "Content-Type: application/json" -d '{}'`;
-    try {
-      await navigator.clipboard.writeText(cmd);
+    if (await copyTextToClipboard(cmd)) {
       setCopiedId(ep.id);
       setTimeout(() => setCopiedId(null), 1600);
-    } catch {
-      // Ignore clipboard failure in headless browsers.
     }
   };
 

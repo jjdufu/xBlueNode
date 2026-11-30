@@ -15,7 +15,41 @@ from drain3.template_miner_config import TemplateMinerConfig
 from parsers.base import ParseContext, ParseResult
 from parsers.blocks import normalize_table_name, render_markdown_table
 from parsers.encoding import detect_and_decode
+from parsers.json_parser import JsonParser
 from parsers.staging import write_polars_to_staging
+
+_LOG_FORMAT_ALIASES: dict[str, str] = {
+    "nginx": "nginx_combined",
+    "apache": "apache_combined",
+    "syslog": "syslog_rfc3164",
+    "rfc3164": "syslog_rfc3164",
+    "rfc5424": "syslog_rfc5424",
+    "log4j": "log4j_default",
+    "json": "jsonl",
+    "ndjson": "jsonl",
+    "k8s": "k8s_cri",
+}
+
+_OPS_JSON_LOG_KEYS: frozenset[str] = frozenset(
+    {"ts", "time", "timestamp", "level", "service", "host", "trace_id", "message", "log", "msg"}
+)
+
+
+def _should_delegate_jsonl_to_json_parser(
+    entries: list[str], ctx: ParseContext
+) -> bool:
+    """Delegate JSONL logs to JsonParser for split_by or business payloads."""
+    split_opt = ctx.options.get("split_by", "").strip().upper()
+    if split_opt and split_opt not in {"OFF", "NONE", "FALSE"}:
+        return True
+    for entry in entries[:20]:
+        try:
+            obj = orjson.loads(entry)
+        except orjson.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and any(k not in _OPS_JSON_LOG_KEYS for k in obj):
+            return True
+    return False
 
 _MULTILINE_HEAD_RE = re.compile(
     r"^(?:"
@@ -224,7 +258,20 @@ class LogParser:
         elif requested_fmt.lower() == "auto" or not requested_fmt:
             detected_fmt = _detect_log_format(entries)
         else:
-            detected_fmt = requested_fmt.lower()
+            low_fmt = requested_fmt.lower()
+            detected_fmt = _LOG_FORMAT_ALIASES.get(low_fmt, low_fmt)
+
+        if (
+            detected_fmt == "jsonl"
+            and custom_re is None
+            and _should_delegate_jsonl_to_json_parser(entries, ctx)
+        ):
+            return JsonParser().parse(data, ctx)
+
+        preview_limit_raw = ctx.options.get("preview_limit", "").strip()
+        preview_limit = int(preview_limit_raw) if preview_limit_raw.isdigit() else 0
+        if preview_limit > 0 and len(entries) > preview_limit:
+            entries = entries[:preview_limit]
 
         tz = _resolve_tz(ctx.timezone)
         mtime_year_raw = ctx.options.get("mtime_year", "")

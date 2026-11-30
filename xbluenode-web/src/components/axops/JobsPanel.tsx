@@ -11,7 +11,6 @@ import {
 import { axopsApi, type OpsJobRecord } from "@/lib/api/axops";
 import type { JobKind, JobStatus } from "@/lib/api/enums";
 import {
-  Badge,
   Button,
   Card,
   Pagination,
@@ -30,7 +29,7 @@ export interface JobsPanelProps {
 const JOBS_PAGE_SIZE = 20;
 
 export function JobsPanel({ canManageOps }: JobsPanelProps) {
-  const { tx, tEnum, fmtNum, fmtTime } = useI18n();
+  const { tx, tEnum, fmtTime } = useI18n();
   const { can } = usePrincipal();
   const canWrite = canManageOps && can("OPS_ADMIN");
 
@@ -176,9 +175,6 @@ export function JobsPanel({ canManageOps }: JobsPanelProps) {
           <div className="flex items-center gap-2 text-xs font-medium">
             <Filter className="h-3.5 w-3.5 text-xblue" />
             <span>{tx("异步任务队列", "Async Job Queue")}</span>
-            <Badge variant="outline">
-              {tx(`${fmtNum(jobs.length, 0)} 条`, `${fmtNum(jobs.length, 0)} items`)}
-            </Badge>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

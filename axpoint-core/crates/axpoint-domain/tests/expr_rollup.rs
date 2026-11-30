@@ -816,6 +816,7 @@ fn rollup_job_payload_hashes_and_idempotency_keys_are_deterministic() {
     let id_b = Uuid::new_v4();
 
     let p1 = GraphAggregateJobPayload {
+        subgraph_slug: None,
         full: false,
         full_type: None,
         node_ids: vec![id_a, id_b, id_a],
@@ -823,6 +824,7 @@ fn rollup_job_payload_hashes_and_idempotency_keys_are_deterministic() {
         schema_version: Some(3),
     };
     let p2 = GraphAggregateJobPayload {
+        subgraph_slug: Some(String::from("main")),
         full: false,
         full_type: None,
         node_ids: vec![id_b, id_a],

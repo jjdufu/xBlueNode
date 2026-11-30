@@ -51,16 +51,13 @@ export function SubgraphMatrixGrid({ subgraphs }: SubgraphMatrixGridProps) {
       className="p-4 flex flex-col gap-3 h-full"
       data-testid="subgraph-matrix-grid"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
+      <div className="flex items-center justify-between gap-2 pb-0.5">
         <div className="flex items-center gap-2 min-w-0">
           <Boxes className="h-4 w-4 text-xblue shrink-0" />
           <h2 className="text-sm font-semibold truncate">
             {tx("业务模型工作台矩阵", "Business Model Workbenches")}
           </h2>
         </div>
-        <Badge variant="outline" className="font-mono-tech tabular-nums">
-          {tx(`${fmtNum(subgraphs.length, 0)} 子图`, `${fmtNum(subgraphs.length, 0)} Subgraphs`)}
-        </Badge>
       </div>
 
       {subgraphs.length === 0 ? (
@@ -94,10 +91,10 @@ export function SubgraphMatrixGrid({ subgraphs }: SubgraphMatrixGridProps) {
                 key={sg.slug}
                 data-testid={`subgraph-card-${sg.slug}`}
                 className={cn(
-                  "rounded-md border p-2.5 flex flex-col justify-between gap-2 transition-colors",
+                  "rounded-lg border p-3 flex flex-col justify-between gap-2.5 transition-colors",
                   sg.is_dev_sandbox
-                    ? "border-dashed border-border bg-muted/25"
-                    : "border-border bg-background/60 hover:border-xblue/45"
+                    ? "border-border bg-muted/40"
+                    : "border-border-subtle bg-muted/50 hover:bg-muted/80 hover:border-border"
                 )}
               >
                 <div className="space-y-2">
@@ -175,7 +172,7 @@ export function SubgraphMatrixGrid({ subgraphs }: SubgraphMatrixGridProps) {
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 pt-2 border-t border-border/60">
+                <div className="flex items-center gap-1.5 pt-1">
                   <Button
                     type="button"
                     variant="outline"
@@ -217,7 +214,7 @@ export function SubgraphMatrixGrid({ subgraphs }: SubgraphMatrixGridProps) {
             <button
               type="button"
               onClick={() => void navigate("/studio")}
-              className="rounded-md border border-dashed border-border/80 bg-muted/15 hover:bg-hover-bg hover:border-xblue/45 p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer min-h-[116px]"
+              className="rounded-lg bg-muted/30 hover:bg-muted/65 p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer min-h-[116px]"
             >
               <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-xblue-soft text-xblue">
                 <Plus className="h-4 w-4" />

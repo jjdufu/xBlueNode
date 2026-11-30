@@ -562,6 +562,69 @@ export function MappingEditor({
             </div>
           )}
 
+          {/* Geo Coordinates & GeoJSON Shape (LineString / Polygon) */}
+          <div className="space-y-1.5 border-t border-border pt-2.5">
+            <div className="font-semibold text-[11px] text-muted-foreground">
+              {tx("地理坐标与轨迹列映射", "Geo & Trajectory Bindings")}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  {tx("经度列", "Longitude Column")}
+                </label>
+                {renderColumnControl(
+                  currentMapping.geo?.lng_column ?? "",
+                  (val) =>
+                    updateCurrent({
+                      geo: {
+                        lng_column: val || null,
+                        lat_column: currentMapping.geo?.lat_column ?? null,
+                        shape_column: currentMapping.geo?.shape_column ?? null,
+                      },
+                    }),
+                  "lng"
+                )}
+              </div>
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  {tx("纬度列", "Latitude Column")}
+                </label>
+                {renderColumnControl(
+                  currentMapping.geo?.lat_column ?? "",
+                  (val) =>
+                    updateCurrent({
+                      geo: {
+                        lng_column: currentMapping.geo?.lng_column ?? null,
+                        lat_column: val || null,
+                        shape_column: currentMapping.geo?.shape_column ?? null,
+                      },
+                    }),
+                  "lat"
+                )}
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] text-muted-foreground mb-1">
+                {tx(
+                  "GeoJSON 几何/轨迹列（LineString / Polygon）",
+                  "GeoJSON Shape / Trajectory Column"
+                )}
+              </label>
+              {renderColumnControl(
+                currentMapping.geo?.shape_column ?? "",
+                (val) =>
+                  updateCurrent({
+                    geo: {
+                      lng_column: currentMapping.geo?.lng_column ?? null,
+                      lat_column: currentMapping.geo?.lat_column ?? null,
+                      shape_column: val || null,
+                    },
+                  }),
+                "trajectory_geojson"
+              )}
+            </div>
+          </div>
+
           {/* Foreign-Key Relationship Links (2-col rows, zero truncation) */}
           <div className="space-y-2 border-t border-border pt-2.5">
             <div className="flex items-center justify-between">

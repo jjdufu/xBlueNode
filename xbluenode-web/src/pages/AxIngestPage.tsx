@@ -24,6 +24,7 @@ import {
   type TopologyNode,
 } from "@/lib/api/rag";
 import { usePrincipal } from "@/lib/permissions";
+import { copyTextToClipboard } from "@/lib/utils";
 import {
   Badge,
   Button,
@@ -259,11 +260,13 @@ export function AxIngestPage({
 
   const handleCopySource = (id: string, text: string) => {
     if (!text) return;
-    void navigator.clipboard?.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => {
-      setCopiedId((prev) => (prev === id ? null : prev));
-    }, 1500);
+    void copyTextToClipboard(text).then((ok) => {
+      if (!ok) return;
+      setCopiedId(id);
+      setTimeout(() => {
+        setCopiedId((prev) => (prev === id ? null : prev));
+      }, 1500);
+    });
   };
 
   const handleTextIngest = async () => {
@@ -340,15 +343,9 @@ export function AxIngestPage({
         <PageHeader
           title={tx(MODULE_META.axingest.label, MODULE_META.axingest.enLabel)}
           badges={
-            <div className="flex items-center gap-2.5 pl-1">
-              <StatText
-                label={tx("文档", "Documents")}
-                value={fmtNum(docTotal, 0)}
-              />
-              {!canSync && (
-                <Badge variant="outline">{tx("只读权限", "Read-Only")}</Badge>
-              )}
-            </div>
+            !canSync ? (
+              <Badge variant="outline">{tx("只读权限", "Read-Only")}</Badge>
+            ) : undefined
           }
           actions={
             canSync ? (
@@ -427,11 +424,6 @@ export function AxIngestPage({
             <h2 className="text-sm font-semibold mr-1">
               {tx("知识文档台账", "Knowledge Document Ledger")}
             </h2>
-            {embedded && (
-              <Badge variant="outline" className="font-mono-tech tabular-nums">
-                {tx("文档", "Docs")} {fmtNum(docTotal, 0)}
-              </Badge>
-            )}
 
             <form
               onSubmit={handleSearchSubmit}
@@ -523,14 +515,14 @@ export function AxIngestPage({
             }
           />
         ) : (
-          <div className="overflow-x-auto rounded border border-border">
+          <div className="overflow-x-auto -mx-3.5 -mb-3.5">
             <table
               className="w-full text-left text-xs"
               data-testid="ingest-doc-table"
             >
-              <thead className="bg-muted/60 border-b border-border">
+              <thead className="bg-muted/50 text-[11px] border-y border-border-subtle">
                 <tr>
-                  <th className="px-3 py-2 font-medium text-muted-foreground">
+                  <th className="px-4 py-2 font-medium text-muted-foreground">
                     {tx("文档标题", "Title")}
                   </th>
                   <th className="px-3 py-2 font-medium text-muted-foreground">
@@ -545,12 +537,12 @@ export function AxIngestPage({
                   <th className="px-3 py-2 font-medium text-muted-foreground whitespace-nowrap">
                     {tx("更新时间", "Updated")}
                   </th>
-                  <th className="px-3 py-2 text-right font-medium text-muted-foreground whitespace-nowrap w-32">
+                  <th className="px-4 py-2 text-right font-medium text-muted-foreground whitespace-nowrap w-32">
                     {tx("操作", "Actions")}
                   </th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-border-subtle">
                 {docs.map((doc) => {
                   const activeInspect = inspectDoc?.id === doc.id;
                   return (
@@ -558,10 +550,10 @@ export function AxIngestPage({
                       key={doc.id}
                       onClick={() => void openInspectDrawer(doc, "chunks")}
                       data-testid={`ingest-doc-row-${doc.id}`}
-                      className={`border-b border-border last:border-0 cursor-pointer transition-colors ${
+                      className={`cursor-pointer transition-colors ${
                         activeInspect
                           ? "bg-xblue-soft/55"
-                          : "hover:bg-hover-bg"
+                          : "hover:bg-row-hover"
                       }`}
                     >
                       <td className="px-3 py-2 max-w-[340px]">
@@ -598,7 +590,7 @@ export function AxIngestPage({
                                 className="inline-flex items-center gap-1 min-w-0"
                                 title={doc.source_name}
                               >
-                                <Badge variant="xblue" className="shrink-0">
+                                <Badge variant="neutral" className="shrink-0">
                                   {tx("对象档案", "Object Sync")}
                                 </Badge>
                                 <span className="font-mono-tech text-[11px] text-muted-foreground truncate">

@@ -27,7 +27,7 @@ import {
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
-import { cn } from "@/lib/utils";
+import { cn, copyTextToClipboard } from "@/lib/utils";
 
 const BUILTIN_MCP_TOOLS = [
   "search_knowledge",
@@ -96,12 +96,9 @@ export function McpClientForm({
   );
 
   const handleCopyHostConfig = async () => {
-    try {
-      await navigator.clipboard.writeText(hostConfigSnippet);
+    if (await copyTextToClipboard(hostConfigSnippet)) {
       setCopiedConfig(true);
       setTimeout(() => setCopiedConfig(false), 1800);
-    } catch {
-      // Ignore in restricted headless contexts.
     }
   };
 

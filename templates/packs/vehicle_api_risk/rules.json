@@ -1,0 +1,96 @@
+{
+  "rules": [
+    {
+      "name": "vr_vehicle_high_risk_alert",
+      "description": "抵押车辆综合风险分超过70分（一车多押、高频出险、货车越界或拆机离线叠加）时立即告警",
+      "scope_kind": "METRIC",
+      "target": {
+        "type_name": "Vehicle",
+        "metric": "vehicle_risk_score"
+      },
+      "condition": {
+        "kind": "THRESHOLD",
+        "op": "GTE",
+        "value": 70.0,
+        "for_minutes": 0
+      },
+      "severity": "CRITICAL",
+      "title_template": "高危抵押车辆预警：{{node.title}}",
+      "body_template": "车辆 {{node.title}} 当前综合风险分达 {{value}}（阈值 {{threshold}}），请立即核查抵押登记、货车行驶轨迹越界与电池衰减状态。",
+      "cooldown_minutes": 30,
+      "resolve_after_minutes": 15,
+      "channel_ids": [],
+      "escalation_channel_ids": [],
+      "enabled": true
+    },
+    {
+      "name": "vr_battery_soh_critical",
+      "description": "新能源动力电池包健康度 SOH 低于 75% 且伴随热预警时触发残值与安全告警",
+      "scope_kind": "METRIC",
+      "target": {
+        "type_name": "BatteryPack",
+        "metric": "soh_pct"
+      },
+      "condition": {
+        "kind": "THRESHOLD",
+        "op": "LT",
+        "value": 75.0,
+        "for_minutes": 0
+      },
+      "severity": "CRITICAL",
+      "title_template": "动力电池严重衰减告警：{{node.title}}",
+      "body_template": "电池包 {{node.title}} 最新健康度 SOH 为 {{value}}%（低于红线 {{threshold}}%），建议下调车辆抵押成数并通知车队检修 BMS。",
+      "cooldown_minutes": 60,
+      "resolve_after_minutes": 30,
+      "channel_ids": [],
+      "escalation_channel_ids": [],
+      "enabled": true
+    },
+    {
+      "name": "vr_order_intercept_critical",
+      "description": "贷前核验订单综合拦截风险分达到 80 分及以上时触发强拦截告警",
+      "scope_kind": "METRIC",
+      "target": {
+        "type_name": "RiskOrder",
+        "metric": "composite_intercept_score"
+      },
+      "condition": {
+        "kind": "THRESHOLD",
+        "op": "GTE",
+        "value": 80.0,
+        "for_minutes": 0
+      },
+      "severity": "CRITICAL",
+      "title_template": "高危贷前订单强拦截：{{node.title}}",
+      "body_template": "核验工单 {{node.title}} 综合拦截风险分为 {{value}}，触发多接口交叉反欺诈红线，请阻断放款并转人工复核。",
+      "cooldown_minutes": 30,
+      "resolve_after_minutes": 15,
+      "channel_ids": [],
+      "escalation_channel_ids": [],
+      "enabled": true
+    },
+    {
+      "name": "vr_enterprise_shell_fleet_alert",
+      "description": "承运/担保物流企业连带风险指数高于 60 分（工商四要素不一致或名下高危车辆集中）时预警",
+      "scope_kind": "METRIC",
+      "target": {
+        "type_name": "Enterprise",
+        "metric": "enterprise_risk_index"
+      },
+      "condition": {
+        "kind": "THRESHOLD",
+        "op": "GTE",
+        "value": 60.0,
+        "for_minutes": 0
+      },
+      "severity": "WARN",
+      "title_template": "高危挂靠车队企业预警：{{node.title}}",
+      "body_template": "企业 {{node.title}} 连带风险指数达 {{value}}（阈值 {{threshold}}），存在工商核验异常或空壳车队聚集风险。",
+      "cooldown_minutes": 60,
+      "resolve_after_minutes": 30,
+      "channel_ids": [],
+      "escalation_channel_ids": [],
+      "enabled": true
+    }
+  ]
+}

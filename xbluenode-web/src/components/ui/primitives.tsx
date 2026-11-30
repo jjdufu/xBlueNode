@@ -16,6 +16,29 @@ import {
 import { translateEnum, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
+export function AutoThemeIcon({
+  className,
+  ...props
+}: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.85}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={cn("h-4 w-4 shrink-0", className)}
+      {...props}
+    >
+      <path d="M12 2.2L14.8 5H19V9.2L21.8 12L19 14.8V19H14.8L12 21.8L9.2 19H5V14.8L2.2 12L5 9.2V5H9.2L12 2.2Z" />
+      <path d="M9.4 15.3L12 8.3L14.6 15.3" />
+      <path d="M10.25 13.35H13.75" />
+    </svg>
+  );
+}
+
 export function Card({
   className,
   ...props
@@ -23,7 +46,7 @@ export function Card({
   return (
     <div
       className={cn(
-        "rounded-lg border border-border bg-card text-card-foreground",
+        "rounded-xl border border-border bg-card text-card-foreground shadow-[0_1px_2px_rgba(15,23,42,0.025)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.055)]",
         className
       )}
       {...props}
@@ -48,22 +71,22 @@ export function Button({
   return (
     <button
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap shrink-0 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 active:scale-[0.98] disabled:pointer-events-none cursor-pointer",
+        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap shrink-0 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 disabled:pointer-events-none cursor-pointer",
         size === "sm" && "h-7 px-2.5 text-xs",
         size === "md" && "h-8 px-3 text-xs",
         size === "lg" && "h-9 px-4 text-sm",
         variant === "primary" &&
-          "bg-xblue text-white hover:bg-xblue-hover hover:shadow-sm shadow-2xs disabled:bg-muted disabled:text-muted-foreground disabled:border disabled:border-border disabled:shadow-none",
+          "bg-primary text-primary-foreground border border-white/12 shadow-[0_1px_2px_rgba(0,0,0,0.14),inset_0_1px_0_rgba(255,255,255,0.2)] hover:bg-primary-hover hover:-translate-y-[1px] hover:shadow-[0_4px_12px_color-mix(in_srgb,var(--primary)_42%,transparent),inset_0_1px_0_rgba(255,255,255,0.28)] active:translate-y-0 active:scale-[0.97] disabled:bg-muted disabled:text-muted-foreground disabled:border-border disabled:shadow-none",
         variant === "outline" &&
           (active
-            ? "border border-xblue/60 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover hover:border-xblue disabled:opacity-45"
-            : "border border-border bg-card text-foreground hover:bg-hover-bg hover:border-border-hover active:bg-active-bg disabled:opacity-45"),
+            ? "border border-xblue/45 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.97] disabled:opacity-45"
+            : "border border-control-border bg-control-bg text-foreground/95 hover:bg-control-hover hover:text-foreground hover:border-border-hover hover:-translate-y-[1px] hover:shadow-[0_3px_8px_rgba(15,23,42,0.07)] dark:hover:shadow-[0_4px_12px_rgba(0,0,0,0.38)] active:translate-y-0 active:scale-[0.97] active:shadow-none disabled:opacity-50"),
         variant === "ghost" &&
           (active
-            ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover disabled:opacity-40"
-            : "text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg disabled:opacity-40"),
+            ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover active:scale-[0.97] disabled:opacity-45"
+            : "text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg active:scale-[0.97] disabled:opacity-45"),
         variant === "danger" &&
-          "border border-red-500/45 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/22 hover:border-red-500/75 disabled:opacity-45",
+          "border border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)] hover:brightness-110 hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.97] disabled:opacity-45",
         className
       )}
       {...props}
@@ -87,11 +110,11 @@ export function IconButton({
     <button
       type="button"
       className={cn(
-        "inline-flex items-center justify-center rounded-md transition-all duration-150 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40 cursor-pointer",
+        "inline-flex items-center justify-center rounded-lg transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:transition-transform [&_svg]:duration-150 hover:[&_svg]:scale-108 active:scale-[0.94] disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
         size === "sm" ? "h-7 w-7" : "h-8 w-8",
         active
-          ? "bg-xblue-soft text-xblue border border-xblue/45 hover:bg-xblue-soft-hover hover:border-xblue"
-          : "text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg",
+          ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover"
+          : "text-foreground/78 hover:text-foreground hover:bg-hover-bg active:bg-active-bg",
         className
       )}
       {...props}
@@ -115,11 +138,11 @@ export function ActionChip({
     <button
       type="button"
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-md border font-medium whitespace-nowrap shrink-0 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
+        "inline-flex items-center gap-1.5 rounded-md border font-medium whitespace-nowrap shrink-0 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
         size === "xs" ? "h-6 px-2 text-[11px]" : "h-7 px-2.5 text-xs",
         active
-          ? "border-xblue/60 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover hover:border-xblue"
-          : "border-border bg-card text-foreground/90 hover:bg-hover-bg hover:border-border-hover hover:text-foreground active:bg-active-bg",
+          ? "border-xblue/45 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.97]"
+          : "border-control-border bg-control-bg text-foreground/95 hover:bg-control-hover hover:border-border-hover hover:text-foreground hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.97]",
         className
       )}
       {...props}
@@ -137,16 +160,16 @@ export function Badge({
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-sans font-medium whitespace-nowrap shrink-0",
-        variant === "neutral" && "bg-muted/80 text-muted-foreground",
-        variant === "xblue" && "bg-xblue-soft text-xblue border border-xblue/25",
-        variant === "outline" && "border border-border/80 text-muted-foreground",
+        "inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-sans font-medium whitespace-nowrap shrink-0",
+        variant === "neutral" && "border-border bg-muted text-foreground/90",
+        variant === "xblue" && "border-xblue/35 bg-xblue-soft text-xblue",
+        variant === "outline" && "border-control-border bg-muted/75 text-foreground/86",
         variant === "success" &&
-          "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25",
+          "border-[var(--status-ok-border)] bg-[var(--status-ok-bg)] text-[var(--status-ok-fg)]",
         variant === "warning" &&
-          "bg-amber-500/12 text-amber-700 dark:text-amber-400 border border-amber-500/25",
+          "border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)]",
         variant === "danger" &&
-          "bg-red-500/12 text-red-700 dark:text-red-400 border border-red-500/25",
+          "border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)]",
         className
       )}
       {...props}
@@ -241,8 +264,32 @@ export function StatusBadge({
     variant = "neutral";
   }
 
+  const showGlyph =
+    variant === "success" ||
+    variant === "xblue" ||
+    variant === "warning" ||
+    variant === "danger";
+
   return (
-    <Badge variant={variant} className={className} {...props}>
+    <Badge variant={variant} className={cn(showGlyph && "gap-1", className)} {...props}>
+      {variant === "success" && (
+        <Check aria-hidden="true" className="h-3 w-3 stroke-[2.5] shrink-0" />
+      )}
+      {variant === "xblue" && (
+        <span
+          aria-hidden="true"
+          className="h-2 w-2 rounded-full border-[1.75px] border-current shrink-0"
+        />
+      )}
+      {variant === "warning" && (
+        <AlertTriangle
+          aria-hidden="true"
+          className="h-3 w-3 stroke-[2.25] shrink-0"
+        />
+      )}
+      {variant === "danger" && (
+        <X aria-hidden="true" className="h-3 w-3 stroke-[2.5] shrink-0" />
+      )}
       {translateEnum(status, locale)}
     </Badge>
   );
@@ -255,7 +302,7 @@ export function Input({
   return (
     <input
       className={cn(
-        "flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1 text-xs placeholder:text-muted-foreground transition-colors hover:border-border-hover focus:outline-none focus:border-xblue focus:ring-2 focus:ring-xblue/30 disabled:opacity-50",
+        "flex h-8 w-full rounded-md border border-control-border bg-control-bg px-2.5 py-1 text-xs placeholder:text-muted-foreground transition-all duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:border-xblue focus:ring-2 focus:ring-xblue/25 disabled:opacity-50",
         className
       )}
       {...props}
@@ -591,8 +638,8 @@ export function Select({
         }}
         onKeyDown={handleKeyDown}
         className={cn(
-          "inline-flex h-8 items-center justify-between gap-2 rounded-md border border-input bg-card px-2.5 py-1 text-xs text-foreground transition-all duration-150 hover:bg-hover-bg hover:border-border-hover focus:outline-none focus:ring-2 focus:ring-xblue/35 disabled:opacity-50 disabled:pointer-events-none cursor-pointer text-left",
-          open && "ring-2 ring-xblue/35 border-xblue",
+          "inline-flex h-8 items-center justify-between gap-2 rounded-md border border-control-border bg-control-bg px-2.5 py-1 text-xs text-foreground transition-all duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:ring-2 focus:ring-xblue/25 disabled:opacity-50 disabled:pointer-events-none cursor-pointer text-left",
+          open && "bg-card ring-2 ring-xblue/25 border-xblue",
           className
         )}
       >
@@ -642,10 +689,10 @@ export function Select({
               maxWidth: "min(420px, calc(100vw - 16px))",
               zIndex: 80,
             }}
-            className="rounded-md border border-border bg-card text-card-foreground shadow-lg overflow-hidden"
+            className="rounded-lg border border-border bg-card text-card-foreground shadow-xl overflow-hidden"
           >
             {enableSearch && (
-              <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1.5 bg-muted/20">
+              <div className="flex items-center gap-1.5 border-b border-border-subtle px-2.5 py-1.5 bg-muted/30">
                 <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                 <input
                   ref={searchInputRef}
@@ -763,7 +810,7 @@ export function NumberInput({
   return (
     <div
       className={cn(
-        "flex w-full min-w-0 h-8 items-center rounded-md border border-input bg-background overflow-hidden focus-within:ring-1 focus-within:ring-xblue",
+        "flex w-full min-w-0 h-8 items-center rounded-md border border-border-subtle bg-control-bg transition-colors hover:bg-control-hover hover:border-border-hover overflow-hidden focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",
         disabled && "opacity-50 pointer-events-none",
         className
       )}
@@ -834,7 +881,7 @@ export function Switch({
       onClick={() => onCheckedChange(!checked)}
       className={cn(
         "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-xblue/40 disabled:opacity-45 disabled:pointer-events-none cursor-pointer",
-        checked ? "bg-xblue" : "bg-muted border border-border"
+        checked ? "bg-xblue" : "bg-muted"
       )}
     >
       <span
@@ -854,7 +901,7 @@ export function Textarea({
   return (
     <textarea
       className={cn(
-        "flex w-full rounded-md border border-input bg-card px-3 py-2 text-xs placeholder:text-muted-foreground transition-colors hover:border-border-hover focus:outline-none focus:border-xblue focus:ring-2 focus:ring-xblue/30 disabled:opacity-50",
+        "flex w-full rounded-md border border-border-subtle bg-control-bg px-3 py-2 text-xs placeholder:text-muted-foreground transition-all duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:border-xblue focus:ring-2 focus:ring-xblue/25 disabled:opacity-50",
         className
       )}
       {...props}
@@ -880,13 +927,13 @@ export function PageHeader({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3",
+        "flex flex-wrap items-center justify-between gap-3 pb-1",
         className
       )}
     >
       <div className="min-w-0 space-y-0.5">
         <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-base font-semibold tracking-tight">{title}</h1>
+          <h1 className="text-[16px] font-semibold tracking-tight">{title}</h1>
           {badges}
         </div>
         {subtitle && (
@@ -941,7 +988,7 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "rounded-md border border-dashed border-border py-10 px-4 text-center space-y-3",
+        "rounded-lg bg-muted/40 py-10 px-4 text-center space-y-3",
         className
       )}
     >
@@ -975,7 +1022,7 @@ export function Tabs<K extends string>({
     <div
       role="tablist"
       className={cn(
-        "flex items-center gap-1 border-b border-border overflow-x-auto",
+        "flex items-center gap-1 border-b border-border-subtle overflow-x-auto",
         className
       )}
     >
@@ -991,10 +1038,10 @@ export function Tabs<K extends string>({
             data-testid={item.testId}
             onClick={() => onChange(item.key)}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-t-md border-b-2 px-2.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px",
+              "inline-flex items-center gap-1.5 rounded-t-md border-b-2 px-2.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-all duration-150 disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px [&_svg]:transition-colors",
               active
                 ? "border-xblue text-xblue font-semibold"
-                : "border-transparent text-muted-foreground hover:text-foreground hover:bg-hover-bg/75"
+                : "border-transparent text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg hover:border-border-hover hover:[&_svg]:text-xblue"
             )}
           >
             {item.icon}
@@ -1033,7 +1080,7 @@ export function SegmentedControl<K extends string>({
     <div
       role="tablist"
       className={cn(
-        "inline-flex h-8 items-center gap-0.5 rounded-md border border-border bg-muted/50 p-0.5",
+        "inline-flex h-8 items-center gap-0.5 rounded-lg border border-border-subtle bg-muted/85 p-0.5",
         className
       )}
     >
@@ -1049,10 +1096,10 @@ export function SegmentedControl<K extends string>({
             data-testid={item.testId}
             onClick={() => onChange(item.key)}
             className={cn(
-              "inline-flex h-full items-center gap-1.5 rounded-md px-2.5 text-xs whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 cursor-pointer",
+              "inline-flex h-full items-center gap-1.5 rounded-md px-2.5 text-xs whitespace-nowrap shrink-0 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] disabled:opacity-40 cursor-pointer [&_svg]:transition-colors",
               active
-                ? "bg-xblue-soft text-xblue font-semibold shadow-2xs"
-                : "font-medium text-muted-foreground hover:text-foreground hover:bg-hover-bg"
+                ? "bg-card text-foreground font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.08)] dark:bg-control-hover [&_svg]:text-xblue"
+                : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg hover:[&_svg]:text-xblue active:scale-[0.97]"
             )}
           >
             {item.icon}
@@ -1182,7 +1229,7 @@ export function Modal({
           maxWidthClass
         )}
       >
-        <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 shrink-0">
+        <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 shrink-0">
           <div className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate">
             {title}
           </div>
@@ -1200,7 +1247,7 @@ export function Modal({
           {children}
         </div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3 bg-muted/20 shrink-0">
+          <div className="flex items-center justify-end gap-2 border-t border-border-subtle px-4 py-3 bg-muted/25 shrink-0">
             {footer}
           </div>
         )}
@@ -1248,11 +1295,11 @@ export function Drawer({
     >
       <div
         className={cn(
-          "w-full h-full bg-card text-card-foreground border-l border-border flex flex-col shadow-2xl",
+          "w-full h-full bg-card text-card-foreground border-l border-border-subtle flex flex-col shadow-2xl",
           widthClass
         )}
       >
-        <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 shrink-0">
+        <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 shrink-0">
           <div className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate">
             {title}
           </div>
@@ -1270,7 +1317,7 @@ export function Drawer({
           {children}
         </div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3 bg-muted/20 shrink-0">
+          <div className="flex items-center justify-end gap-2 border-t border-border-subtle px-4 py-3 bg-muted/25 shrink-0">
             {footer}
           </div>
         )}
@@ -1331,7 +1378,7 @@ export function Popover({
         <div
           data-testid={contentTestId}
           className={cn(
-            "absolute top-full mt-1.5 z-50 rounded-md border border-border bg-card text-card-foreground shadow-lg",
+            "absolute top-full mt-1.5 z-50 rounded-lg border border-border bg-card text-card-foreground shadow-xl",
             align === "right" ? "right-0" : "left-0",
             contentClassName
           )}

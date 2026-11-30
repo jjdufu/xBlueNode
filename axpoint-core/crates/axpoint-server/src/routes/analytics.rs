@@ -2132,18 +2132,42 @@ async fn create_transform_draft_handler(
     let (session, catalog) = acquire_tenant_session(&state, &principal.tenant_id, false).await?;
     validate_target_dataset_name(&req.target_dataset_name, &catalog)?;
 
-    let transform_ai = state
-        .ai
-        .for_tenant(&principal.tenant_id)
-        .for_user(principal.user_id)
-        .with_purpose_override(axpoint_domain::enums::Purpose::Nl2Sql);
-    let generated_sql = generate_transform_sql(
-        &transform_ai,
-        &req.instruction,
-        &req.source_datasets,
-        &catalog,
-    )
-    .await?;
+    let direct_sql = req
+        .sql_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let generated_sql = if let Some(sql) = direct_sql {
+        String::from(sql)
+    } else {
+        if req.instruction.trim().is_empty() {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "either instruction or sql_text must be non-empty",
+            )
+            .into());
+        }
+        let transform_ai = state
+            .ai
+            .for_tenant(&principal.tenant_id)
+            .for_user(principal.user_id)
+            .with_purpose_override(axpoint_domain::enums::Purpose::Nl2Sql);
+        generate_transform_sql(
+            &transform_ai,
+            &req.instruction,
+            &req.source_datasets,
+            &catalog,
+        )
+        .await?
+    };
+    let instruction_label = {
+        let trimmed = req.instruction.trim();
+        if trimmed.is_empty() {
+            String::from("Direct SQL transform")
+        } else {
+            trimmed.to_owned()
+        }
+    };
     let plan = preview_transform_sql(
         &session,
         &catalog,
@@ -2178,7 +2202,7 @@ async fn create_transform_draft_handler(
             &principal.tenant_id,
             NewTransformDraftInput {
                 user_id: Some(principal.user_id),
-                instruction: req.instruction.trim().to_owned(),
+                instruction: instruction_label,
                 source_dataset_ids: req.source_datasets,
                 sql_text: plan.clean_sql,
                 preview: plan.preview,

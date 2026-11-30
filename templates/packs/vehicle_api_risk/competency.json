@@ -1,0 +1,24 @@
+{
+  "questions": [
+    {
+      "id": "cq_vr_high_risk_orders",
+      "question": "列出综合风险评分最高的前十笔车贷核验订单及其拦截建议",
+      "expected_node_types": ["RiskOrder"],
+      "expected_metrics": ["composite_intercept_score"],
+      "must_not_abstain": true
+    },
+    {
+      "id": "cq_vr_battery_degraded",
+      "question": "查询电池健康度SOH低于80%的新能源电池包及对应车辆",
+      "expected_node_types": ["BatteryPack", "Vehicle"],
+      "expected_metrics": ["soh_pct", "battery_soh_min"],
+      "must_not_abstain": true
+    },
+    {
+      "id": "cq_vr_api_cost_summary",
+      "question": "按接口编码汇总16类风控核验接口的总调用次数与费用",
+      "expected_grounding_mode": "GUARDED_SQL",
+      "must_not_abstain": true
+    }
+  ]
+}

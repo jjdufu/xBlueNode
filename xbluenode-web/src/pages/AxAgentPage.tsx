@@ -60,7 +60,7 @@ import {
 import { useI18n } from "@/i18n";
 import { MODULE_META } from "@/modules/meta";
 import { usePrincipal } from "@/lib/permissions";
-import { cn } from "@/lib/utils";
+import { cn, copyTextToClipboard } from "@/lib/utils";
 
 type AxAgentTabKey =
   | "workbench"
@@ -492,12 +492,9 @@ export function AxAgentPage({
   };
 
   const handleCopyPat = async (token: string) => {
-    try {
-      await navigator.clipboard.writeText(token);
+    if (await copyTextToClipboard(token)) {
       setCopiedPat(true);
       setTimeout(() => setCopiedPat(false), 1800);
-    } catch {
-      // Ignore in restricted environments.
     }
   };
 
@@ -606,23 +603,11 @@ export function AxAgentPage({
           </span>
         }
         badges={
-          <div className="flex items-center flex-wrap gap-1.5">
-            {section !== "integrations" && (
-              <Badge variant="neutral">
-                {tx("智能体", "Agents")} {fmtNum(agents.length, 0)}
-              </Badge>
-            )}
-            {section !== "workspace" && (
-              <>
-                <Badge variant="xblue">
-                  {tx("生产端点", "Prod")} {fmtNum(prodEndpointsCount, 0)}
-                </Badge>
-                <Badge variant="outline">
-                  {tx("模型源", "Providers")} {fmtNum(providers.length, 0)}
-                </Badge>
-              </>
-            )}
-          </div>
+          section !== "workspace" ? (
+            <Badge variant="xblue">
+              {tx("生产端点", "Prod")} {fmtNum(prodEndpointsCount, 0)}
+            </Badge>
+          ) : undefined
         }
         actions={
           canManagePat ? (

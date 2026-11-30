@@ -781,15 +781,15 @@ export function ProviderTable({
         </div>
 
         {usage.length === 0 ? (
-          <p className="text-xs text-muted-foreground py-4 text-center border border-dashed border-border rounded-md">
+          <p className="text-xs text-muted-foreground py-4 text-center bg-muted/35 rounded-lg">
             {tx("暂无用量记录", "No usage records")}
           </p>
         ) : (
-          <div className="overflow-x-auto rounded-md border border-border">
+          <div className="overflow-x-auto -mx-4 -mb-4">
             <table className="w-full text-left text-xs">
-              <thead className="bg-muted/50 text-muted-foreground border-b border-border">
+              <thead className="bg-muted/50 text-muted-foreground border-y border-border-subtle">
                 <tr>
-                  <th className="px-3 py-2 font-medium">
+                  <th className="px-4 py-2 font-medium">
                     {tx("日期", "Date")}
                   </th>
                   <th className="px-3 py-2 font-medium">
@@ -804,12 +804,12 @@ export function ProviderTable({
                   <th className="px-3 py-2 font-medium text-right">
                     Prompt Tokens
                   </th>
-                  <th className="px-3 py-2 font-medium text-right">
+                  <th className="px-4 py-2 font-medium text-right">
                     Completion Tokens
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border">
+              <tbody className="divide-y divide-border-subtle">
                 {usage.map((u, idx) => (
                   <tr
                     key={`${u.provider_id}-${u.usage_date}-${u.purpose}-${idx}`}

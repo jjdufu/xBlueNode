@@ -44,7 +44,7 @@
 | `GET /datasets/{id}/columns`、`PUT /datasets/{id}/columns/{column}` | `DATA_READ` / `DATA_ADMIN` | 同上 |
 | `GET /datasets/{id}/quality-rules`、`POST /datasets/{id}/quality-rules`、`DELETE /quality-rules/{rule_id}` | `DATA_READ` / `DATA_ADMIN` | §02.9.4 |
 | `GET /datasets/{id}/lineage` | `DATA_READ` | §02.9.5 |
-| `POST /uploads`、`GET /uploads/{id}` | `DATA_SYNC` / `DATA_READ` | §02.6.1 |
+| `POST /uploads`、`POST /uploads/preview`、`GET /uploads/{id}` | `DATA_SYNC` / `DATA_READ` | §02.6.1 |
 | `POST /webhooks`、`GET /webhooks`、`DELETE /webhooks/{id}` | `DATA_ADMIN` | §02.7.3 |
 | `POST /webhooks/{tenant_id}/{slug}/ingest` | Webhook 秘密（HMAC / Bearer） | §02.7.3 |
 | `GET /catalog/search`、`GET /glossary`、`POST /glossary`、`DELETE /glossary/{id}` | `DATA_READ` / `DATA_ADMIN` | §02.9.5 |

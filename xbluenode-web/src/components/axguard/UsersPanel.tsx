@@ -534,7 +534,7 @@ export function UsersPanel({
         <div className="overflow-x-auto">
           <table className="w-full text-xs border-collapse">
             <thead>
-              <tr className="border-b border-border bg-muted/40 text-left text-muted-foreground">
+              <tr className="border-b border-border-subtle bg-muted/50 text-left text-muted-foreground">
                 <th className="px-3 py-2.5 font-medium whitespace-nowrap">
                   {tx("账号 / 姓名", "User / Name")}
                 </th>
@@ -555,7 +555,7 @@ export function UsersPanel({
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border">
+            <tbody className="divide-y divide-border-subtle">
               {filteredUsers.length === 0 ? (
                 <tr>
                   <td
@@ -574,7 +574,7 @@ export function UsersPanel({
                       key={u.id}
                       onClick={() => setSelectedUserId(u.id)}
                       className={cn(
-                        "hover:bg-hover-bg transition-colors cursor-pointer",
+                        "hover:bg-row-hover transition-colors cursor-pointer",
                         isSelected && "bg-xblue-soft/50"
                       )}
                     >

@@ -422,10 +422,13 @@ fn build_upload_dataset_name(prefix: &str, table_name: &str) -> String {
         })
         .collect();
     let trimmed_table = clean_table.trim_matches('_');
-    let candidate = if trimmed_table.is_empty() || trimmed_table == clean_prefix {
+    let effective_table = trimmed_table
+        .split_once("__")
+        .map_or(trimmed_table, |(_, suffix)| suffix.trim_matches('_'));
+    let candidate = if effective_table.is_empty() || effective_table == clean_prefix {
         clean_prefix
     } else {
-        format!("{clean_prefix}_{trimmed_table}")
+        format!("{clean_prefix}_{effective_table}")
     };
     if candidate.len() <= 63 {
         candidate

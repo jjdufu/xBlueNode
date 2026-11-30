@@ -3038,9 +3038,15 @@ async fn recompute_aggregate_handler(
         .filter(|s| !s.is_empty())
         .map(String::from);
 
+    let target_subgraph = req
+        .subgraph_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
     let published = state
         .store
-        .get_published_schema(&principal.tenant_id, "main")
+        .get_published_schema(&principal.tenant_id, target_subgraph)
         .await?;
 
     if let Some(ref tn) = clean_type
@@ -3054,6 +3060,7 @@ async fn recompute_aggregate_handler(
         .enqueue_graph_aggregate(
             &principal.tenant_id,
             GraphAggregateJobPayload {
+                subgraph_slug: (target_subgraph != "main").then(|| String::from(target_subgraph)),
                 full: true,
                 full_type: clean_type.clone(),
                 node_ids: Vec::new(),

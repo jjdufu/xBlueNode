@@ -10,6 +10,7 @@ use axpoint_domain::expr::{
     BinaryOp, EvalEnv, Expr, ExprValue, UnaryOp, collect_references, eval as eval_expr,
     parse as parse_expr,
 };
+use axpoint_domain::geo_ops::{GeoShapeDto, validate_geo_shape};
 use axpoint_domain::graph::GeoPoint;
 use axpoint_domain::platform::{NewJob, NewOutboxEvent};
 use axpoint_domain::ports::LakeInternalQueryPort;
@@ -100,7 +101,20 @@ struct CoercedRow {
     metrics: BTreeMap<String, f64>,
     metric_ts: DateTime<Utc>,
     geo: Option<GeoPoint>,
+    geo_shape: Option<serde_json::Value>,
     links: Vec<CoercedLink>,
+}
+
+struct MetricSeriesSample {
+    node_key: String,
+    metric_ts: DateTime<Utc>,
+    metrics: BTreeMap<String, f64>,
+}
+
+struct ChunkBatch {
+    upserts_by_key: BTreeMap<String, CoercedRow>,
+    metric_samples: Vec<MetricSeriesSample>,
+    delete_keys: BTreeSet<String>,
 }
 
 struct ChunkExecCtx<'a> {
@@ -113,7 +127,7 @@ struct ChunkExecCtx<'a> {
     filter_ast: Option<&'a Expr>,
 }
 
-/// Lists enabled `main` subgraph mappings bound to `dataset_id` (`06-STEP05-06` §06.2.3).
+/// Lists enabled mappings bound to `dataset_id` across all subgraphs (`06-STEP05-06` §06.2.3).
 ///
 /// # Errors
 /// Returns [`AppError::Database`] if querying `xb_mappings` fails.
@@ -130,16 +144,15 @@ pub async fn list_enabled_main_mappings_for_dataset_impl(
            FROM xb_mappings m
            JOIN ds_datasets d ON d.id = m.dataset_id AND d.tenant_id = m.tenant_id
           WHERE m.tenant_id = $1
-            AND m.subgraph_slug = 'main'
             AND m.dataset_id = $2
             AND m.enabled = TRUE
-          ORDER BY m.name ASC",
+          ORDER BY m.subgraph_slug ASC, m.name ASC",
     )
     .bind(tenant_id)
     .bind(dataset_id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|err| AppError::Database(format!("list enabled main mappings failed: {err}")))?;
+    .map_err(|err| AppError::Database(format!("list enabled mappings failed: {err}")))?;
 
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -165,12 +178,6 @@ pub async fn execute_mapping_materialize_impl<L: LakeInternalQueryPort>(
 ) -> Result<MappingRunRecord, AppError> {
     let (mapping, ds_meta, model) =
         load_mapping_and_model(store, tenant_id, payload.mapping_id).await?;
-    if mapping.subgraph_slug != "main" {
-        return Err(AppError::bad(
-            "INVALID_ARGUMENT",
-            "only main subgraph mappings can materialize runtime graph nodes",
-        ));
-    }
 
     if let Some(missing_msg) =
         check_missing_columns(&mapping.spec, &ds_meta.schema_columns, &ds_meta.name)
@@ -192,8 +199,8 @@ pub async fn execute_mapping_materialize_impl<L: LakeInternalQueryPort>(
 
     if !model.node_types.contains_key(&mapping.node_type) {
         let msg = format!(
-            "target node_type '{}' is not published in main",
-            mapping.node_type
+            "target node_type '{}' is not published in subgraph '{}'",
+            mapping.node_type, mapping.subgraph_slug
         );
         persist_schema_broken_failure(store, tenant_id, mapping.id, job_id, payload.mode, &msg)
             .await?;
@@ -341,15 +348,7 @@ async fn run_streaming_pipeline<L: LakeInternalQueryPort>(
             .node_types
             .get(&ctx.mapping.node_type)
             .is_some_and(|nt| nt.sync_to_knowledge);
-        let deleted = prune_unseen_full_nodes(
-            store,
-            ctx.tenant_id,
-            &ctx.mapping.node_type,
-            ctx.ds_meta.id,
-            &seen_keys,
-            sync_k,
-        )
-        .await?;
+        let deleted = prune_unseen_full_nodes(store, &ctx, &seen_keys, sync_k).await?;
         counters.nodes_deleted = counters.nodes_deleted.saturating_add(deleted);
     }
 
@@ -373,6 +372,40 @@ fn incremental_row_sort_key(row: &JsonRow) -> (i64, u8) {
     (snap, kind_rank)
 }
 
+fn merge_coerced_row(existing: &mut CoercedRow, incoming: CoercedRow) {
+    let incoming_is_newer = incoming.metric_ts >= existing.metric_ts;
+    if incoming_is_newer {
+        existing.title = incoming.title;
+        for (k, v) in incoming.attributes {
+            existing.attributes.insert(k, v);
+        }
+        for (k, v) in incoming.metrics {
+            existing.metrics.insert(k, v);
+        }
+        existing.metric_ts = incoming.metric_ts;
+        if incoming.geo.is_some() {
+            existing.geo = incoming.geo;
+        }
+        if incoming.geo_shape.is_some() {
+            existing.geo_shape = incoming.geo_shape;
+        }
+    } else {
+        for (k, v) in incoming.attributes {
+            existing.attributes.entry(k).or_insert(v);
+        }
+        for (k, v) in incoming.metrics {
+            existing.metrics.entry(k).or_insert(v);
+        }
+        if existing.geo.is_none() {
+            existing.geo = incoming.geo;
+        }
+        if existing.geo_shape.is_none() {
+            existing.geo_shape = incoming.geo_shape;
+        }
+    }
+    existing.links.extend(incoming.links);
+}
+
 async fn process_single_chunk(
     store: &PgStore,
     ctx: &ChunkExecCtx<'_>,
@@ -383,12 +416,16 @@ async fn process_single_chunk(
     let Some(target_nt) = ctx.model.node_types.get(&ctx.mapping.node_type) else {
         return Err(AppError::bad(
             "MAPPING_INVALID",
-            format!("node_type '{}' missing in main", ctx.mapping.node_type),
+            format!(
+                "node_type '{}' missing in subgraph '{}'",
+                ctx.mapping.node_type, ctx.mapping.subgraph_slug
+            ),
         ));
     };
 
     let chunk_now = Utc::now();
     let mut upserts_by_key: BTreeMap<String, CoercedRow> = BTreeMap::new();
+    let mut metric_samples: Vec<MetricSeriesSample> = Vec::new();
     let mut delete_keys: BTreeSet<String> = BTreeSet::new();
 
     let mut ordered_rows: Vec<&JsonRow> = rows.iter().collect();
@@ -438,7 +475,18 @@ async fn process_single_chunk(
             Ok(coerced) => {
                 let _ = delete_keys.remove(&coerced.node_key);
                 seen_keys.insert(coerced.node_key.clone());
-                upserts_by_key.insert(coerced.node_key.clone(), coerced);
+                if !coerced.metrics.is_empty() {
+                    metric_samples.push(MetricSeriesSample {
+                        node_key: coerced.node_key.clone(),
+                        metric_ts: coerced.metric_ts,
+                        metrics: coerced.metrics.clone(),
+                    });
+                }
+                if let Some(existing) = upserts_by_key.get_mut(&coerced.node_key) {
+                    merge_coerced_row(existing, coerced);
+                } else {
+                    upserts_by_key.insert(coerced.node_key.clone(), coerced);
+                }
             }
             Err(reason) => counters.record_reject(row, reason),
         }
@@ -448,26 +496,30 @@ async fn process_single_chunk(
         return Ok(());
     }
 
-    commit_chunk_tx(store, ctx, target_nt, upserts_by_key, delete_keys, counters).await
+    let batch = ChunkBatch {
+        upserts_by_key,
+        metric_samples,
+        delete_keys,
+    };
+    commit_chunk_tx(store, ctx, target_nt, batch, counters).await
 }
 
 async fn commit_chunk_tx(
     store: &PgStore,
     ctx: &ChunkExecCtx<'_>,
     target_nt: &NodeTypeSpec,
-    upserts_by_key: BTreeMap<String, CoercedRow>,
-    delete_keys: BTreeSet<String>,
+    batch: ChunkBatch,
     counters: &mut RunCounters,
 ) -> Result<(), AppError> {
     let mut tx = begin_tenant_tx(store.pool(), ctx.tenant_id).await?;
     let mut dirty_agg_nodes: BTreeSet<Uuid> = BTreeSet::new();
     let mut changed_metric_names: BTreeSet<String> = BTreeSet::new();
 
-    if !delete_keys.is_empty() {
-        let del_vec: Vec<String> = delete_keys.into_iter().collect();
+    if !batch.delete_keys.is_empty() {
+        let del_vec: Vec<String> = batch.delete_keys.into_iter().collect();
         let (del_cnt, affected_neighbors) = delete_nodes_by_keys_tx(
             &mut tx,
-            ctx.tenant_id,
+            ctx,
             &target_nt.name,
             &del_vec,
             target_nt.sync_to_knowledge,
@@ -478,15 +530,14 @@ async fn commit_chunk_tx(
     }
 
     let mut upserted_ids = Vec::new();
-    if !upserts_by_key.is_empty() {
-        let batch_rows: Vec<CoercedRow> = upserts_by_key.into_values().collect();
+    if !batch.upserts_by_key.is_empty() {
+        let batch_rows: Vec<CoercedRow> = batch.upserts_by_key.into_values().collect();
         let (key_to_id, metric_dirty_ids, pts_cnt, m_names) = upsert_mapped_nodes_tx(
             &mut tx,
-            ctx.tenant_id,
-            ctx.run_id,
-            ctx.ds_meta.id,
+            ctx,
             &target_nt.name,
             &batch_rows,
+            &batch.metric_samples,
         )
         .await?;
 
@@ -498,21 +549,15 @@ async fn commit_chunk_tx(
             .saturating_add(i64::try_from(key_to_id.len()).unwrap_or(i64::MAX));
         counters.points_written = counters.points_written.saturating_add(pts_cnt);
 
-        let (link_cnt, link_dirty_ids) = upsert_mapped_links_tx(
-            &mut tx,
-            ctx.tenant_id,
-            ctx.ds_meta.id,
-            &batch_rows,
-            &key_to_id,
-        )
-        .await?;
+        let (link_cnt, link_dirty_ids) =
+            upsert_mapped_links_tx(&mut tx, ctx, &batch_rows, &key_to_id).await?;
         counters.links_upserted = counters.links_upserted.saturating_add(link_cnt);
         dirty_agg_nodes.extend(link_dirty_ids);
     }
 
     emit_chunk_events_and_jobs_tx(
         &mut tx,
-        ctx.tenant_id,
+        ctx,
         &target_nt.name,
         &upserted_ids,
         &dirty_agg_nodes,
@@ -526,13 +571,41 @@ async fn commit_chunk_tx(
     Ok(())
 }
 
-async fn upsert_mapped_nodes_tx(
+async fn preload_existing_mapped_nodes_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
-    run_id: Uuid,
-    dataset_id: Uuid,
+    subgraph_slug: &str,
+    type_name: &str,
+    keys: &[String],
+) -> Result<BTreeMap<String, (serde_json::Value, serde_json::Value)>, AppError> {
+    let existing_rows = sqlx::query(
+        "SELECT id, node_key, properties, metrics
+           FROM xb_nodes
+          WHERE tenant_id = $1 AND subgraph_slug = $2 AND type_name = $3 AND node_key = ANY($4)
+          FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(subgraph_slug)
+    .bind(type_name)
+    .bind(keys)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("preload existing mapped nodes failed: {err}")))?;
+
+    let mut existing_map = BTreeMap::new();
+    for er in existing_rows {
+        let k: String = er.get("node_key");
+        existing_map.insert(k, (er.get("properties"), er.get("metrics")));
+    }
+    Ok(existing_map)
+}
+
+async fn upsert_mapped_nodes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ChunkExecCtx<'_>,
     type_name: &str,
     batch_rows: &[CoercedRow],
+    metric_samples: &[MetricSeriesSample],
 ) -> Result<
     (
         BTreeMap<String, Uuid>,
@@ -542,26 +615,11 @@ async fn upsert_mapped_nodes_tx(
     ),
     AppError,
 > {
+    let tenant_id = ctx.tenant_id;
+    let subgraph_slug = ctx.mapping.subgraph_slug.as_str();
     let keys: Vec<String> = batch_rows.iter().map(|r| r.node_key.clone()).collect();
-    let existing_rows = sqlx::query(
-        "SELECT id, node_key, properties, metrics
-           FROM xb_nodes
-          WHERE tenant_id = $1 AND type_name = $2 AND node_key = ANY($3)
-          FOR UPDATE",
-    )
-    .bind(tenant_id)
-    .bind(type_name)
-    .bind(&keys)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|err| AppError::Database(format!("preload existing mapped nodes failed: {err}")))?;
-
-    let mut existing_map: BTreeMap<String, (serde_json::Value, serde_json::Value)> =
-        BTreeMap::new();
-    for er in existing_rows {
-        let k: String = er.get("node_key");
-        existing_map.insert(k, (er.get("properties"), er.get("metrics")));
-    }
+    let existing_map =
+        preload_existing_mapped_nodes_tx(tx, tenant_id, subgraph_slug, type_name, &keys).await?;
 
     let cap = batch_rows.len();
     let mut u_keys = Vec::with_capacity(cap);
@@ -570,6 +628,7 @@ async fn upsert_mapped_nodes_tx(
     let mut u_metrics = Vec::with_capacity(cap);
     let mut u_lngs: Vec<Option<f64>> = Vec::with_capacity(cap);
     let mut u_lats: Vec<Option<f64>> = Vec::with_capacity(cap);
+    let mut u_shapes: Vec<Option<serde_json::Value>> = Vec::with_capacity(cap);
     let mut dirty_keys = BTreeSet::new();
     let mut dirty_metric_names = BTreeSet::new();
 
@@ -586,24 +645,27 @@ async fn upsert_mapped_nodes_tx(
         u_metrics.push(merged_metrics);
         u_lngs.push(row.geo.map(|g| g.lng));
         u_lats.push(row.geo.map(|g| g.lat));
+        u_shapes.push(row.geo_shape.clone());
     }
 
     let returned = sqlx::query(
         "INSERT INTO xb_nodes (
-             tenant_id, type_name, node_key, title, properties, metrics,
-             geo_lng, geo_lat, source_dataset_id, source_row_key
+             tenant_id, subgraph_slug, type_name, node_key, title, properties, metrics,
+             geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key
          )
-         SELECT $1, $2, u.node_key, u.title, u.properties, u.metrics,
-                u.geo_lng, u.geo_lat, $3, u.node_key
+         SELECT $1, $2, $3, u.node_key, u.title, u.properties, u.metrics,
+                u.geo_lng, u.geo_lat, u.geo_shape, $4, u.node_key
            FROM UNNEST(
-               $4::text[], $5::text[], $6::jsonb[], $7::jsonb[], $8::float8[], $9::float8[]
-           ) AS u(node_key, title, properties, metrics, geo_lng, geo_lat)
+               $5::text[], $6::text[], $7::jsonb[], $8::jsonb[],
+               $9::float8[], $10::float8[], $11::jsonb[]
+           ) AS u(node_key, title, properties, metrics, geo_lng, geo_lat, geo_shape)
          ON CONFLICT (tenant_id, subgraph_slug, type_name, node_key) DO UPDATE SET
              title = EXCLUDED.title,
              properties = EXCLUDED.properties,
              metrics = EXCLUDED.metrics,
-             geo_lng = EXCLUDED.geo_lng,
-             geo_lat = EXCLUDED.geo_lat,
+             geo_lng = COALESCE(EXCLUDED.geo_lng, xb_nodes.geo_lng),
+             geo_lat = COALESCE(EXCLUDED.geo_lat, xb_nodes.geo_lat),
+             geo_shape = COALESCE(EXCLUDED.geo_shape, xb_nodes.geo_shape),
              source_dataset_id = EXCLUDED.source_dataset_id,
              source_row_key = EXCLUDED.source_row_key,
              row_version = xb_nodes.row_version + 1,
@@ -611,14 +673,16 @@ async fn upsert_mapped_nodes_tx(
          RETURNING id, node_key",
     )
     .bind(tenant_id)
+    .bind(subgraph_slug)
     .bind(type_name)
-    .bind(dataset_id)
+    .bind(ctx.ds_meta.id)
     .bind(&u_keys)
     .bind(&u_titles)
     .bind(&u_props)
     .bind(&u_metrics)
     .bind(&u_lngs)
     .bind(&u_lats)
+    .bind(&u_shapes)
     .fetch_all(&mut **tx)
     .await
     .map_err(|err| AppError::Database(format!("batch upsert mapped xb_nodes failed: {err}")))?;
@@ -634,7 +698,8 @@ async fn upsert_mapped_nodes_tx(
         key_to_id.insert(k, id);
     }
 
-    let pts = write_mapped_metric_series_tx(tx, tenant_id, run_id, batch_rows, &key_to_id).await?;
+    let pts = write_mapped_metric_series_tx(tx, tenant_id, ctx.run_id, metric_samples, &key_to_id)
+        .await?;
     Ok((key_to_id, dirty_ids, pts, dirty_metric_names))
 }
 
@@ -699,35 +764,41 @@ async fn write_mapped_metric_series_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
     run_id: Uuid,
-    batch_rows: &[CoercedRow],
+    metric_samples: &[MetricSeriesSample],
     key_to_id: &BTreeMap<String, Uuid>,
 ) -> Result<i64, AppError> {
-    let mut nids = Vec::new();
-    let mut mnames = Vec::new();
-    let mut tss = Vec::new();
-    let mut vals = Vec::new();
+    let mut dedup_points: BTreeMap<(Uuid, String, DateTime<Utc>), f64> = BTreeMap::new();
     let mut dirty_buckets: BTreeSet<(Uuid, String, DateTime<Utc>)> = BTreeSet::new();
 
-    for row in batch_rows {
-        let Some(&nid) = key_to_id.get(&row.node_key) else {
+    for sample in metric_samples {
+        let Some(&nid) = key_to_id.get(&sample.node_key) else {
             continue;
         };
-        let bucket_min = row
+        let bucket_min = sample
             .metric_ts
             .with_second(0)
             .and_then(|t| t.with_nanosecond(0))
-            .unwrap_or(row.metric_ts);
-        for (mk, &mv) in &row.metrics {
-            nids.push(nid);
-            mnames.push(mk.clone());
-            tss.push(row.metric_ts);
-            vals.push(mv);
+            .unwrap_or(sample.metric_ts);
+        for (mk, &mv) in &sample.metrics {
+            dedup_points.insert((nid, mk.clone(), sample.metric_ts), mv);
             dirty_buckets.insert((nid, mk.clone(), bucket_min));
         }
     }
 
-    if nids.is_empty() {
+    if dedup_points.is_empty() {
         return Ok(0);
+    }
+
+    let cap = dedup_points.len();
+    let mut nids = Vec::with_capacity(cap);
+    let mut mnames = Vec::with_capacity(cap);
+    let mut tss = Vec::with_capacity(cap);
+    let mut vals = Vec::with_capacity(cap);
+    for ((nid, mk, ts), mv) in dedup_points {
+        nids.push(nid);
+        mnames.push(mk);
+        tss.push(ts);
+        vals.push(mv);
     }
 
     sqlx::query(
@@ -785,11 +856,13 @@ async fn write_mapped_metric_series_tx(
 
 async fn upsert_mapped_links_tx(
     tx: &mut Transaction<'_, Postgres>,
-    tenant_id: &str,
-    dataset_id: Uuid,
+    ctx: &ChunkExecCtx<'_>,
     batch_rows: &[CoercedRow],
     key_to_id: &BTreeMap<String, Uuid>,
 ) -> Result<(i64, BTreeSet<Uuid>), AppError> {
+    let tenant_id = ctx.tenant_id;
+    let subgraph_slug = ctx.mapping.subgraph_slug.as_str();
+    let dataset_id = ctx.ds_meta.id;
     let mut needed_targets: BTreeMap<(String, String), bool> = BTreeMap::new();
     for row in batch_rows {
         for lk in &row.links {
@@ -806,7 +879,8 @@ async fn upsert_mapped_links_tx(
     }
 
     let target_ids =
-        resolve_or_create_targets_tx(tx, tenant_id, dataset_id, &needed_targets).await?;
+        resolve_or_create_targets_tx(tx, tenant_id, subgraph_slug, dataset_id, &needed_targets)
+            .await?;
 
     let mut dedup_links: BTreeMap<(String, Uuid, Uuid), f64> = BTreeMap::new();
     for row in batch_rows {
@@ -846,9 +920,9 @@ async fn upsert_mapped_links_tx(
     }
 
     sqlx::query(
-        "INSERT INTO xb_links (tenant_id, link_type, src_node_id, dst_node_id, weight, source_dataset_id)
-         SELECT $1, u.link_type, u.src_id, u.dst_id, u.weight, $2
-           FROM UNNEST($3::text[], $4::uuid[], $5::uuid[], $6::float8[])
+        "INSERT INTO xb_links (tenant_id, subgraph_slug, link_type, src_node_id, dst_node_id, weight, source_dataset_id)
+         SELECT $1, $2, u.link_type, u.src_id, u.dst_id, u.weight, $3
+           FROM UNNEST($4::text[], $5::uuid[], $6::uuid[], $7::float8[])
                 AS u(link_type, src_id, dst_id, weight)
          ON CONFLICT (tenant_id, subgraph_slug, link_type, src_node_id, dst_node_id) DO UPDATE SET
              weight = EXCLUDED.weight,
@@ -856,6 +930,7 @@ async fn upsert_mapped_links_tx(
              updated_at = NOW()",
     )
     .bind(tenant_id)
+    .bind(subgraph_slug)
     .bind(dataset_id)
     .bind(&l_types)
     .bind(&l_srcs)
@@ -874,6 +949,7 @@ async fn upsert_mapped_links_tx(
 async fn resolve_or_create_targets_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
+    subgraph_slug: &str,
     dataset_id: Uuid,
     needed_targets: &BTreeMap<(String, String), bool>,
 ) -> Result<BTreeMap<(String, String), Uuid>, AppError> {
@@ -887,11 +963,12 @@ async fn resolve_or_create_targets_tx(
     let found = sqlx::query(
         "SELECT n.id, n.type_name, n.node_key
            FROM xb_nodes n
-           JOIN UNNEST($2::text[], $3::text[]) AS u(type_name, node_key)
+           JOIN UNNEST($3::text[], $4::text[]) AS u(type_name, node_key)
              ON n.type_name = u.type_name AND n.node_key = u.node_key
-          WHERE n.tenant_id = $1",
+          WHERE n.tenant_id = $1 AND n.subgraph_slug = $2",
     )
     .bind(tenant_id)
+    .bind(subgraph_slug)
     .bind(&q_types)
     .bind(&q_keys)
     .fetch_all(&mut **tx)
@@ -914,14 +991,15 @@ async fn resolve_or_create_targets_tx(
 
     if !create_types.is_empty() {
         let created = sqlx::query(
-            "INSERT INTO xb_nodes (tenant_id, type_name, node_key, title, source_dataset_id, source_row_key)
-             SELECT $1, u.type_name, u.node_key, u.node_key, $2, u.node_key
-               FROM UNNEST($3::text[], $4::text[]) AS u(type_name, node_key)
+            "INSERT INTO xb_nodes (tenant_id, subgraph_slug, type_name, node_key, title, source_dataset_id, source_row_key)
+             SELECT $1, $2, u.type_name, u.node_key, u.node_key, $3, u.node_key
+               FROM UNNEST($4::text[], $5::text[]) AS u(type_name, node_key)
              ON CONFLICT (tenant_id, subgraph_slug, type_name, node_key) DO UPDATE SET
                  updated_at = NOW()
              RETURNING id, type_name, node_key",
         )
         .bind(tenant_id)
+        .bind(subgraph_slug)
         .bind(dataset_id)
         .bind(&create_types)
         .bind(&create_keys)
@@ -939,16 +1017,19 @@ async fn resolve_or_create_targets_tx(
 
 async fn emit_chunk_events_and_jobs_tx(
     tx: &mut Transaction<'_, Postgres>,
-    tenant_id: &str,
+    ctx: &ChunkExecCtx<'_>,
     type_name: &str,
     upserted_ids: &[Uuid],
     dirty_agg_nodes: &BTreeSet<Uuid>,
     changed_metric_names: &BTreeSet<String>,
 ) -> Result<(), AppError> {
+    let tenant_id = ctx.tenant_id;
+    let subgraph_slug = ctx.mapping.subgraph_slug.as_str();
     if !upserted_ids.is_empty() {
         let up_event = NewOutboxEvent {
             topic: OutboxTopic::NodeUpserted,
             payload: serde_json::json!({
+                "subgraph_slug": subgraph_slug,
                 "node_ids": upserted_ids,
                 "type_name": type_name,
             }),
@@ -970,6 +1051,7 @@ async fn emit_chunk_events_and_jobs_tx(
         let m_event = NewOutboxEvent {
             topic: OutboxTopic::NodeMetricsChanged,
             payload: serde_json::json!({
+                "subgraph_slug": subgraph_slug,
                 "node_ids": dirty_vec,
                 "metrics": metrics_vec,
                 "origin": "MAPPING",
@@ -983,15 +1065,17 @@ async fn emit_chunk_events_and_jobs_tx(
 
 async fn delete_nodes_by_keys_tx(
     tx: &mut Transaction<'_, Postgres>,
-    tenant_id: &str,
+    ctx: &ChunkExecCtx<'_>,
     type_name: &str,
     del_keys: &[String],
     sync_to_knowledge: bool,
 ) -> Result<(i64, BTreeSet<Uuid>), AppError> {
     let id_rows = sqlx::query(
-        "SELECT id FROM xb_nodes WHERE tenant_id = $1 AND type_name = $2 AND node_key = ANY($3)",
+        "SELECT id FROM xb_nodes
+          WHERE tenant_id = $1 AND subgraph_slug = $2 AND type_name = $3 AND node_key = ANY($4)",
     )
-    .bind(tenant_id)
+    .bind(ctx.tenant_id)
+    .bind(&ctx.mapping.subgraph_slug)
     .bind(type_name)
     .bind(del_keys)
     .fetch_all(&mut **tx)
@@ -1002,29 +1086,30 @@ async fn delete_nodes_by_keys_tx(
     if target_ids.is_empty() {
         return Ok((0, BTreeSet::new()));
     }
-    delete_node_ids_and_collect_neighbors_tx(tx, tenant_id, &target_ids, sync_to_knowledge).await
+    delete_node_ids_and_collect_neighbors_tx(tx, ctx.tenant_id, &target_ids, sync_to_knowledge)
+        .await
 }
 
 async fn prune_unseen_full_nodes(
     store: &PgStore,
-    tenant_id: &str,
-    type_name: &str,
-    dataset_id: Uuid,
+    ctx: &ChunkExecCtx<'_>,
     seen_keys: &BTreeSet<String>,
     sync_to_knowledge: bool,
 ) -> Result<i64, AppError> {
-    let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
+    let mut tx = begin_tenant_tx(store.pool(), ctx.tenant_id).await?;
     let keep_vec: Vec<String> = seen_keys.iter().cloned().collect();
     let stale_rows = sqlx::query(
         "SELECT id FROM xb_nodes
           WHERE tenant_id = $1
-            AND type_name = $2
-            AND source_dataset_id = $3
-            AND NOT (node_key = ANY($4))",
+            AND subgraph_slug = $2
+            AND type_name = $3
+            AND source_dataset_id = $4
+            AND NOT (node_key = ANY($5))",
     )
-    .bind(tenant_id)
-    .bind(type_name)
-    .bind(dataset_id)
+    .bind(ctx.tenant_id)
+    .bind(&ctx.mapping.subgraph_slug)
+    .bind(&ctx.mapping.node_type)
+    .bind(ctx.ds_meta.id)
     .bind(&keep_vec)
     .fetch_all(&mut *tx)
     .await
@@ -1038,21 +1123,26 @@ async fn prune_unseen_full_nodes(
         return Ok(0);
     }
 
-    let (del_cnt, affected_neighbors) =
-        delete_node_ids_and_collect_neighbors_tx(&mut tx, tenant_id, &stale_ids, sync_to_knowledge)
-            .await?;
+    let (del_cnt, affected_neighbors) = delete_node_ids_and_collect_neighbors_tx(
+        &mut tx,
+        ctx.tenant_id,
+        &stale_ids,
+        sync_to_knowledge,
+    )
+    .await?;
 
     if !affected_neighbors.is_empty() {
         let dirty_vec: Vec<Uuid> = affected_neighbors.into_iter().collect();
         let m_event = NewOutboxEvent {
             topic: OutboxTopic::NodeMetricsChanged,
             payload: serde_json::json!({
+                "subgraph_slug": &ctx.mapping.subgraph_slug,
                 "node_ids": dirty_vec,
                 "metrics": [],
                 "origin": "MAPPING",
             }),
         };
-        let _ = insert_outbox_tx(&mut tx, tenant_id, &m_event).await?;
+        let _ = insert_outbox_tx(&mut tx, ctx.tenant_id, &m_event).await?;
     }
 
     tx.commit()
@@ -1144,6 +1234,7 @@ fn coerce_mapping_row(
     let metrics = coerce_row_metrics(row, spec, nt)?;
     let metric_ts = coerce_row_timestamp(row, spec.metric_time_column.as_deref(), default_ts)?;
     let geo = coerce_row_geo(row, spec)?;
+    let geo_shape = coerce_row_geo_shape(row, spec)?;
     let links = coerce_row_links(row, spec, &nt.name, edge_weights)?;
     let title = render_mapping_title(&spec.title, &node_key, row, &attributes);
 
@@ -1154,6 +1245,7 @@ fn coerce_mapping_row(
         metrics,
         metric_ts,
         geo,
+        geo_shape,
         links,
     })
 }
@@ -1323,6 +1415,50 @@ fn coerce_row_geo(row: &JsonRow, spec: &MappingSpec) -> Result<Option<GeoPoint>,
     let pt = GeoPoint { lng, lat };
     pt.validate().map_err(|e| e.client_message())?;
     Ok(Some(pt))
+}
+
+fn coerce_row_geo_shape(
+    row: &JsonRow,
+    spec: &MappingSpec,
+) -> Result<Option<serde_json::Value>, String> {
+    let Some(shape_col) = spec
+        .geo
+        .shape_column
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+
+    let raw = row.get(shape_col).unwrap_or(&serde_json::Value::Null);
+    if raw.is_null() {
+        return Ok(None);
+    }
+
+    let shape: GeoShapeDto = match raw {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            serde_json::from_str(trimmed)
+                .map_err(|err| format!("invalid GeoJSON in '{shape_col}': {err}"))?
+        }
+        serde_json::Value::Object(_) => serde_json::from_value(raw.clone())
+            .map_err(|err| format!("invalid GeoJSON object in '{shape_col}': {err}"))?,
+        _ => {
+            return Err(format!(
+                "geo shape column '{shape_col}' must be a GeoJSON string or object"
+            ));
+        }
+    };
+
+    validate_geo_shape(&shape)
+        .map_err(|e| format!("invalid geometry in '{shape_col}': {}", e.client_message()))?;
+    let val = serde_json::to_value(&shape)
+        .map_err(|err| format!("serialize geo_shape from '{shape_col}': {err}"))?;
+    Ok(Some(val))
 }
 
 fn coerce_row_links(
@@ -1678,6 +1814,15 @@ fn check_missing_columns(
     {
         referenced.insert(String::from(lat));
     }
+    if let Some(shape) = spec
+        .geo
+        .shape_column
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        referenced.insert(String::from(shape));
+    }
     for lk in &spec.links {
         if !lk.target_key_column.trim().is_empty() {
             referenced.insert(lk.target_key_column.trim().to_owned());
@@ -1956,16 +2101,29 @@ async fn load_mapping_and_model(
         schema_columns,
     };
 
+    let model = load_subgraph_model_lookup_tx(&mut tx, tenant_id, &mapping.subgraph_slug).await?;
+    tx.commit()
+        .await
+        .map_err(|err| AppError::Database(format!("commit load mapping model failed: {err}")))?;
+    Ok((mapping, ds_meta, model))
+}
+
+async fn load_subgraph_model_lookup_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    subgraph_slug: &str,
+) -> Result<MainModelLookup, AppError> {
     let nt_rows = sqlx::query(
         "SELECT id, name, display_name, description, icon, color, title_template,
                 properties, agg_rules, derived_rules, sync_to_knowledge, pos_x, pos_y
            FROM xb_node_types
-          WHERE tenant_id = $1 AND subgraph_slug = 'main'",
+          WHERE tenant_id = $1 AND subgraph_slug = $2",
     )
     .bind(tenant_id)
-    .fetch_all(&mut *tx)
+    .bind(subgraph_slug)
+    .fetch_all(&mut **tx)
     .await
-    .map_err(|err| AppError::Database(format!("load main xb_node_types failed: {err}")))?;
+    .map_err(|err| AppError::Database(format!("load subgraph xb_node_types failed: {err}")))?;
 
     let mut node_types = BTreeMap::new();
     for r in nt_rows {
@@ -1994,12 +2152,13 @@ async fn load_mapping_and_model(
     let et_rows = sqlx::query(
         "SELECT name, src_type_name, dst_type_name, impact_weight
            FROM xb_edge_types
-          WHERE tenant_id = $1 AND subgraph_slug = 'main'",
+          WHERE tenant_id = $1 AND subgraph_slug = $2",
     )
     .bind(tenant_id)
-    .fetch_all(&mut *tx)
+    .bind(subgraph_slug)
+    .fetch_all(&mut **tx)
     .await
-    .map_err(|err| AppError::Database(format!("load main xb_edge_types failed: {err}")))?;
+    .map_err(|err| AppError::Database(format!("load subgraph xb_edge_types failed: {err}")))?;
 
     let mut edge_weights = BTreeMap::new();
     for r in et_rows {
@@ -2013,17 +2172,10 @@ async fn load_mapping_and_model(
         edge_weights.insert(et_key, w);
     }
 
-    tx.commit()
-        .await
-        .map_err(|err| AppError::Database(format!("commit load mapping model failed: {err}")))?;
-    Ok((
-        mapping,
-        ds_meta,
-        MainModelLookup {
-            node_types,
-            edge_weights,
-        },
-    ))
+    Ok(MainModelLookup {
+        node_types,
+        edge_weights,
+    })
 }
 
 trait EdgeWeightExt {
@@ -2374,5 +2526,94 @@ mod tests {
         assert!(sql_res.is_ok_and(|s| {
             s.contains("PARTITION BY \"order_id\"") && s.contains("ducklake_table_changes")
         }));
+    }
+
+    #[test]
+    fn mapping_exec_coerces_geo_shape_linestring_and_merges_multi_timestamp_rows() {
+        let spec = MappingSpec {
+            name: String::from("truck_traj"),
+            dataset: String::from("vr_truck_trajectory_geo"),
+            node_type: String::from("Vehicle"),
+            key_column: String::from("vin"),
+            title: String::from("{vin}"),
+            filter: None,
+            attributes: BTreeMap::new(),
+            metrics: BTreeMap::new(),
+            metric_time_column: None,
+            geo: MappingGeoSpec {
+                lng_column: None,
+                lat_column: None,
+                shape_column: Some(String::from("trajectory_geojson")),
+            },
+            links: Vec::new(),
+            on_source_delete: OnSourceDelete::Keep,
+            mode: MappingMode::Full,
+        };
+
+        let mut ok_row = JsonRow::new();
+        ok_row.insert(
+            String::from("trajectory_geojson"),
+            serde_json::json!(
+                r#"{"type":"LineString","coordinates":[[116.39,39.90],[121.47,31.23]]}"#
+            ),
+        );
+        let parsed = coerce_row_geo_shape(&ok_row, &spec);
+        assert!(parsed.is_ok_and(|v| {
+            v.and_then(|j| {
+                j.get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .map(String::from)
+            })
+            .as_deref()
+                == Some("LineString")
+        }));
+
+        let mut bad_row = JsonRow::new();
+        bad_row.insert(
+            String::from("trajectory_geojson"),
+            serde_json::json!(r#"{"type":"LineString","coordinates":[[116.39,39.90]]}"#),
+        );
+        assert!(coerce_row_geo_shape(&bad_row, &spec).is_err());
+
+        let t1 = DateTime::parse_from_rfc3339("2026-11-28T01:00:00Z")
+            .map_or_else(|_| Utc::now(), |d| d.with_timezone(&Utc));
+        let t2 = DateTime::parse_from_rfc3339("2026-11-28T02:00:00Z")
+            .map_or_else(|_| Utc::now(), |d| d.with_timezone(&Utc));
+        let mut r_new = CoercedRow {
+            node_key: String::from("VIN1"),
+            title: String::from("VIN1-new"),
+            attributes: serde_json::Map::new(),
+            metrics: BTreeMap::from([(String::from("soh_pct"), 88.5)]),
+            metric_ts: t2,
+            geo: None,
+            geo_shape: None,
+            links: Vec::new(),
+        };
+        let r_old = CoercedRow {
+            node_key: String::from("VIN1"),
+            title: String::from("VIN1-old"),
+            attributes: serde_json::Map::from_iter([(
+                String::from("plate"),
+                serde_json::json!("沪A88888"),
+            )]),
+            metrics: BTreeMap::from([(String::from("soh_pct"), 92.0)]),
+            metric_ts: t1,
+            geo: Some(GeoPoint {
+                lng: 121.47,
+                lat: 31.23,
+            }),
+            geo_shape: None,
+            links: Vec::new(),
+        };
+        merge_coerced_row(&mut r_new, r_old);
+        assert_eq!(r_new.metrics.get("soh_pct").copied(), Some(88.5));
+        assert_eq!(
+            r_new
+                .attributes
+                .get("plate")
+                .and_then(serde_json::Value::as_str),
+            Some("沪A88888")
+        );
+        assert!(r_new.geo.is_some());
     }
 }

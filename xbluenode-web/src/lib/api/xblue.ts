@@ -488,6 +488,7 @@ export interface EdgeTypeSpec {
 export interface MappingGeoSpec {
   lng_column: string | null;
   lat_column: string | null;
+  shape_column?: string | null;
 }
 
 export interface MappingLinkSpec {
@@ -1706,6 +1707,7 @@ export const EdgeTypeSpecSchema: z.ZodType<EdgeTypeSpec> = z.object({
 export const MappingGeoSpecSchema: z.ZodType<MappingGeoSpec> = z.object({
   lng_column: z.string().nullable().default(null),
   lat_column: z.string().nullable().default(null),
+  shape_column: z.string().nullable().optional(),
 });
 
 export const MappingLinkSpecSchema: z.ZodType<MappingLinkSpec> = z.object({
@@ -2469,6 +2471,9 @@ export function sanitizeSchemaDocForWire(doc: SchemaDoc): SchemaDoc {
             m.geo?.lat_column && m.geo.lat_column.trim().length > 0
               ? m.geo.lat_column.trim()
               : null,
+          ...(m.geo?.shape_column && m.geo.shape_column.trim().length > 0
+            ? { shape_column: m.geo.shape_column.trim() }
+            : {}),
         },
         links: (m.links ?? []).map((lk) => {
           const link: MappingLinkSpec = {

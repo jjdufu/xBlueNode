@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
+import { copyTextToClipboard } from "@/lib/utils";
 
 interface SchemaPropertySpec {
   key: string;
@@ -179,12 +180,10 @@ export function AppCard({ endpoint, activePat = null }: AppCardProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleCopyCurl = async () => {
-    try {
-      await navigator.clipboard.writeText(buildCurlCommand(endpoint, activePat));
+    const ok = await copyTextToClipboard(buildCurlCommand(endpoint, activePat));
+    if (ok) {
       setCopiedCurl(true);
       setTimeout(() => setCopiedCurl(false), 1800);
-    } catch {
-      // Ignore in restricted clipboard environments.
     }
   };
 
@@ -361,23 +360,25 @@ export function AppCard({ endpoint, activePat = null }: AppCardProps) {
           </p>
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-border">
+        <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-border-subtle">
           <Badge variant="outline">
             {tx("输出", "Output")}: {endpoint.output_shape}
           </Badge>
           <div className="flex items-center gap-1.5">
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
+              active={copiedCurl}
+              data-testid={`copy-curl-btn-${endpoint.slug}`}
               onClick={() => void handleCopyCurl()}
             >
               {copiedCurl ? (
-                <Check className="h-3.5 w-3.5 text-xblue" />
+                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
-              cURL
+              {copiedCurl ? tx("已复制", "Copied") : "cURL"}
             </Button>
             {canRun && (
               <Button

@@ -96,11 +96,11 @@ export function PulseThroughputChart({
     if (!chart || chart.isDisposed()) return;
 
     const fgColor = isDark ? "#f8fafc" : "#0f172a";
-    const mutedColor = isDark ? "#94a3b8" : "#475569";
-    const gridBorder = isDark ? "rgba(148, 163, 184, 0.16)" : "#e2e8f0";
-    const cardBg = isDark ? "#11141d" : "#ffffff";
-    const accentBlue = isDark ? "#3b82f6" : "#2563eb";
-    const barSlate = isDark ? "#475569" : "#cbd5e1";
+    const mutedColor = isDark ? "#b8c7dc" : "#475569";
+    const gridBorder = isDark ? "rgba(226, 232, 240, 0.16)" : "#e2e8f0";
+    const cardBg = isDark ? "#141a25" : "#ffffff";
+    const accentBlue = isDark ? "#60a5fa" : "#2563eb";
+    const barSlate = isDark ? "#64748b" : "#cbd5e1";
 
     const xLabels = hourlySeries.map((b) => formatHourLabel(b.hour_utc));
     const metricPts = hourlySeries.map((b) => b.metric_points);
@@ -178,12 +178,12 @@ export function PulseThroughputChart({
     if (!chart || chart.isDisposed()) return;
 
     const fgColor = isDark ? "#f8fafc" : "#0f172a";
-    const mutedColor = isDark ? "#94a3b8" : "#475569";
-    const gridBorder = isDark ? "rgba(148, 163, 184, 0.16)" : "#e2e8f0";
-    const cardBg = isDark ? "#11141d" : "#ffffff";
-    const accentBlue = isDark ? "#3b82f6" : "#2563eb";
-    const linkColor = isDark ? "#64748b" : "#94a3b8";
-    const alertColor = isDark ? "#f87171" : "#dc2626";
+    const mutedColor = isDark ? "#b8c7dc" : "#475569";
+    const gridBorder = isDark ? "rgba(226, 232, 240, 0.16)" : "#e2e8f0";
+    const cardBg = isDark ? "#141a25" : "#ffffff";
+    const accentBlue = isDark ? "#60a5fa" : "#2563eb";
+    const linkColor = isDark ? "#94a3b8" : "#94a3b8";
+    const alertColor = isDark ? "#ff9e75" : "#dc2626";
 
     const topSubgraphs = subgraphs.slice(0, 6);
     const categories =

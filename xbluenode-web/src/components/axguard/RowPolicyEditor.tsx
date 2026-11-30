@@ -743,10 +743,10 @@ export function RowPolicyEditor({
                 `${fmtNum(previewResult.row_count, 0)} visible rows`
               )}
             </div>
-            <div className="overflow-x-auto rounded border border-border">
+            <div className="overflow-x-auto rounded-lg bg-muted/25">
               <table className="w-full text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-border bg-muted/40 text-left">
+                  <tr className="border-b border-border-subtle bg-muted/50 text-left">
                     {previewResult.columns.map((col) => (
                       <th
                         key={col.name}

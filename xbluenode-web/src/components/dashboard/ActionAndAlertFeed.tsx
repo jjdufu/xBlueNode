@@ -62,32 +62,12 @@ export function ActionAndAlertFeed({
         className="p-4 flex flex-col gap-3"
         data-testid="dashboard-alert-approval-feed"
       >
-        <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
+        <div className="flex items-center justify-between gap-2 pb-0.5">
           <div className="flex items-center gap-2 min-w-0">
             <ShieldAlert className="h-4 w-4 text-xblue shrink-0" />
             <h2 className="text-sm font-semibold truncate">
               {tx("实时告警与待批动作", "Live Alerts & Pending Approvals")}
             </h2>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Badge
-              variant={activeAlerts.length > 0 ? "danger" : "outline"}
-              className="font-mono-tech tabular-nums"
-            >
-              {tx(
-                `${fmtNum(activeAlerts.length, 0)} 告警`,
-                `${fmtNum(activeAlerts.length, 0)} Alerts`
-              )}
-            </Badge>
-            <Badge
-              variant={pendingApprovals.length > 0 ? "warning" : "outline"}
-              className="font-mono-tech tabular-nums"
-            >
-              {tx(
-                `${fmtNum(pendingApprovals.length, 0)} 待批`,
-                `${fmtNum(pendingApprovals.length, 0)} Pending`
-              )}
-            </Badge>
           </div>
         </div>
 
@@ -101,7 +81,7 @@ export function ActionAndAlertFeed({
               <div
                 key={`alert-${alert.id}`}
                 data-testid={`pulse-alert-item-${alert.id}`}
-                className="flex items-center justify-between gap-2.5 rounded-md border border-border bg-background/60 px-3 py-2"
+                className="flex items-center justify-between gap-2.5 rounded-lg bg-muted/45 hover:bg-muted/70 transition-colors px-3 py-2"
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -146,7 +126,7 @@ export function ActionAndAlertFeed({
               <div
                 key={`appr-${appr.id}`}
                 data-testid={`pulse-approval-item-${appr.id}`}
-                className="flex items-center justify-between gap-2.5 rounded-md border border-border bg-background/60 px-3 py-2"
+                className="flex items-center justify-between gap-2.5 rounded-lg bg-muted/45 hover:bg-muted/70 transition-colors px-3 py-2"
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -190,19 +170,13 @@ export function ActionAndAlertFeed({
         className="p-4 flex flex-col gap-3"
         data-testid="dashboard-simulation-feed"
       >
-        <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
+        <div className="flex items-center justify-between gap-2 pb-0.5">
           <div className="flex items-center gap-2 min-w-0">
             <FlaskConical className="h-4 w-4 text-xblue shrink-0" />
             <h2 className="text-sm font-semibold truncate">
               {tx("近期推演沙盘与红线预警", "Recent Simulations & Redlines")}
             </h2>
           </div>
-          <Badge variant="outline" className="font-mono-tech tabular-nums">
-            {tx(
-              `${fmtNum(recentSimulations.length, 0)} 方案`,
-              `${fmtNum(recentSimulations.length, 0)} Scenarios`
-            )}
-          </Badge>
         </div>
 
         {recentSimulations.length === 0 ? (
@@ -230,7 +204,7 @@ export function ActionAndAlertFeed({
                 <div
                   key={sim.scenario_id}
                   data-testid={`pulse-sim-item-${sim.scenario_id}`}
-                  className="flex items-center justify-between gap-2.5 rounded-md border border-border bg-background/60 px-3 py-2"
+                  className="flex items-center justify-between gap-2.5 rounded-lg bg-muted/45 hover:bg-muted/70 transition-colors px-3 py-2"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center gap-1.5 flex-wrap min-w-0">

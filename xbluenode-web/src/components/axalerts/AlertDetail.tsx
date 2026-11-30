@@ -137,7 +137,7 @@ function MetricTrendSparkline({
               y1={thresholdY}
               x2={width - padX}
               y2={thresholdY}
-              stroke="#ef4444"
+              stroke="var(--status-err-fg)"
               strokeWidth="1.25"
               strokeDasharray="4 3"
             />

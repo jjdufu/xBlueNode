@@ -1570,8 +1570,12 @@ pub struct NewTransformDraftInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateTransformDraftRequest {
-    /// Natural-language cleaning / join / aggregation instruction.
+    /// Natural-language cleaning / join / aggregation instruction (optional when `sql_text` is provided directly).
+    #[serde(default)]
     pub instruction: String,
+    /// Optional explicit read-only `DuckDB` `SELECT` SQL bypassing LLM generation while still running full guard + preview checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql_text: Option<String>,
     /// Source dataset UUIDs or names (UUIDs per `§04.7`).
     pub source_datasets: Vec<Uuid>,
     /// Target `DERIVED_VIEW` dataset machine name (`^[a-z][a-z0-9_]{0,62}$`).

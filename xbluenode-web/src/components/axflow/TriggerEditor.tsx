@@ -5,6 +5,7 @@ import { usePrincipal } from "@/lib/permissions";
 import { axflowApi, type TriggerCfg } from "@/lib/api/axflow";
 import type { OutboxTopic, TriggerType } from "@/lib/api/enums";
 import { Badge, Button, Input, Select, Switch } from "@/components/ui/primitives";
+import { copyTextToClipboard } from "@/lib/utils";
 
 const OUTBOX_TOPICS: readonly OutboxTopic[] = [
   "dataset.synced",
@@ -68,12 +69,9 @@ export function TriggerEditor({
   };
 
   const copySecret = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyTextToClipboard(text)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // clipboard unavailable
     }
   };
 

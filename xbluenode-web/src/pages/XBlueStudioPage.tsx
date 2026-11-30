@@ -2235,7 +2235,7 @@ export function XBlueStudioPage() {
         </div>
 
         {!dockCollapsed && (
-          <div className="border-t border-border p-2.5 max-h-48 overflow-y-auto">
+          <div className="border-t border-border-subtle p-2.5 max-h-48 overflow-y-auto">
             {dockTab === "issues" ? (
               <IssueList
                 issues={issues}
@@ -2261,7 +2261,7 @@ export function XBlueStudioPage() {
                   return (
                     <div
                       key={node.id}
-                      className="rounded border border-border bg-background p-2 space-y-1.5"
+                      className="rounded-lg bg-muted/45 p-2.5 space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-1.5">
                         <div className="min-w-0 flex items-center gap-1.5">

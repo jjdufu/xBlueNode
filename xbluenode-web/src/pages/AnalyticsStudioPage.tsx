@@ -9,6 +9,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { copyTextToClipboard } from "@/lib/utils";
 import { MODULE_META } from "@/modules/meta";
 import {
   analyticsApi,
@@ -43,7 +44,6 @@ import {
   Card,
   PageHeader,
   SegmentedControl,
-  StatText,
 } from "@/components/ui/primitives";
 import { AxQueryPage } from "@/pages/AxQueryPage";
 
@@ -91,7 +91,7 @@ function pickInitialDatasetSql(datasets: CatalogDatasetNode[]): string {
 }
 
 export function AnalyticsStudioPage() {
-  const { tx, fmtNum } = useI18n();
+  const { tx } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get("tab");
   const userEditedSqlRef = useRef(false);
@@ -339,8 +339,8 @@ export function AnalyticsStudioPage() {
         if (!trimmed) return identifier;
         return `${trimmed} ${identifier}`;
       });
-    } else if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(identifier).catch(() => undefined);
+    } else {
+      void copyTextToClipboard(identifier);
     }
   };
 
@@ -360,24 +360,11 @@ export function AnalyticsStudioPage() {
       data-testid="analytics-studio-page"
     >
       <PageHeader
-        className="shrink-0 pb-2.5"
+        className="shrink-0 pb-1.5"
         title={tx(
           MODULE_META.axanalytics.label,
           MODULE_META.axanalytics.enLabel
         )}
-        badges={
-          <div className="flex items-center gap-3 pl-1">
-            <StatText
-              label={tx("数据集", "Datasets")}
-              value={fmtNum(catalog.datasets.length, 0)}
-            />
-            <span className="text-border">·</span>
-            <StatText
-              label={tx("指标", "Metrics")}
-              value={fmtNum(metrics.length, 0)}
-            />
-          </div>
-        }
         actions={
           <div data-testid="analytics-tabs">
             <SegmentedControl<StudioTab>
@@ -632,6 +619,7 @@ export function AnalyticsStudioPage() {
                     {activeTab === "transform" && (
                       <TransformWizard
                         catalog={catalog}
+                        initialDatasetId={searchParams.get("dataset")}
                         onMaterialized={loadCatalog}
                       />
                     )}

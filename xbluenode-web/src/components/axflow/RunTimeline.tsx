@@ -17,7 +17,7 @@ import type {
 } from "@/lib/api/axflow";
 import type { StepStatus } from "@/lib/api/enums";
 import { Badge } from "@/components/ui/primitives";
-import { cn } from "@/lib/utils";
+import { cn, copyTextToClipboard } from "@/lib/utils";
 import { formatDurationMs, renderRunStatusBadge } from "./RunHistory";
 
 const UUID_REGEX =
@@ -344,17 +344,17 @@ export function RunTimeline({
                         type="button"
                         title={act.target}
                         onClick={() => {
-                          void navigator.clipboard
-                            ?.writeText(act.target)
-                            .catch(() => {});
-                          setCopiedId(itemKey);
-                          window.setTimeout(
-                            () =>
-                              setCopiedId((prev) =>
-                                prev === itemKey ? null : prev
-                              ),
-                            1500
-                          );
+                          void copyTextToClipboard(act.target).then((ok) => {
+                            if (!ok) return;
+                            setCopiedId(itemKey);
+                            window.setTimeout(
+                              () =>
+                                setCopiedId((prev) =>
+                                  prev === itemKey ? null : prev
+                                ),
+                              1500
+                            );
+                          });
                         }}
                         className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground cursor-pointer"
                       >

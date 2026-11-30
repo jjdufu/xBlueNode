@@ -226,7 +226,14 @@ impl MetricStorePort for PgStore {
 
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
         let node_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM xb_nodes WHERE id = $1 AND subgraph_slug = 'main')",
+            "SELECT EXISTS(
+                 SELECT 1
+                   FROM xb_nodes n
+                   LEFT JOIN xb_subgraphs sg
+                     ON sg.tenant_id = n.tenant_id AND sg.slug = n.subgraph_slug
+                  WHERE n.id = $1
+                    AND COALESCE(sg.is_dev_sandbox, FALSE) = FALSE
+             )",
         )
         .bind(node_id)
         .fetch_one(&mut *tx)

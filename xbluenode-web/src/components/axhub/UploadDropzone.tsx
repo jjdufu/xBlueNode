@@ -1,13 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Database,
+  Eye,
   FileText,
   FileUp,
   Loader2,
   RefreshCw,
+  ShieldAlert,
+  Upload,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
-import { axhubApi, type UploadRecord } from "@/lib/api/axhub";
+import {
+  axhubApi,
+  type UnifiedParsePreviewResponse,
+  type UploadRecord,
+} from "@/lib/api/axhub";
 import { usePrincipal } from "@/lib/permissions";
 import {
   Badge,
@@ -38,20 +45,69 @@ export function UploadDropzone({
   const canSync = can("DATA_SYNC");
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewFileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
 
   const [dragging, setDragging] = useState(false);
   const [toKnowledge, setToKnowledge] = useState(true);
   const [toDatasets, setToDatasets] = useState(true);
   const [datasetPrefix, setDatasetPrefix] = useState("");
+  const [splitBy, setSplitBy] = useState("");
+  const [parseNestedJson, setParseNestedJson] = useState(true);
   const [jsonExplode, setJsonExplode] = useState(true);
   const [ocrEnabled, setOcrEnabled] = useState(false);
   const [logFormat, setLogFormat] = useState("");
+  const [customLogRegex, setCustomLogRegex] = useState("");
 
   const [uploads, setUploads] = useState<UploadRecord[]>([]);
   const [dedupFlags, setDedupFlags] = useState<Record<string, boolean>>({});
   const [uploading, setUploading] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [previewFile, setPreviewFile] = useState<File | null>(null);
+  const [previewResult, setPreviewResult] =
+    useState<UnifiedParsePreviewResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const buildUploadForm = (file: File): FormData => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("to_knowledge", String(toKnowledge));
+    form.append("to_datasets", String(toDatasets));
+    if (datasetPrefix.trim()) {
+      form.append("dataset_prefix", datasetPrefix.trim());
+    }
+    form.append("json_explode", jsonExplode ? "AUTO" : "NONE");
+    form.append("ocr", ocrEnabled ? "FORCE" : "OFF");
+    if (splitBy.trim()) {
+      form.append("split_by", splitBy.trim());
+    }
+    form.append("parse_nested_json", parseNestedJson ? "AUTO" : "OFF");
+    if (logFormat === "custom_regex") {
+      if (customLogRegex.trim()) {
+        form.append("log_format", `regex:${customLogRegex.trim()}`);
+      }
+    } else if (logFormat) {
+      form.append("log_format", logFormat);
+    }
+    return form;
+  };
+
+  const handlePreviewFile = async (file: File) => {
+    if (!canSync) return;
+    setPreviewing(true);
+    setErrorMsg(null);
+    setPreviewFile(file);
+    try {
+      const form = buildUploadForm(file);
+      const res = await axhubApi.previewUpload(form);
+      setPreviewResult(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setPreviewResult(null);
+    } finally {
+      setPreviewing(false);
+    }
+  };
 
   const handleFiles = async (fileList: FileList | File[]) => {
     if (!canSync) return;
@@ -63,18 +119,7 @@ export function UploadDropzone({
 
     try {
       for (const file of files) {
-        const form = new FormData();
-        form.append("file", file);
-        form.append("to_knowledge", String(toKnowledge));
-        form.append("to_datasets", String(toDatasets));
-        if (datasetPrefix.trim()) {
-          form.append("dataset_prefix", datasetPrefix.trim());
-        }
-        form.append("json_explode", String(jsonExplode));
-        form.append("ocr", String(ocrEnabled));
-        if (logFormat) {
-          form.append("log_format", logFormat);
-        }
+        const form = buildUploadForm(file);
 
         const enqueued = await axhubApi.uploadFile(form);
         if (enqueued.deduplicated) {
@@ -194,7 +239,7 @@ export function UploadDropzone({
       )}
 
       {/* Upload Options */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs items-start">
+      <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs items-start">
         <div className="space-y-1">
           <label className="text-muted-foreground block">
             {tx("数据集前缀", "Dataset Prefix")}
@@ -203,8 +248,21 @@ export function UploadDropzone({
             value={datasetPrefix}
             disabled={!canSync}
             onChange={(e) => setDatasetPrefix(e.target.value)}
-            placeholder="supply_chain"
+            placeholder="vr"
             data-testid="upload-prefix-input"
+          />
+        </div>
+
+        <div className="space-y-1">
+          <label className="text-muted-foreground block">
+            {tx("异构分表字段", "Split-By Field")}
+          </label>
+          <Input
+            value={splitBy}
+            disabled={!canSync}
+            onChange={(e) => setSplitBy(e.target.value)}
+            placeholder="AUTO / api_code"
+            data-testid="upload-split-by-input"
           />
         </div>
 
@@ -217,13 +275,27 @@ export function UploadDropzone({
             disabled={!canSync}
             onChange={(e) => setLogFormat(e.target.value)}
             className="w-full"
+            data-testid="upload-log-format-select"
           >
             <option value="">{tx("自动识别", "Auto-detect")}</option>
-            <option value="nginx">Nginx Combined</option>
-            <option value="log4j">Log4j</option>
-            <option value="syslog">RFC 3164 Syslog</option>
-            <option value="json">JSON Lines</option>
+            <option value="jsonl">JSON Lines / NDJSON</option>
+            <option value="nginx_combined">Nginx Combined</option>
+            <option value="log4j_default">Log4j</option>
+            <option value="syslog_rfc3164">RFC 3164 Syslog</option>
+            <option value="custom_regex">
+              {tx("自定义命名正则", "Custom Named Regex")}
+            </option>
           </Select>
+          {logFormat === "custom_regex" && (
+            <Input
+              value={customLogRegex}
+              disabled={!canSync}
+              onChange={(e) => setCustomLogRegex(e.target.value)}
+              placeholder="(?P<ts>\\S+) (?P<level>\\w+) (?P<msg>.*)"
+              className="mt-1 font-mono-tech text-[11px]"
+              data-testid="upload-custom-regex-input"
+            />
+          )}
         </div>
 
         <div className="space-y-1">
@@ -262,6 +334,18 @@ export function UploadDropzone({
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
+                checked={parseNestedJson}
+                disabled={!canSync}
+                onChange={(e) => setParseNestedJson(e.target.checked)}
+                data-testid="upload-parse-nested-json"
+              />
+              <span>
+                {tx("展开字符串化 JSON", "Unpack Stringified JSON")}
+              </span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
                 checked={jsonExplode}
                 disabled={!canSync}
                 onChange={(e) => setJsonExplode(e.target.checked)}
@@ -280,6 +364,161 @@ export function UploadDropzone({
           </div>
         </div>
       </div>
+
+      {/* Dry-Run Preview Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="text-[11px] text-muted-foreground">
+          {tx(
+            "多接口混合 JSONL/LOG 日志可设置分表字段（如 api_code）或留空自动识别，建议先试解析预览拆表结构与敏感列。",
+            "For heterogeneous API JSONL/LOG files, set a split field (e.g. api_code) or leave empty for auto-detection. Preview split schemas & PII before ingesting."
+          )}
+        </span>
+        <div className="flex items-center gap-2">
+          <input
+            ref={previewFileInputRef}
+            type="file"
+            disabled={!canSync}
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) {
+                void handlePreviewFile(f);
+                e.target.value = "";
+              }
+            }}
+            data-testid="upload-preview-file-input"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!canSync || previewing}
+            onClick={() => previewFileInputRef.current?.click()}
+            data-testid="upload-preview-btn"
+          >
+            {previewing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Eye className="h-3.5 w-3.5" />
+            )}
+            {previewing
+              ? tx("试解析中…", "Previewing…")
+              : tx("试解析预览（不入湖）", "Dry-Run Parse Preview")}
+          </Button>
+          {previewFile && previewResult && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={!canSync || uploading}
+              onClick={() => void handleFiles([previewFile])}
+              data-testid="upload-confirm-preview-btn"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              {tx("按当前配置正式入湖", "Ingest Previewed File")}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {previewResult && (
+        <div
+          className="rounded-md border border-xblue/30 bg-xblue-soft/15 p-3 space-y-2.5 text-xs"
+          data-testid="upload-preview-result"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-foreground">
+                {tx("试解析结果", "Parse Preview")}:{" "}
+                {previewFile?.name ?? previewResult.title}
+              </span>
+              <Badge variant="xblue">
+                {fmtNum(previewResult.tables.length, 0)}{" "}
+                {tx("张数据表", "Tables")}
+              </Badge>
+              {previewResult.engine && (
+                <Badge variant="outline">{previewResult.engine}</Badge>
+              )}
+              {previewFile && (
+                <span className="font-mono-tech text-[11px] text-muted-foreground">
+                  {formatBytes(previewFile.size)}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+              onClick={() => {
+                setPreviewResult(null);
+                setPreviewFile(null);
+              }}
+            >
+              {tx("收起预览", "Close Preview")}
+            </button>
+          </div>
+          {previewResult.warnings.length > 0 && (
+            <div className="text-[11px] text-amber-600 dark:text-amber-400 space-y-0.5">
+              {previewResult.warnings.map((w, idx) => (
+                <div key={idx}>
+                  • [{w.code}] {w.detail}
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
+            {previewResult.tables.map((tbl) => {
+              const piiCols = tbl.columns.filter(
+                (c) => c.pii_category && c.pii_category !== "NONE"
+              );
+              const shortLabel = tbl.table_name.includes("__")
+                ? tbl.table_name.split("__").slice(1).join("__")
+                : tbl.table_name;
+              return (
+                <div
+                  key={tbl.table_name}
+                  className="rounded border border-border bg-background p-2 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span
+                      className="font-mono-tech font-medium truncate"
+                      title={tbl.table_name}
+                    >
+                      {shortLabel}
+                    </span>
+                    <Badge variant="outline">
+                      {fmtNum(tbl.row_count, 0)} {tx("行", "rows")}
+                    </Badge>
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {fmtNum(tbl.columns.length, 0)} {tx("列", "cols")}
+                    {piiCols.length > 0 && (
+                      <span className="ml-2 inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400">
+                        <ShieldAlert className="h-3 w-3" />
+                        {piiCols.length} {tx("敏感列", "PII")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {tbl.columns.slice(0, 6).map((col) => (
+                      <span
+                        key={col.name}
+                        className="rounded bg-muted px-1 py-0.5 font-mono-tech text-[10px]"
+                      >
+                        {col.name}:{col.data_type}
+                      </span>
+                    ))}
+                    {tbl.columns.length > 6 && (
+                      <span className="text-[10px] text-muted-foreground">
+                        +{tbl.columns.length - 6}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Dropzone */}
       <div

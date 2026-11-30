@@ -49,10 +49,10 @@ function HealthStatusPill({ ok }: { ok: boolean }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold",
+        "inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold",
         ok
-          ? "border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-          : "border border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400"
+          ? "border-[var(--status-ok-border)] bg-[var(--status-ok-bg)] text-[var(--status-ok-fg)]"
+          : "border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)]"
       )}
     >
       {ok ? (

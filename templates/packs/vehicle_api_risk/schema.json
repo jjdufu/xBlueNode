@@ -1,0 +1,1161 @@
+{
+  "node_types": [
+    {
+      "name": "Person",
+      "display_name": "自然人主体",
+      "description": "申请人、车主、被保险人与企业法定代表人（融合人像二要素、运营商三要素、犯罪记录与信用卡评分）",
+      "icon": "user-check",
+      "color": "#2563eb",
+      "title_template": "{prop.person_name}",
+      "domain_group": "车贷反欺诈域",
+      "semantic_layer_tier": "STATIC_FACT",
+      "maturity": "CONFIRMED",
+      "properties": [
+        {
+          "name": "person_name",
+          "display_name": "姓名",
+          "description": "自然人实名姓名（受敏感脱敏保护）",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NAME",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "id_card",
+          "display_name": "证件号",
+          "description": "18位居民身份证号（受 ID_CARD 脱敏保护）",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "ID_CARD",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "mobile",
+          "display_name": "手机号",
+          "description": "核验手机号（受 PHONE 脱敏保护）",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "PHONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "face_status",
+          "display_name": "人像比对状态",
+          "description": "人像/二要素核验结论（MATCHED / FAILED）",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "carrier_status",
+          "display_name": "运营商三要素状态",
+          "description": "运营商实名一致性结论",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "criminal_flag",
+          "display_name": "犯罪记录命中",
+          "description": "有无不良涉案/犯罪记录核查结论",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "face_similarity",
+          "display_name": "人像相似度",
+          "description": "人像比对最低相似度分值（0~1）",
+          "unit": "ratio",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "credit_score",
+          "display_name": "信用卡评分",
+          "description": "最新信用卡综合信用评分",
+          "unit": "score",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "shared_phone_cnt",
+          "display_name": "同手机号关联人数",
+          "description": "共享同一手机号的申请人数量（团伙欺诈指标）",
+          "unit": "人",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "person_risk_score",
+          "display_name": "基础个人风险分",
+          "description": "基于身份核验宽表计算的基础风险分值",
+          "unit": "score",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "composite_person_risk",
+          "display_name": "综合个人欺诈风险分",
+          "description": "融合人像、信用分与团伙共享手机号派生的实时个人风险分",
+          "unit": "score",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "agg_rules": [],
+      "derived_rules": [
+        {
+          "target_metric": "composite_person_risk",
+          "expression": "min(100.0, person_risk_score + if(credit_score < 600.0, 12.0, 0.0) + if(face_similarity < 0.85, 18.0, 0.0) + if(shared_phone_cnt >= 3.0, 20.0, 0.0))",
+          "enabled": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "actions": [],
+      "sync_to_knowledge": true,
+      "pos_x": 80.0,
+      "pos_y": 120.0
+    },
+    {
+      "name": "Enterprise",
+      "display_name": "物流与车队企业",
+      "description": "经工商四要素核验的挂靠物流公司、承运车队与担保法人主体",
+      "icon": "building",
+      "color": "#0891b2",
+      "title_template": "{prop.company_name}",
+      "domain_group": "车贷反欺诈域",
+      "semantic_layer_tier": "STATIC_FACT",
+      "maturity": "CONFIRMED",
+      "properties": [
+        {
+          "name": "company_name",
+          "display_name": "企业全称",
+          "description": "工商登记企业名称",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "biz_status",
+          "display_name": "经营状态",
+          "description": "工商在营/异常经营状态",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "verify_status",
+          "display_name": "四要素核验状态",
+          "description": "企业名称/信用代码/法人姓名/证件四要素核验结论",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "reg_capital_wan",
+          "display_name": "注册资本",
+          "description": "企业注册资本（万元）",
+          "unit": "万元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "mismatch_flag",
+          "display_name": "四要素不一致标记",
+          "description": "1.0 表示存在工商四要素不匹配或异常经营",
+          "unit": "flag",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "fleet_risk_avg",
+          "display_name": "名下车队平均风险分",
+          "description": "沿车辆归属边汇总名下全部车辆的综合风险均值",
+          "unit": "score",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "enterprise_risk_index",
+          "display_name": "企业连带风险指数",
+          "description": "综合工商核验异常、资本实力与名下车队风险派生的企业级风控分",
+          "unit": "score",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "agg_rules": [
+        {
+          "target_metric": "fleet_risk_avg",
+          "op": "AVG",
+          "via_link_type": "OWNED_BY_ENTERPRISE",
+          "direction": "IN",
+          "source_type_name": "Vehicle",
+          "source_metric": "vehicle_risk_score",
+          "weight_by_link": false,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "derived_rules": [
+        {
+          "target_metric": "enterprise_risk_index",
+          "expression": "min(100.0, fleet_risk_avg * 0.65 + mismatch_flag * 40.0 + if(reg_capital_wan < 100.0, 15.0, 0.0))",
+          "enabled": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "actions": [],
+      "sync_to_knowledge": true,
+      "pos_x": 80.0,
+      "pos_y": 380.0
+    },
+    {
+      "name": "Vehicle",
+      "display_name": "抵押与营运车辆",
+      "description": "融合车五项、车架车牌一致性、抵押、营运核验、投保出险与货车轨迹折线（GeoJSON LineString）的核心资产对象",
+      "icon": "truck",
+      "color": "#d97706",
+      "title_template": "{prop.plate_no} ({prop.brand_model})",
+      "domain_group": "车资产与轨迹域",
+      "semantic_layer_tier": "EVENT_DYNAMIC",
+      "maturity": "CONFIRMED",
+      "properties": [
+        {
+          "name": "plate_no",
+          "display_name": "车牌号",
+          "description": "核验登记号牌",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "brand_model",
+          "display_name": "品牌型号",
+          "description": "车五项返回厂牌型号",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "vehicle_category",
+          "display_name": "车辆能源类别",
+          "description": "DIESEL / NEV_HEAVY / NEV_PASSENGER / NEV_VAN",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "mortgage_status",
+          "display_name": "抵押状态",
+          "description": "UNENCUMBERED / ACTIVE_PLEDGED",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "use_nature",
+          "display_name": "真实使用性质",
+          "description": "营运车核验返回的真实营运性质",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "insurer",
+          "display_name": "承保公司",
+          "description": "商业险承保机构",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "mortgage_count",
+          "display_name": "他行抵押次数",
+          "description": "存续抵押登记次数（>=2 代表一车多押）",
+          "unit": "次",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "claim_count_3y",
+          "display_name": "近3年出险次数",
+          "description": "车辆出险次数查询结果",
+          "unit": "次",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "total_payout_yuan",
+          "display_name": "累计理赔金额",
+          "description": "近3年累计保险理赔金额",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "geofence_breach_pts",
+          "display_name": "货车越界打点数",
+          "description": "偏离长三角合规运行走廊的GPS越界打点次数",
+          "unit": "点",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "offline_alert_cnt",
+          "display_name": "GPS拆机离线告警",
+          "description": "行车终端突发离线疑似拆机/屏蔽告警次数",
+          "unit": "次",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "battery_soh_min",
+          "display_name": "装配电池最低SOH",
+          "description": "沿装配关系从电池包聚合的最低健康度 SOH（%）",
+          "unit": "%",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "vehicle_risk_score",
+          "display_name": "车辆综合风险评分",
+          "description": "综合他行抵押、高频出险、货车轨迹越界/离线与电池衰减派生的车辆资产风险分",
+          "unit": "score",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "agg_rules": [
+        {
+          "target_metric": "battery_soh_min",
+          "op": "MIN",
+          "via_link_type": "INSTALLED_IN",
+          "direction": "IN",
+          "source_type_name": "BatteryPack",
+          "source_metric": "soh_pct",
+          "weight_by_link": false,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "derived_rules": [
+        {
+          "target_metric": "vehicle_risk_score",
+          "expression": "min(100.0, mortgage_count * 28.0 + claim_count_3y * 7.5 + min(18.0, total_payout_yuan / 6000.0) + if(geofence_breach_pts > 0.0, 26.0, 0.0) + offline_alert_cnt * 24.0 + if(battery_soh_min > 0.0 and battery_soh_min < 80.0, 22.0, 0.0))",
+          "enabled": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "actions": [],
+      "sync_to_knowledge": true,
+      "pos_x": 420.0,
+      "pos_y": 380.0
+    },
+    {
+      "name": "BatteryPack",
+      "display_name": "新能源动力电池包",
+      "description": "融合电池实时工况与电池健康档案的时序实体（多时间点 SOH、压差、热失控预警）",
+      "icon": "battery-charging",
+      "color": "#059669",
+      "title_template": "电池包·{node_key}",
+      "domain_group": "车资产与轨迹域",
+      "semantic_layer_tier": "EVENT_DYNAMIC",
+      "maturity": "CONFIRMED",
+      "properties": [
+        {
+          "name": "health_grade",
+          "display_name": "健康评级",
+          "description": "A / B / C / D 电池残值与健康等级",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "bms_fault_code",
+          "display_name": "BMS故障码",
+          "description": "OK / BMS_THERMAL_WARN",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "soh_pct",
+          "display_name": "电池健康度SOH",
+          "description": "电池健康度百分比（写入多期时序曲线）",
+          "unit": "%",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "cycle_count",
+          "display_name": "充放电循环次数",
+          "description": "累计等效满充满放循环数",
+          "unit": "次",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "max_temp_c",
+          "display_name": "电芯最高温度",
+          "description": "实时监测最高电芯温度",
+          "unit": "℃",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "cell_diff_mv",
+          "display_name": "电芯压差",
+          "description": "单体最高与最低电压差",
+          "unit": "mV",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "thermal_alerts_90d",
+          "display_name": "近90天热预警次数",
+          "description": "热失控及过温预警频次",
+          "unit": "次",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "battery_risk_index",
+          "display_name": "电池衰减与安全风险指数",
+          "description": "融合 SOH 衰减、压差、高温与循环寿命派生的三电安全分",
+          "unit": "score",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "agg_rules": [],
+      "derived_rules": [
+        {
+          "target_metric": "battery_risk_index",
+          "expression": "min(100.0, max(0.0, 100.0 - soh_pct) * 1.6 + thermal_alerts_90d * 18.0 + if(cell_diff_mv > 50.0, 20.0, 0.0) + if(max_temp_c > 45.0, 15.0, 0.0) + cycle_count * 0.01)",
+          "enabled": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "actions": [],
+      "sync_to_knowledge": false,
+      "pos_x": 760.0,
+      "pos_y": 380.0
+    },
+    {
+      "name": "RiskOrder",
+      "display_name": "贷前核验订单",
+      "description": "单笔车贷/融资租赁/承保审批工单，串联16类接口核验结果与拦截动作",
+      "icon": "file-warning",
+      "color": "#dc2626",
+      "title_template": "工单·{node_key} ({prop.decision_advice})",
+      "domain_group": "风控决策域",
+      "semantic_layer_tier": "CUBE_ROLLUP",
+      "maturity": "CONFIRMED",
+      "properties": [
+        {
+          "name": "channel",
+          "display_name": "进件渠道",
+          "description": "经销商/车队直连/中介/线上进件渠道编码",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "decision_advice",
+          "display_name": "风控拦截建议",
+          "description": "REJECT / MANUAL_REVIEW / APPROVE",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "api_cost_yuan",
+          "display_name": "单笔核验成本",
+          "description": "该订单调用多类三方核验接口总成本",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "risk_flag_count",
+          "display_name": "命中红线规则数",
+          "description": "16类核验接口中触发异常红线的项数",
+          "unit": "项",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "order_risk_score",
+          "display_name": "订单初始风险分",
+          "description": "基于多接口交叉核验计算的订单风险基线分",
+          "unit": "score",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "composite_intercept_score",
+          "display_name": "综合拦截风险分",
+          "description": "叠加命中红线数与核验异常加权后的决策拦截分",
+          "unit": "score",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "agg_rules": [],
+      "derived_rules": [
+        {
+          "target_metric": "composite_intercept_score",
+          "expression": "min(100.0, order_risk_score + risk_flag_count * 6.0)",
+          "enabled": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "actions": [
+        {
+          "name": "intercept_risk_order",
+          "display_name": "高危订单加罚拦截",
+          "description": "针对命中一车多押、营运车冒充非营运或团伙欺诈的工单立即上调风险分并标记复核",
+          "parameters": [
+            {
+              "name": "penalty_score",
+              "display_name": "追加风险分",
+              "data_type": "FLOAT64",
+              "required": true,
+              "description": "人工复核或反欺诈规则追加的风险扣分值"
+            }
+          ],
+          "precondition_expr": "composite_intercept_score >= 0.0 and param.penalty_score >= 0.0",
+          "side_effect_tier": "SELF_ONLY",
+          "mutations": [
+            {
+              "target": "self.order_risk_score",
+              "expression": "min(100.0, order_risk_score + param.penalty_score)"
+            },
+            {
+              "target": "self.risk_flag_count",
+              "expression": "risk_flag_count + 1.0"
+            }
+          ],
+          "required_permission": "ACTION_EXECUTE",
+          "require_approval": false,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "sync_to_knowledge": true,
+      "pos_x": 420.0,
+      "pos_y": 120.0
+    },
+    {
+      "name": "ChannelRiskCube",
+      "display_name": "渠道风控监测立方",
+      "description": "按进件渠道实时汇总订单风险均值、三方接口调用费用与异常预警指数",
+      "icon": "layers",
+      "color": "#7c3aed",
+      "title_template": "渠道·{prop.channel_name}",
+      "domain_group": "风控决策域",
+      "semantic_layer_tier": "CUBE_ROLLUP",
+      "maturity": "CONFIRMED",
+      "properties": [
+        {
+          "name": "channel_name",
+          "display_name": "渠道名称",
+          "description": "业务进件渠道中文简称",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "order_count",
+          "display_name": "渠道进件笔数",
+          "description": "由风控工单沿进件边实时聚合的订单总数",
+          "unit": "笔",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "avg_order_risk",
+          "display_name": "渠道平均风险分",
+          "description": "由风控工单沿进件边实时聚合的平均风险分",
+          "unit": "score",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "total_api_cost",
+          "display_name": "渠道接口核验总费",
+          "description": "该渠道累计三方接口查询费用",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "channel_alert_index",
+          "display_name": "渠道异常预警指数",
+          "description": "结合渠道风险均值与单均核验成本派生的渠道质量告警指数",
+          "unit": "score",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "agg_rules": [
+        {
+          "target_metric": "order_count",
+          "op": "COUNT",
+          "via_link_type": "FROM_CHANNEL",
+          "direction": "IN",
+          "source_type_name": "RiskOrder",
+          "source_metric": "order_risk_score",
+          "weight_by_link": false,
+          "maturity": "CONFIRMED"
+        },
+        {
+          "target_metric": "avg_order_risk",
+          "op": "AVG",
+          "via_link_type": "FROM_CHANNEL",
+          "direction": "IN",
+          "source_type_name": "RiskOrder",
+          "source_metric": "order_risk_score",
+          "weight_by_link": false,
+          "maturity": "CONFIRMED"
+        },
+        {
+          "target_metric": "total_api_cost",
+          "op": "SUM",
+          "via_link_type": "FROM_CHANNEL",
+          "direction": "IN",
+          "source_type_name": "RiskOrder",
+          "source_metric": "api_cost_yuan",
+          "weight_by_link": false,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "derived_rules": [
+        {
+          "target_metric": "channel_alert_index",
+          "expression": "min(100.0, avg_order_risk + if(order_count > 0.0, (total_api_cost / order_count) * 0.25, 0.0))",
+          "enabled": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "actions": [],
+      "sync_to_knowledge": false,
+      "pos_x": 760.0,
+      "pos_y": 120.0
+    }
+  ],
+  "edge_types": [
+    {
+      "name": "APPLIED_BY",
+      "src_type_name": "RiskOrder",
+      "dst_type_name": "Person",
+      "impact_weight": 0.85,
+      "cardinality": "MANY_TO_ONE",
+      "description": "核验工单对应的贷款/承保自然人申请人",
+      "properties": [],
+      "propagation": {
+        "rules": [
+          {
+            "src_metric": "order_risk_score",
+            "dst_metric": "composite_person_risk",
+            "mode": "ADD",
+            "coefficient": 0.25,
+            "lag_steps": 1
+          }
+        ],
+        "clamp": { "min": 0.0, "max": 100.0 }
+      },
+      "maturity": "CONFIRMED"
+    },
+    {
+      "name": "COLLATERAL_VEHICLE",
+      "src_type_name": "RiskOrder",
+      "dst_type_name": "Vehicle",
+      "impact_weight": 0.9,
+      "cardinality": "MANY_TO_ONE",
+      "description": "核验工单关联的抵押/融资租赁/承保标的车辆（多笔工单指向同一车辆可秒检一车多押）",
+      "properties": [],
+      "propagation": {
+        "rules": [
+          {
+            "src_metric": "order_risk_score",
+            "dst_metric": "vehicle_risk_score",
+            "mode": "ADD",
+            "coefficient": 0.35,
+            "lag_steps": 1
+          }
+        ],
+        "clamp": { "min": 0.0, "max": 100.0 }
+      },
+      "maturity": "CONFIRMED"
+    },
+    {
+      "name": "GUARANTEED_BY_ENT",
+      "src_type_name": "RiskOrder",
+      "dst_type_name": "Enterprise",
+      "impact_weight": 0.75,
+      "cardinality": "MANY_TO_ONE",
+      "description": "核验工单关联的担保或挂靠物流企业",
+      "properties": [],
+      "propagation": {
+        "rules": [
+          {
+            "src_metric": "order_risk_score",
+            "dst_metric": "enterprise_risk_index",
+            "mode": "ADD",
+            "coefficient": 0.3,
+            "lag_steps": 1
+          }
+        ],
+        "clamp": { "min": 0.0, "max": 100.0 }
+      },
+      "maturity": "CONFIRMED"
+    },
+    {
+      "name": "FROM_CHANNEL",
+      "src_type_name": "RiskOrder",
+      "dst_type_name": "ChannelRiskCube",
+      "impact_weight": 0.7,
+      "cardinality": "MANY_TO_ONE",
+      "description": "工单风险与三方核验成本实时归集至进件渠道监测立方",
+      "properties": [],
+      "propagation": {
+        "rules": [
+          {
+            "src_metric": "order_risk_score",
+            "dst_metric": "avg_order_risk",
+            "mode": "ADD",
+            "coefficient": 0.2,
+            "lag_steps": 1
+          },
+          {
+            "src_metric": "composite_intercept_score",
+            "dst_metric": "channel_alert_index",
+            "mode": "ADD",
+            "coefficient": 0.25,
+            "lag_steps": 1
+          }
+        ],
+        "clamp": { "min": 0.0, "max": 100.0 }
+      },
+      "maturity": "CONFIRMED"
+    },
+    {
+      "name": "OWNED_BY_ENTERPRISE",
+      "src_type_name": "Vehicle",
+      "dst_type_name": "Enterprise",
+      "impact_weight": 0.8,
+      "cardinality": "MANY_TO_ONE",
+      "description": "车辆挂靠或归属物流车队企业",
+      "properties": [],
+      "propagation": {
+        "rules": [
+          {
+            "src_metric": "vehicle_risk_score",
+            "dst_metric": "fleet_risk_avg",
+            "mode": "ADD",
+            "coefficient": 0.4,
+            "lag_steps": 1
+          },
+          {
+            "src_metric": "vehicle_risk_score",
+            "dst_metric": "enterprise_risk_index",
+            "mode": "ADD",
+            "coefficient": 0.35,
+            "lag_steps": 1
+          },
+          {
+            "src_metric": "mortgage_count",
+            "dst_metric": "enterprise_risk_index",
+            "mode": "ADD",
+            "coefficient": 15.0,
+            "lag_steps": 1
+          }
+        ],
+        "clamp": { "min": 0.0, "max": 100.0 }
+      },
+      "maturity": "CONFIRMED"
+    },
+    {
+      "name": "INSTALLED_IN",
+      "src_type_name": "BatteryPack",
+      "dst_type_name": "Vehicle",
+      "impact_weight": 0.8,
+      "cardinality": "MANY_TO_ONE",
+      "description": "新能源动力电池包装配于对应车辆",
+      "properties": [],
+      "propagation": {
+        "rules": [
+          {
+            "src_metric": "soh_pct",
+            "dst_metric": "vehicle_risk_score",
+            "mode": "ADD",
+            "coefficient": -1.2,
+            "lag_steps": 1
+          },
+          {
+            "src_metric": "battery_risk_index",
+            "dst_metric": "vehicle_risk_score",
+            "mode": "ADD",
+            "coefficient": 0.45,
+            "lag_steps": 1
+          }
+        ],
+        "clamp": { "min": 0.0, "max": 100.0 }
+      },
+      "maturity": "CONFIRMED"
+    },
+    {
+      "name": "LEGAL_REP_OF",
+      "src_type_name": "Person",
+      "dst_type_name": "Enterprise",
+      "impact_weight": 0.75,
+      "cardinality": "ONE_TO_MANY",
+      "description": "自然人担任物流企业法定代表人关系",
+      "properties": [],
+      "propagation": {
+        "rules": [
+          {
+            "src_metric": "composite_person_risk",
+            "dst_metric": "enterprise_risk_index",
+            "mode": "ADD",
+            "coefficient": 0.35,
+            "lag_steps": 1
+          }
+        ],
+        "clamp": { "min": 0.0, "max": 100.0 }
+      },
+      "maturity": "CONFIRMED"
+    }
+  ],
+  "mappings": [
+    {
+      "name": "vr_map_channel",
+      "dataset": "vr_channel_summary",
+      "node_type": "ChannelRiskCube",
+      "key_column": "channel",
+      "title": "渠道·{channel_name}",
+      "attributes": {
+        "channel_name": "channel_name"
+      },
+      "metrics": {},
+      "geo": {
+        "lng_column": null,
+        "lat_column": null
+      },
+      "links": [],
+      "on_source_delete": "KEEP",
+      "mode": "FULL"
+    },
+    {
+      "name": "vr_map_person",
+      "dataset": "vr_person_profile",
+      "node_type": "Person",
+      "key_column": "id_card",
+      "title": "{person_name}",
+      "attributes": {
+        "person_name": "person_name",
+        "id_card": "id_card",
+        "mobile": "mobile",
+        "face_status": "face_status",
+        "carrier_status": "carrier_status",
+        "criminal_flag": "criminal_flag"
+      },
+      "metrics": {
+        "face_similarity": "face_similarity",
+        "credit_score": "credit_score",
+        "shared_phone_cnt": "shared_phone_cnt",
+        "person_risk_score": "person_risk_score"
+      },
+      "geo": {
+        "lng_column": null,
+        "lat_column": null
+      },
+      "links": [],
+      "on_source_delete": "KEEP",
+      "mode": "FULL"
+    },
+    {
+      "name": "vr_map_enterprise",
+      "dataset": "vr_enterprise_profile",
+      "node_type": "Enterprise",
+      "key_column": "uscc",
+      "title": "{company_name}",
+      "attributes": {
+        "company_name": "company_name",
+        "biz_status": "biz_status",
+        "verify_status": "verify_status"
+      },
+      "metrics": {
+        "reg_capital_wan": "reg_capital_wan",
+        "mismatch_flag": "mismatch_flag"
+      },
+      "geo": {
+        "lng_column": null,
+        "lat_column": null
+      },
+      "links": [
+        {
+          "link_type": "LEGAL_REP_OF",
+          "direction": "IN",
+          "target_type": "Person",
+          "target_key_column": "legal_id_card",
+          "create_missing_target": false
+        }
+      ],
+      "on_source_delete": "KEEP",
+      "mode": "FULL"
+    },
+    {
+      "name": "vr_map_vehicle",
+      "dataset": "vr_vehicle_profile",
+      "node_type": "Vehicle",
+      "key_column": "vin",
+      "title": "{plate_no} ({brand_model})",
+      "attributes": {
+        "plate_no": "plate_no",
+        "brand_model": "brand_model",
+        "vehicle_category": "vehicle_category",
+        "mortgage_status": "mortgage_status",
+        "use_nature": "use_nature",
+        "insurer": "insurer"
+      },
+      "metrics": {
+        "mortgage_count": "mortgage_count",
+        "claim_count_3y": "claim_count_3y",
+        "total_payout_yuan": "total_payout_yuan",
+        "geofence_breach_pts": "geofence_breach_pts",
+        "offline_alert_cnt": "offline_alert_cnt"
+      },
+      "geo": {
+        "lng_column": "last_lng",
+        "lat_column": "last_lat",
+        "shape_column": "trajectory_geojson"
+      },
+      "links": [
+        {
+          "link_type": "OWNED_BY_ENTERPRISE",
+          "direction": "OUT",
+          "target_type": "Enterprise",
+          "target_key_column": "uscc",
+          "create_missing_target": false
+        }
+      ],
+      "on_source_delete": "KEEP",
+      "mode": "FULL"
+    },
+    {
+      "name": "vr_map_battery",
+      "dataset": "vr_battery_series",
+      "node_type": "BatteryPack",
+      "key_column": "battery_code",
+      "title": "电池包·{battery_code}",
+      "attributes": {
+        "health_grade": "health_grade",
+        "bms_fault_code": "bms_fault_code"
+      },
+      "metrics": {
+        "soh_pct": "soh_pct",
+        "cycle_count": "cycle_count",
+        "max_temp_c": "max_temp_c",
+        "cell_diff_mv": "cell_diff_mv",
+        "thermal_alerts_90d": "thermal_alerts_90d"
+      },
+      "metric_time_column": "snap_time",
+      "geo": {
+        "lng_column": null,
+        "lat_column": null
+      },
+      "links": [
+        {
+          "link_type": "INSTALLED_IN",
+          "direction": "OUT",
+          "target_type": "Vehicle",
+          "target_key_column": "vin",
+          "create_missing_target": false
+        }
+      ],
+      "on_source_delete": "KEEP",
+      "mode": "FULL"
+    },
+    {
+      "name": "vr_map_order",
+      "dataset": "vr_order_risk_summary",
+      "node_type": "RiskOrder",
+      "key_column": "biz_order_no",
+      "title": "工单·{biz_order_no} ({decision_advice})",
+      "attributes": {
+        "channel": "channel",
+        "decision_advice": "decision_advice"
+      },
+      "metrics": {
+        "api_cost_yuan": "api_cost_yuan",
+        "risk_flag_count": "risk_flag_count",
+        "order_risk_score": "order_risk_score"
+      },
+      "metric_time_column": "order_time",
+      "geo": {
+        "lng_column": null,
+        "lat_column": null
+      },
+      "links": [
+        {
+          "link_type": "APPLIED_BY",
+          "direction": "OUT",
+          "target_type": "Person",
+          "target_key_column": "id_card",
+          "create_missing_target": false
+        },
+        {
+          "link_type": "COLLATERAL_VEHICLE",
+          "direction": "OUT",
+          "target_type": "Vehicle",
+          "target_key_column": "vin",
+          "create_missing_target": false
+        },
+        {
+          "link_type": "GUARANTEED_BY_ENT",
+          "direction": "OUT",
+          "target_type": "Enterprise",
+          "target_key_column": "uscc",
+          "create_missing_target": false
+        },
+        {
+          "link_type": "FROM_CHANNEL",
+          "direction": "OUT",
+          "target_type": "ChannelRiskCube",
+          "target_key_column": "channel",
+          "create_missing_target": true
+        }
+      ],
+      "on_source_delete": "KEEP",
+      "mode": "FULL"
+    }
+  ]
+}

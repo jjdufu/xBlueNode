@@ -197,12 +197,12 @@ function AxFlowCanvasNodeCard({ data }: NodeProps<AxFlowRfNode>) {
     : tEnum(node.kind);
   const accentColor =
     runtime?.status === "FAILED"
-      ? "#dc2626"
+      ? "var(--status-err-fg)"
       : runtime?.status === "WAITING_APPROVAL"
-        ? "#d97706"
+        ? "var(--status-warn-fg)"
         : runtime?.status === "SUCCEEDED"
-          ? "#059669"
-          : "#2563eb";
+          ? "var(--status-ok-fg)"
+          : "var(--primary)";
 
   return (
     <div
@@ -1326,10 +1326,10 @@ export function FlowCanvas({
             style={{ width: 120, height: 80 }}
             nodeColor={(n) => {
               const rt = (n.data as AxFlowRfNode["data"] | undefined)?.runtime;
-              if (rt?.status === "FAILED") return "#dc2626";
-              if (rt?.status === "WAITING_APPROVAL") return "#d97706";
-              if (rt?.status === "SUCCEEDED") return "#059669";
-              return isDark ? "#3b82f6" : "#2563eb";
+              if (rt?.status === "FAILED") return isDark ? "#ff9e75" : "#dc2626";
+              if (rt?.status === "WAITING_APPROVAL") return isDark ? "#fde047" : "#d97706";
+              if (rt?.status === "SUCCEEDED") return isDark ? "#67e8f9" : "#059669";
+              return isDark ? "#60a5fa" : "#2563eb";
             }}
             className="!bg-card !border !border-border rounded"
           />

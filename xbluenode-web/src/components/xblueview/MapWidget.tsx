@@ -33,6 +33,13 @@ interface PolygonOverlayItem {
   ring: Array<[number, number]>;
 }
 
+interface TrajectoryLineItem {
+  id: string;
+  label: string;
+  coords: Array<[number, number]>;
+  metricValue: number | null;
+}
+
 function isWebGlSupported(): boolean {
   if (typeof document === "undefined") return false;
   try {
@@ -41,6 +48,87 @@ function isWebGlSupported(): boolean {
   } catch {
     return false;
   }
+}
+
+function parseLineStringFromShape(raw: unknown): Array<[number, number]> | null {
+  let obj: unknown = raw;
+  if (typeof raw === "string" && raw.trim().startsWith("{")) {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (
+    typeof obj !== "object" ||
+    obj === null ||
+    (obj as { type?: unknown }).type !== "LineString"
+  ) {
+    return null;
+  }
+  const coords = (obj as { coordinates?: unknown }).coordinates;
+  if (!Array.isArray(coords)) return null;
+  const line: Array<[number, number]> = [];
+  for (const pair of coords) {
+    if (
+      Array.isArray(pair) &&
+      pair.length >= 2 &&
+      typeof pair[0] === "number" &&
+      typeof pair[1] === "number" &&
+      Number.isFinite(pair[0]) &&
+      Number.isFinite(pair[1])
+    ) {
+      line.push([pair[0], pair[1]]);
+    }
+  }
+  return line.length >= 2 ? line : null;
+}
+
+function extractTrajectoryLines(
+  options: Record<string, unknown> | undefined,
+  data: WidgetDataResponse | null
+): TrajectoryLineItem[] {
+  const lines: TrajectoryLineItem[] = [];
+  if (Array.isArray(options?.trajectories)) {
+    options.trajectories.forEach((item, idx) => {
+      const coords = parseLineStringFromShape(item);
+      if (coords) {
+        lines.push({
+          id: `opt-traj-${idx}`,
+          label: `Trajectory ${idx + 1}`,
+          coords,
+          metricValue: null,
+        });
+      }
+    });
+  }
+  if (data && data.columns.length > 0) {
+    const colMap = buildColMap(data);
+    if (colMap.has("geo_shape")) {
+      data.rows.forEach((row, idx) => {
+        const shapeCell = readCellByName(row, colMap, "geo_shape");
+        const coords = parseLineStringFromShape(shapeCell);
+        if (coords) {
+          const titleCell = readCellByName(row, colMap, "title");
+          const metricCell = readCellByName(row, colMap, "metric_value");
+          const mv =
+            typeof metricCell === "number" && Number.isFinite(metricCell)
+              ? metricCell
+              : null;
+          lines.push({
+            id: `row-traj-${idx}`,
+            label:
+              typeof titleCell === "string"
+                ? titleCell
+                : `Route ${idx + 1}`,
+            coords,
+            metricValue: mv,
+          });
+        }
+      });
+    }
+  }
+  return lines;
 }
 
 function parseRingFromShape(raw: unknown): Array<[number, number]> | null {
@@ -210,6 +298,11 @@ export function MapWidget({
     [data, widget.options]
   );
 
+  const trajectoryLines = useMemo(
+    () => extractTrajectoryLines(widget.options, data),
+    [data, widget.options]
+  );
+
   useEffect(() => {
     if (!showConvexHull || points.length < 3) {
       setHullShape(null);
@@ -332,8 +425,8 @@ export function MapWidget({
           type: "fill",
           source: "xv-polygons",
           paint: {
-            "fill-color": effectiveDark ? "#10b981" : "#059669",
-            "fill-opacity": 0.14,
+            "fill-color": effectiveDark ? "#38bdf8" : "#059669",
+            "fill-opacity": 0.16,
           },
         },
         {
@@ -341,12 +434,40 @@ export function MapWidget({
           type: "line",
           source: "xv-polygons",
           paint: {
-            "line-color": effectiveDark ? "#34d399" : "#059669",
+            "line-color": effectiveDark ? "#67e8f9" : "#059669",
             "line-width": 1.8,
             "line-dasharray": [3, 2],
           },
         }
       );
+    }
+
+    if (trajectoryLines.length > 0) {
+      sources["xv-trajectories"] = {
+        type: "geojson",
+        data: {
+          type: "FeatureCollection",
+          features: trajectoryLines.map((traj, idx) => ({
+            type: "Feature" as const,
+            id: idx,
+            properties: { label: traj.label, metric_value: traj.metricValue },
+            geometry: {
+              type: "LineString" as const,
+              coordinates: traj.coords,
+            },
+          })),
+        },
+      };
+      layers.push({
+        id: "xv-trajectories-layer",
+        type: "line",
+        source: "xv-trajectories",
+        paint: {
+          "line-color": effectiveDark ? "#f59e0b" : "#d97706",
+          "line-width": 2.4,
+          "line-opacity": 0.88,
+        },
+      });
     }
 
     if (flyLines.length > 0) {
@@ -437,6 +558,7 @@ export function MapWidget({
     polygonOverlays,
     thresholds,
     tileUrl,
+    trajectoryLines,
     useMaplibre,
   ]);
 
@@ -496,8 +618,8 @@ export function MapWidget({
     const muted = effectiveDark ? "#a1a1aa" : "#71717a";
     const gridLine = effectiveDark ? "#27272a" : "#e4e4e7";
     const cardBg = effectiveDark ? "#18181b" : "#ffffff";
-    const lineAccent = effectiveDark ? "#3b82f6" : "#2563eb";
-    const polyStroke = effectiveDark ? "#34d399" : "#059669";
+    const lineAccent = effectiveDark ? "#60a5fa" : "#2563eb";
+    const polyStroke = effectiveDark ? "#67e8f9" : "#059669";
 
     const seriesData = points.map((pt) => ({
       name: pt.title,
@@ -517,6 +639,21 @@ export function MapWidget({
         [lk.srcLng, lk.srcLat],
         [lk.dstLng, lk.dstLat],
       ] as [[number, number], [number, number]],
+    }));
+
+    const trajectorySeriesData = trajectoryLines.map((traj) => ({
+      name: traj.label,
+      value: traj.metricValue ?? 0,
+      coords: traj.coords,
+      lineStyle: {
+        color: resolveThresholdColor(
+          traj.metricValue,
+          thresholds,
+          effectiveDark ? "#f59e0b" : "#d97706"
+        ),
+        width: 2.2,
+        opacity: 0.85,
+      },
     }));
 
     if (geoJsonReady) {
@@ -554,6 +691,16 @@ export function MapWidget({
             name: poly.label,
             coords: poly.ring,
           })),
+        });
+      }
+      if (trajectorySeriesData.length > 0) {
+        geoSeries.push({
+          type: "lines",
+          coordinateSystem: "geo",
+          polyline: true,
+          zlevel: 1,
+          effect: { show: true, period: 5, trailLength: 0.15, symbolSize: 5 },
+          data: trajectorySeriesData,
         });
       }
       if (linesSeriesData.length > 0) {
@@ -601,15 +748,18 @@ export function MapWidget({
     }
 
     const polyCoords = polygonOverlays.flatMap((p) => p.ring);
+    const trajCoords = trajectoryLines.flatMap((t) => t.coords);
     const lngs = [
       ...points.map((p) => p.lng),
       ...flyLines.flatMap((lk) => [lk.srcLng, lk.dstLng]),
       ...polyCoords.map((c) => c[0]),
+      ...trajCoords.map((c) => c[0]),
     ];
     const lats = [
       ...points.map((p) => p.lat),
       ...flyLines.flatMap((lk) => [lk.srcLat, lk.dstLat]),
       ...polyCoords.map((c) => c[1]),
+      ...trajCoords.map((c) => c[1]),
     ];
     const rawMinLng = lngs.length > 0 ? Math.min(...lngs) : 100;
     const rawMaxLng = lngs.length > 0 ? Math.max(...lngs) : 130;
@@ -658,6 +808,17 @@ export function MapWidget({
         moveOverlap: "shiftY",
       },
     });
+
+    if (trajectorySeriesData.length > 0) {
+      cartesianSeries.push({
+        type: "lines",
+        coordinateSystem: "cartesian2d",
+        polyline: true,
+        zlevel: 1,
+        effect: { show: true, period: 5, trailLength: 0.15, symbolSize: 5 },
+        data: trajectorySeriesData,
+      });
+    }
 
     if (linesSeriesData.length > 0) {
       cartesianSeries.push({
@@ -743,6 +904,7 @@ export function MapWidget({
     points,
     polygonOverlays,
     thresholds,
+    trajectoryLines,
     tx,
     useMaplibre,
   ]);
@@ -773,7 +935,10 @@ export function MapWidget({
       ) : (
         <div ref={echartsContainerRef} className="h-full w-full min-h-[160px]" />
       )}
-      {points.length === 0 && flyLines.length === 0 && polygonOverlays.length === 0 && (
+      {points.length === 0 &&
+        flyLines.length === 0 &&
+        polygonOverlays.length === 0 &&
+        trajectoryLines.length === 0 && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-xs text-muted-foreground">
           {tx("暂无地理坐标节点", "No geo-located nodes")}
         </div>

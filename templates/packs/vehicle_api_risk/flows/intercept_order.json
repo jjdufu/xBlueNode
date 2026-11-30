@@ -1,0 +1,24 @@
+{
+  "key": "intercept_order",
+  "name": "高危车贷工单拦截与风险重算",
+  "slug": "vr-intercept-high-risk-order",
+  "description": "针对命中一车多押、人像/运营商异常、营运车冒充非营运或货车越界的高危工单触发全图风控重算与渠道预警联动",
+  "nodes": [
+    {
+      "id": "agg_vr",
+      "kind": "AGG_TRIGGER",
+      "label": "重算车贷图谱与渠道风险指数",
+      "pos": {
+        "x": 160,
+        "y": 140
+      },
+      "config": {
+        "full": true
+      }
+    }
+  ],
+  "edges": [],
+  "trigger_cfg": {
+    "type": "MANUAL"
+  }
+}

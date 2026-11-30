@@ -24,6 +24,7 @@ import {
   type AuthConfigResponse,
 } from "@/lib/api";
 import {
+  AutoThemeIcon,
   Button,
   Card,
   IconButton,
@@ -97,7 +98,7 @@ export function LoginPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const returnTo = resolveReturnPath(location.search);
-  const { isDark, toggleTheme } = useTheme();
+  const { isDark, preference, toggleTheme } = useTheme();
   const { isZh, toggleLocale, tx } = useI18n();
 
   const [authConfig, setAuthConfig] =
@@ -193,12 +194,12 @@ export function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-background text-foreground">
+    <div className="min-h-screen flex flex-col bg-app-frame text-foreground">
       {/* Unified Sticky Top Header: Top-Left Brand + Locale, Top-Right Borderless Theme Icon */}
-      <header className="sticky top-0 z-30 h-12 border-b border-border bg-card/95 backdrop-blur-xs px-4 flex items-center justify-between">
+      <header className="sticky top-0 z-30 h-12 px-5 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <div className="flex items-center gap-2 select-none">
-            <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-xblue text-white text-xs font-bold tracking-tight shrink-0">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-foreground text-xs font-bold tracking-tight shrink-0">
               xB
             </span>
             <span className="text-[15px] font-semibold tracking-tight">
@@ -237,7 +238,9 @@ export function LoginPage() {
                 : tx("暗色模式", "Dark mode")
             }
           >
-            {isDark ? (
+            {preference === "auto" ? (
+              <AutoThemeIcon className="h-4 w-4 shrink-0" />
+            ) : isDark ? (
               <Sun className="h-4 w-4" />
             ) : (
               <Moon className="h-4 w-4" />
@@ -247,8 +250,8 @@ export function LoginPage() {
       </header>
 
       <main className="w-full max-w-md mx-auto my-auto px-4 py-10">
-        <Card className="p-6 space-y-5 shadow-xs">
-          <div className="flex items-center justify-between border-b border-border pb-3.5">
+        <Card className="p-6 space-y-5 shadow-sm">
+          <div className="flex items-center justify-between pb-1">
             <h1 className="text-base font-semibold tracking-tight flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-xblue shrink-0" />
               {tx("登录", "Sign In")}

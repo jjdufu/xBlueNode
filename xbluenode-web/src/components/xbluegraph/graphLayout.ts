@@ -68,22 +68,22 @@ export const DISTINCT_LIGHT_PALETTE = [
 ] as const;
 
 export const DISTINCT_DARK_PALETTE = [
-  "#3b82f6", // 0: Blue
-  "#10b981", // 1: Emerald
-  "#f59e0b", // 2: Amber
-  "#8b5cf6", // 3: Violet
-  "#fb7185", // 4: Rose
-  "#06b6d4", // 5: Cyan
-  "#f97316", // 6: Orange
-  "#2dd4bf", // 7: Teal
-  "#e879f9", // 8: Fuchsia
-  "#6366f1", // 9: Indigo
-  "#84cc16", // 10: Lime
-  "#38bdf8", // 11: Sky
-  "#f472b6", // 12: Pink
-  "#94a3b8", // 13: Slate
-  "#fbbf24", // 14: Gold
-  "#f87171", // 15: Red
+  "#60a5fa", // 0: Soft Cobalt Sky
+  "#38bdf8", // 1: Glacier Sky (CVD-safe replacement for Emerald)
+  "#facc15", // 2: Okabe Gold
+  "#a78bfa", // 3: Lavender Violet
+  "#ff8e5e", // 4: Okabe Vermilion-Coral
+  "#67e8f9", // 5: Ice Cyan
+  "#fb923c", // 6: Tangerine Orange
+  "#22d3ee", // 7: Bright Cyan
+  "#e879f9", // 8: Orchid Fuchsia
+  "#818cf8", // 9: Periwinkle Indigo
+  "#fde047", // 10: Lemon Yellow (CVD-safe replacement for Lime)
+  "#7dd3fc", // 11: Pale Sky
+  "#f472b6", // 12: Magenta Pink
+  "#cbd5e1", // 13: Silver Slate
+  "#fdba74", // 14: Warm Peach
+  "#fca5a5", // 15: Soft Coral Rose
 ] as const;
 
 const PREFERRED_TYPE_SLOT: Readonly<Record<string, number>> = {

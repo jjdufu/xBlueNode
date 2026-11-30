@@ -562,10 +562,6 @@ export function ConnectionForm({
           <span className="font-semibold text-foreground">
             {tx("数据源连接", "Data Connections")}
           </span>
-          <span className="text-[11px] font-mono-tech text-muted-foreground">
-            {fmtNum(connections.length, 0)} · {fmtNum(specs.length, 0)}{" "}
-            {tx("种连接器", "Specs")}
-          </span>
         </div>
         <div className="flex items-center gap-1.5">
           <Button
@@ -640,7 +636,7 @@ export function ConnectionForm({
         />
       ) : (
         <div
-          className="divide-y divide-border/70 border-t border-border/70 -mx-1"
+          className="space-y-1.5"
           data-testid="connection-list"
         >
           {connections.map((conn) => {
@@ -657,7 +653,7 @@ export function ConnectionForm({
             return (
               <div
                 key={conn.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-hover-bg transition-colors"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-subtle bg-control-bg/75 px-3 py-2 text-xs hover:bg-control-hover hover:border-border-hover transition-all duration-150"
                 data-testid={`connection-card-${conn.name}`}
               >
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -751,20 +747,18 @@ export function ConnectionForm({
                     {tx("编辑", "Edit")}
                   </Button>
 
-                  <span className="ml-1 pl-1 border-l border-border inline-flex">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={!canDataAdmin}
-                      onClick={() => setPendingDeleteConn(conn)}
-                      aria-label={tx("删除", "Delete")}
-                      className="hover:text-red-600 hover:bg-red-500/10"
-                      data-testid={`delete-connection-btn-${conn.name}`}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </Button>
-                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={!canDataAdmin}
+                    onClick={() => setPendingDeleteConn(conn)}
+                    aria-label={tx("删除", "Delete")}
+                    className="hover:text-red-600 hover:bg-red-500/10"
+                    data-testid={`delete-connection-btn-${conn.name}`}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </Button>
                 </div>
               </div>
             );

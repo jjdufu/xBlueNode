@@ -21,15 +21,15 @@ export const LIGHT_CHART_PALETTE: readonly string[] = [
 
 export const DARK_CHART_PALETTE: readonly string[] = [
   "#3b82f6",
-  "#2dd4bf",
-  "#a78bfa",
-  "#fbbf24",
-  "#fb7185",
   "#38bdf8",
-  "#34d399",
+  "#c084fc",
+  "#facc15",
+  "#ff8e5e",
+  "#67e8f9",
+  "#f472b6",
   "#818cf8",
   "#fb923c",
-  "#94a3b8",
+  "#cbd5e1",
 ];
 
 export const CHART_ANIMATION_DURATION = 280;
@@ -67,13 +67,13 @@ export function getChartPalette(isDark: boolean): string[] {
 export function getChartSurfaceTokens(isDark: boolean): ChartSurfaceTokens {
   if (isDark) {
     return {
-      text: "#f4f4f5",
-      subtext: "#a1a1aa",
-      axisLine: "#3f3f46",
-      splitLine: "#27272a",
-      tooltipBg: "#18181b",
-      tooltipBorder: "#3f3f46",
-      crosshair: "#52525b",
+      text: "#f8fafc",
+      subtext: "#b8c7dc",
+      axisLine: "#475569",
+      splitLine: "rgba(226, 232, 240, 0.14)",
+      tooltipBg: "#141a25",
+      tooltipBorder: "rgba(226, 232, 240, 0.24)",
+      crosshair: "#64748b",
     };
   }
   return {

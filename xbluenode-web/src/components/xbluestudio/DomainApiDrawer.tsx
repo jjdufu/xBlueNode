@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Code2, Copy, Globe, Play, RefreshCw } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { copyTextToClipboard } from "@/lib/utils";
 import {
   xblueApi,
   type ObjectCatalogResponse,
@@ -110,11 +111,13 @@ export function DomainApiDrawer({
   const [sampleLoadedName, setSampleLoadedName] = useState<string | null>(null);
 
   const copyText = (key: string, val: string) => {
-    void navigator.clipboard?.writeText(val).catch(() => {});
-    setCopiedKey(key);
-    window.setTimeout(() => {
-      setCopiedKey((prev) => (prev === key ? null : prev));
-    }, 1500);
+    void copyTextToClipboard(val).then((ok) => {
+      if (!ok) return;
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1500);
+    });
   };
 
   const loadDomainMetadata = async () => {

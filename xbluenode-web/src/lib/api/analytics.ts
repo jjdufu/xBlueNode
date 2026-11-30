@@ -470,6 +470,7 @@ export interface TransformDraft {
 
 export interface CreateTransformDraftRequest {
   instruction: string;
+  sql_text?: string;
   source_datasets: string[];
   target_dataset_name: string;
 }

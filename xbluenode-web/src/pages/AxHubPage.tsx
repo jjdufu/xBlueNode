@@ -13,7 +13,6 @@ import type { SourceKind } from "@/lib/api/enums";
 import {
   PageHeader,
   SegmentedControl,
-  StatText,
 } from "@/components/ui/primitives";
 import { ConnectionForm } from "@/components/axhub/ConnectionForm";
 import {
@@ -35,7 +34,7 @@ function resolveHubViewFromTab(rawTab: string | null): HubWorkspaceView {
 }
 
 export function AxHubPage() {
-  const { tx, fmtNum } = useI18n();
+  const { tx } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get("tab");
   const datasetParam = searchParams.get("dataset");
@@ -172,19 +171,6 @@ export function AxHubPage() {
     <div className="space-y-3.5" data-testid="axhub-page">
       <PageHeader
         title={tx(MODULE_META.axhub.label, MODULE_META.axhub.enLabel)}
-        badges={
-          <div className="flex items-center gap-3 pl-1">
-            <StatText
-              label={tx("连接", "Connections")}
-              value={fmtNum(connections.length, 0)}
-            />
-            <span className="text-border">·</span>
-            <StatText
-              label={tx("数据集", "Datasets")}
-              value={fmtNum(datasets.length, 0)}
-            />
-          </div>
-        }
         actions={
           <SegmentedControl<HubWorkspaceView>
             value={activeView}

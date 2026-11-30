@@ -72,6 +72,7 @@ where
 
         let full = explicit_full.unwrap_or(full_type.is_none() && node_ids.is_empty());
         let payload = GraphAggregateJobPayload {
+            subgraph_slug: None,
             full,
             full_type,
             node_ids,

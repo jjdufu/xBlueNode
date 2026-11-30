@@ -448,6 +448,7 @@ async fn verify_rollup_and_incremental_delete(
         .execute_graph_aggregate(
             tenant_id,
             &GraphAggregateJobPayload {
+                subgraph_slug: None,
                 full: true,
                 full_type: None,
                 node_ids: Vec::new(),
@@ -509,6 +510,7 @@ async fn verify_rollup_and_incremental_delete(
         .execute_graph_aggregate(
             tenant_id,
             &GraphAggregateJobPayload {
+                subgraph_slug: None,
                 full: false,
                 full_type: None,
                 node_ids: vec![wh_id],

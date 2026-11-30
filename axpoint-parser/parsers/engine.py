@@ -63,6 +63,50 @@ def parse_unified(
     )
 
 
+def parse_preview(
+    filename: str,
+    content: bytes,
+    *,
+    tenant_id: str = "default",
+    timezone: str = "Asia/Shanghai",
+    options: dict[str, str] | None = None,
+    preview_limit: int = 2000,
+) -> UnifiedParseResponse:
+    """Execute lightweight dry-run parse preview without writing staged Parquet files."""
+    if not content:
+        raise SidecarError(400, "INVALID_ARGUMENT", "Uploaded file is empty")
+
+    valid_tenant = validate_tenant_id(tenant_id)
+    parse_id = str(uuid.uuid4())
+    sha256_hex = hashlib.sha256(content).hexdigest()
+    merged_opts = dict(options or {})
+    merged_opts.setdefault("preview_limit", str(max(1, preview_limit)))
+
+    with tempfile.TemporaryDirectory() as tmp_str:
+        ctx = ParseContext(
+            tenant_id=valid_tenant,
+            parse_id=parse_id,
+            staging_dir=Path(tmp_str),
+            filename=filename or "document.txt",
+            options=merged_opts,
+            timezone=timezone or "Asia/Shanghai",
+            write_staging=False,
+        )
+        parser = resolve_parser(content, ctx)
+        result = parser.parse(content, ctx)
+
+    return UnifiedParseResponse(
+        parse_id=parse_id,
+        title=result.title,
+        source_format=result.source_format,
+        engine=result.engine,
+        sha256=sha256_hex,
+        markdown=result.markdown,
+        tables=result.tables,
+        warnings=ctx.warnings,
+    )
+
+
 def parse_bytes_to_markdown(filename: str, content: bytes) -> tuple[str, str, str]:
     """Convert uploaded file bytes into (title, markdown, engine_used) without staging Parquet."""
     path = Path(filename or "document.txt")

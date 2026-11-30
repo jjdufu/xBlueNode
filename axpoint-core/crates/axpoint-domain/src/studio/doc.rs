@@ -553,7 +553,7 @@ impl SchemaDoc {
     }
 }
 
-/// Optional WGS-84 coordinate column binding in `MappingSpec` (`06-STEP05-06` §05.2.5).
+/// Optional WGS-84 coordinate and `GeoJSON` shape column binding in `MappingSpec` (`06-STEP05-06` §05.2.5).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MappingGeoSpec {
     /// Dataset column supplying WGS-84 longitude.
@@ -562,6 +562,9 @@ pub struct MappingGeoSpec {
     /// Dataset column supplying WGS-84 latitude.
     #[serde(default)]
     pub lat_column: Option<String>,
+    /// Optional dataset column supplying a `GeoJSON` `Point`/`LineString`/`Polygon` object or JSON string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_column: Option<String>,
 }
 
 /// Link generation rule inside `MappingSpec` (`06-STEP05-06` §05.2.5).

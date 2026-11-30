@@ -677,6 +677,7 @@ fn evaluate_preview_row(
     let attributes = coerce_row_attributes(row, node_type, spec)?;
     let metrics = coerce_row_metrics(row, node_type, spec)?;
     let geo = coerce_row_geo(row, spec)?;
+    validate_row_geo_shape(row, spec)?;
     let links = build_row_links_preview(row, &spec.links)?;
     let title = render_mapping_title(spec, node_type, &node_key, row, &attributes);
 
@@ -1173,6 +1174,50 @@ fn coerce_row_geo(
     let pt = GeoPoint { lng, lat };
     pt.validate().map_err(|err| err.client_message())?;
     Ok(Some(pt))
+}
+
+fn validate_row_geo_shape(
+    row: &serde_json::Map<String, serde_json::Value>,
+    spec: &MappingSpec,
+) -> Result<(), String> {
+    let Some(shape_col) = spec
+        .geo
+        .shape_column
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    let Some(raw) = lookup_row_cell(row, shape_col) else {
+        return Ok(());
+    };
+    if raw.is_null() {
+        return Ok(());
+    }
+    let shape: axpoint_domain::geo_ops::GeoShapeDto = match raw {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(());
+            }
+            serde_json::from_str(trimmed)
+                .map_err(|err| format!("invalid GeoJSON in '{shape_col}': {err}"))?
+        }
+        serde_json::Value::Object(_) => serde_json::from_value(raw.clone())
+            .map_err(|err| format!("invalid GeoJSON object in '{shape_col}': {err}"))?,
+        _ => {
+            return Err(format!(
+                "geo shape column '{shape_col}' must be a GeoJSON string or object"
+            ));
+        }
+    };
+    axpoint_domain::geo_ops::validate_geo_shape(&shape).map_err(|err| {
+        format!(
+            "invalid geometry in '{shape_col}': {}",
+            err.client_message()
+        )
+    })
 }
 
 fn build_row_links_preview(

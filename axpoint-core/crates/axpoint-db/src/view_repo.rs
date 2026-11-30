@@ -2185,6 +2185,7 @@ impl ViewRepository for PgStore {
                     n.title,
                     n.geo_lng AS lng,
                     n.geo_lat AS lat,
+                    n.geo_shape,
                     CASE
                         WHEN $3::text IS NOT NULL AND jsonb_typeof(n.metrics -> $3) = 'number'
                         THEN (n.metrics ->> $3)::double precision

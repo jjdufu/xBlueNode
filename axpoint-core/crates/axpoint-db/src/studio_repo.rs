@@ -2440,22 +2440,13 @@ impl StudioRepository for PgStore {
         req: TriggerMappingRunRequest,
     ) -> Result<TriggerMappingRunResponse, AppError> {
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
-        let row =
-            sqlx::query("SELECT subgraph_slug FROM xb_mappings WHERE tenant_id = $1 AND id = $2")
-                .bind(tenant_id)
-                .bind(mapping_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|err| AppError::Database(format!("select mapping for run failed: {err}")))?
-                .ok_or(AppError::NotFound("MAPPING_NOT_FOUND"))?;
-
-        let subgraph_slug: String = row.get("subgraph_slug");
-        if subgraph_slug != "main" {
-            return Err(AppError::bad(
-                "INVALID_ARGUMENT",
-                "department subgraph mappings cannot materialize runtime nodes until merged into main",
-            ));
-        }
+        let _row = sqlx::query("SELECT id FROM xb_mappings WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant_id)
+            .bind(mapping_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|err| AppError::Database(format!("select mapping for run failed: {err}")))?
+            .ok_or(AppError::NotFound("MAPPING_NOT_FOUND"))?;
 
         let job = NewJob {
             kind: JobKind::MapMaterialize,

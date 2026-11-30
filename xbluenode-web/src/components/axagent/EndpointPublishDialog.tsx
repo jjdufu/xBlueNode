@@ -18,7 +18,7 @@ import {
   Textarea,
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
-import { cn } from "@/lib/utils";
+import { cn, copyTextToClipboard } from "@/lib/utils";
 
 const SCOPES: readonly Permission[] = [
   "AGENT_RUN",
@@ -264,12 +264,9 @@ export function EndpointPublishDialog({
   };
 
   const copySnippet = async (text: string, field: "curl" | "skill") => {
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyTextToClipboard(text)) {
       setCopiedField(field);
       setTimeout(() => setCopiedField(null), 1800);
-    } catch {
-      // Ignore in restricted environments.
     }
   };
 

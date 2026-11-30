@@ -27,6 +27,7 @@ import {
   StatusBadge,
 } from "@/components/ui/primitives";
 import { isNonEmptyFilterValue } from "./logic";
+import { copyTextToClipboard } from "@/lib/utils";
 
 export interface ShareDialogTarget {
   targetKind: "DASHBOARD" | "EXPORT_FILE";
@@ -200,23 +201,21 @@ export function ShareDialog({
 
   const handleCopyUrl = async () => {
     if (!fullShareUrl) return;
-    try {
-      await navigator.clipboard.writeText(fullShareUrl);
+    if (await copyTextToClipboard(fullShareUrl)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {
+    } else {
       setCopied(false);
     }
   };
 
   const handleCopyRowValue = async (rowId: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyTextToClipboard(text)) {
       setCopiedRowId(rowId);
       setTimeout(() => {
         setCopiedRowId((curr) => (curr === rowId ? null : curr));
       }, 2000);
-    } catch {
+    } else {
       setCopiedRowId(null);
     }
   };

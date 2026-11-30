@@ -15,6 +15,7 @@ import {
   Tabs,
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
+import { copyTextToClipboard } from "@/lib/utils";
 
 export const BUILDER_ALLOWED_PERMISSIONS: readonly Permission[] = [
   "DATA_READ",
@@ -217,12 +218,9 @@ export function McpBuilderConfigCard({
   };
 
   const handleCopySnippet = async () => {
-    try {
-      await navigator.clipboard.writeText(configSnippet);
+    if (await copyTextToClipboard(configSnippet)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Ignore in restricted headless environments.
     }
   };
 

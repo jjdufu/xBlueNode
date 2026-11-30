@@ -198,7 +198,7 @@ export function StudioSubgraphBar({
   return (
     <div
       data-testid="studio-status-bar"
-      className="shrink-0 rounded-md border border-border bg-card px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+      className="shrink-0 rounded-lg bg-muted/55 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
     >
       {/* Left: Single-Row Subgraph Switcher + Active Draft & Base Version (Zero duplication) */}
       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -213,9 +213,9 @@ export function StudioSubgraphBar({
                 onClick={() => onSelectSubgraph(sg.slug)}
                 title={`${sg.is_main ? tx("企业主图", "Main Graph") : sg.display_name} (${sg.slug} · v${sg.current_version})`}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-150 cursor-pointer",
                   selected
-                    ? "bg-xblue-soft text-xblue"
+                    ? "bg-card text-xblue font-semibold shadow-2xs"
                     : "text-muted-foreground hover:text-foreground hover:bg-hover-bg"
                 )}
               >

@@ -50,7 +50,10 @@ impl MapMaterializeJobPayload {
 /// Payload for `JobKind::GraphAggregate` (`06-STEP05-06` §06.3.2).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphAggregateJobPayload {
-    /// Recompute all rules across all types in `main`.
+    /// Target subgraph slug (defaults to `"main"` when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subgraph_slug: Option<String>,
+    /// Recompute all rules across all types in the target subgraph.
     #[serde(default)]
     pub full: bool,
     /// Recompute all nodes of a single `NodeTypeSpec.name` (and propagate upstream).
@@ -68,12 +71,23 @@ pub struct GraphAggregateJobPayload {
 }
 
 impl GraphAggregateJobPayload {
+    /// Returns the normalized target subgraph slug (`"main"` when omitted or blank).
+    #[must_use]
+    pub fn effective_subgraph(&self) -> &str {
+        self.subgraph_slug
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("main")
+    }
+
     /// Computes a canonical SHA-256 hex digest of normalized payload fields (`06-STEP05-06` §06.3.2).
     #[must_use]
     pub fn canonical_hash(&self) -> String {
         let sorted_nodes: BTreeSet<Uuid> = self.node_ids.iter().copied().collect();
         let sorted_metrics: BTreeSet<&str> = self.metrics.iter().map(String::as_str).collect();
         let canonical = serde_json::json!({
+            "subgraph_slug": self.effective_subgraph(),
             "full": self.full,
             "full_type": self.full_type.as_deref().map(str::trim),
             "node_ids": sorted_nodes,
@@ -202,7 +216,10 @@ impl MetricDependencyPlan {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecomputeAggregateRequest {
-    /// Optional single `NodeTypeSpec.name` to recompute (when omitted, recomputes all types in `main`).
+    /// Optional target subgraph slug (defaults to `"main"` when omitted).
+    #[serde(default)]
+    pub subgraph_slug: Option<String>,
+    /// Optional single `NodeTypeSpec.name` to recompute (when omitted, recomputes all types in target subgraph).
     #[serde(default)]
     pub type_name: Option<String>,
 }
