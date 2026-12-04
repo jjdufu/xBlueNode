@@ -4,7 +4,7 @@ set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
 python3 "$ROOT/scripts/lint-guard.py"
-(cd "$ROOT/axpoint-core" && cargo test --test step38_pack_governance_and_flow --locked)
+(cd "$ROOT/axpoint-core" && env -u AXPOINT_LAKE_CATALOG_DSN cargo test -p axpoint-server --test step38_pack_governance_and_flow --locked -- --test-threads=1)
 
 python3 "$ROOT/scripts/gate/tools/verify_step38_packs_and_flow.py" \
   --core-url "$CORE_BASE_URL" \

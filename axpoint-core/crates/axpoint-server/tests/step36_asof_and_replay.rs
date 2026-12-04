@@ -183,6 +183,7 @@ async fn spawn_test_server(
 
     let child = Command::new(env!("CARGO_BIN_EXE_axpoint-server"))
         .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .env_remove("AXPOINT_LAKE_CATALOG_DSN")
         .env("AXPOINT_ENV", "test")
         .env("DATABASE_URL", app_url)
         .env("AXPOINT_BIND_ADDR", bind_addr.to_string())

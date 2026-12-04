@@ -9,9 +9,9 @@ python3 "$ROOT/scripts/lint-guard.py"
 (cd "$ROOT/axpoint-core" && cargo test -p axpoint-domain sim::replay --locked)
 echo "ASSERT replay-retention-and-halt PASS"
 
-(cd "$ROOT/axpoint-core" && cargo test -p axpoint-analytics asof --locked)
-(cd "$ROOT/axpoint-core" && cargo test -p axpoint-analytics replay --locked)
-(cd "$ROOT/axpoint-core" && cargo test -p axpoint-server --test step36_asof_and_replay --locked)
+(cd "$ROOT/axpoint-core" && env -u AXPOINT_LAKE_CATALOG_DSN cargo test -p axpoint-analytics asof --locked)
+(cd "$ROOT/axpoint-core" && env -u AXPOINT_LAKE_CATALOG_DSN cargo test -p axpoint-analytics replay --locked)
+(cd "$ROOT/axpoint-core" && env -u AXPOINT_LAKE_CATALOG_DSN cargo test -p axpoint-server --test step36_asof_and_replay --locked)
 echo "ASSERT panel-replay-all-origins PASS"
 
 # 2. C99：在线验证合法 ASOF JOIN 放行、反向未来 ASOF (< / <=) 被 400 SQL_REJECTED 拦截及评分模型原子晋升
