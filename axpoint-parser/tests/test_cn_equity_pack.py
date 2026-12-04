@@ -55,6 +55,7 @@ async def test_cn_equity_pack_blocked_when_disabled_or_mismatched(
     """Without X-AxPoint-Enabled-Pack: cn_equity_research, all endpoints fail with 403."""
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
 
     cfg = {
         "pack_id": PACK_ID,
@@ -458,6 +459,7 @@ async def test_cn_equity_pack_discover_preview_sync_incremental_and_ranker_ic(
     """Verify discover, preview, full & incremental DuckLake sync, and positive RankIC."""
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
 
     headers = {
         "X-AxPoint-Internal-Token": TEST_TOKEN,

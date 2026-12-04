@@ -19,7 +19,7 @@ bash "$ROOT/scripts/check-write-scope.sh" --self-test
 
 # 2. Sidecar cn_equity_research 扩展数据提供器单测（双通道切换与确定性离线种子）
 if [[ -f "$ROOT/axpoint-parser/tests/test_cn_equity_pack.py" ]]; then
-  (cd "$ROOT/axpoint-parser" && pytest -q tests/test_cn_equity_pack.py)
+  (cd "$ROOT/axpoint-parser" && env -u AXPOINT_LAKE_CATALOG_DSN pytest -q tests/test_cn_equity_pack.py)
 fi
 
 # 3. 验证全新隔离租户默认 enabled == false 且同步被 403 PACK_DISABLED 拦截；

@@ -401,6 +401,7 @@ async def test_embargo_ceiling_and_redteam_zero_future_leakage(
 ) -> None:
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
 
     # 1) Direct Pydantic validation rejects embargo_steps < horizon_steps and empty windows
     with pytest.raises(ValidationError, match="embargo_steps"):

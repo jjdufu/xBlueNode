@@ -126,6 +126,7 @@ async def test_extension_feed_blocks_disabled_or_mismatched_pack_before_provider
 ) -> None:
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
 
     provider = _MockTelemetryPackProvider()
     register_pack_provider("mock_pack", "sensor_feed", provider)

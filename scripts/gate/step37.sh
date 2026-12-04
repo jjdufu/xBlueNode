@@ -4,7 +4,7 @@ set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
 python3 "$ROOT/scripts/python-guard.py"
-(cd "$ROOT/axpoint-parser" && ruff check . && mypy --strict . && pytest -v tests/test_scoring_embargo.py tests/test_extension_feed.py)
+(cd "$ROOT/axpoint-parser" && ruff check . && mypy --strict . && env -u AXPOINT_LAKE_CATALOG_DSN pytest -v tests/test_scoring_embargo.py tests/test_extension_feed.py)
 
 python3 "$ROOT/scripts/gate/tools/verify_step37_scoring_and_feed.py" \
   --core-url "$CORE_BASE_URL" \
