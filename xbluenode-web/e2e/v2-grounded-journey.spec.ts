@@ -2754,11 +2754,21 @@ test.describe("Step 22 Phase 2 Grounded AI & Builder UX Full Journey", () => {
       await expect(page.getByTestId("canvas-node-Warehouse")).toBeVisible();
       await page.getByTestId("canvas-node-Warehouse").click();
 
+      const copilotPanel = page.getByTestId("studio-copilot-panel");
+      if (!(await copilotPanel.isVisible())) {
+        const floatingPanel = page.getByTestId("floating-ai-panel");
+        if (!(await floatingPanel.isVisible())) {
+          await page.getByTestId("floating-ai-trigger").click();
+        }
+        const studioModeBtn = page.getByTestId("floating-ai-mode-studio");
+        await expect(studioModeBtn).toBeVisible();
+        await studioModeBtn.click();
+      }
       const expandCopilotBtn = page.getByTestId("studio-copilot-expand-btn");
       if (await expandCopilotBtn.isVisible()) {
         await expandCopilotBtn.click();
       }
-      await expect(page.getByTestId("studio-copilot-panel")).toBeVisible();
+      await expect(copilotPanel).toBeVisible();
 
       const baseVersionBeforeDiag = (
         await page.getByTestId("studio-base-version").innerText()
@@ -2829,6 +2839,11 @@ test.describe("Step 22 Phase 2 Grounded AI & Builder UX Full Journey", () => {
         "安全库存"
       );
 
+      const closeFloatingBtn = page.getByTestId("floating-ai-close-btn");
+      if (await closeFloatingBtn.isVisible()) {
+        await closeFloatingBtn.click();
+      }
+
       // 2.3 Single-node horizontal 5-stage lineage (`Warehouse`)
       await page.getByTestId("canvas-node-Warehouse").dblclick();
       const lineageCanvas = page.getByTestId("node-lineage-canvas");
@@ -2846,7 +2861,13 @@ test.describe("Step 22 Phase 2 Grounded AI & Builder UX Full Journey", () => {
       await expect(lineageCanvas).toHaveCount(0);
 
       // 2.4 Subgraph Spec Overview (`ModelSpecOverview`)
-      await page.getByTestId("open-spec-doc-btn").click();
+      const openSpecDocBtn = page.getByTestId("open-spec-doc-btn");
+      if (!(await openSpecDocBtn.isVisible())) {
+        await page
+          .getByRole("button", { name: /治理与交付|Governance/ })
+          .click();
+      }
+      await openSpecDocBtn.click();
       const specDrawer = page.getByTestId("model-spec-overview");
       await expect(specDrawer).toBeVisible();
       await expect(
