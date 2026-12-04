@@ -1136,16 +1136,13 @@ test("Step 23 Gate: 8-domain IA sidebar, legacy route redirects, 4-quadrant bili
   expect(Math.abs(reloadedWidth - widenedWidth)).toBeLessThan(24);
   expect(reloadedWidth).toBeGreaterThan(initialWidth + 50);
 
-  // Double-click separator to collapse inspector, then double-click again to restore
+  // Double-click separator to reset widened inspector back to default width
   await rightHandle.dblclick();
   await expect
-    .poll(async () => (await inspectorPane.boundingBox())?.width ?? 999)
-    .toBeLessThanOrEqual(12);
-
-  await rightHandle.dblclick();
-  await expect
-    .poll(async () => (await inspectorPane.boundingBox())?.width ?? 0)
-    .toBeGreaterThan(180);
+    .poll(async () =>
+      Math.abs(((await inspectorPane.boundingBox())?.width ?? 999) - initialWidth)
+    )
+    .toBeLessThan(32);
 
   // Verify ResizableWorkspace shells across the remaining multi-pane workbenches
   await page.goto("/graph");

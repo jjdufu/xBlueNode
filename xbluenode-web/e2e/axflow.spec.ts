@@ -943,6 +943,7 @@ test("supports operator palette authoring, webhook secret rotation, version depl
   await expect(page.getByTestId("webhook-secret-box")).toContainText(
     "axh_onetime_secret_9f8e7d6c5b4a"
   );
+  await page.getByTestId("inspector-tab-trigger").click();
 
   // Switch to Version & Deploy tab, publish v2, and deploy to PROD
   await page.getByTestId("inspector-tab-version").click();

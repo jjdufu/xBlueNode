@@ -244,6 +244,7 @@ export function GovernancePage() {
         title={tx(MODULE_META.governance.label, MODULE_META.governance.enLabel)}
         badges={
           <nav
+            role="tablist"
             aria-label={tx("系统设置分区", "Settings sections")}
             className="inline-flex h-8 items-center gap-0.5 rounded-md border border-border bg-muted/50 p-0.5 overflow-x-auto max-w-full"
           >
@@ -253,7 +254,9 @@ export function GovernancePage() {
               return (
                 <button
                   key={item.key}
+                  role="tab"
                   type="button"
+                  aria-selected={active}
                   data-testid={item.testId}
                   onClick={() => handleGroupChange(item.key)}
                   className={cn(

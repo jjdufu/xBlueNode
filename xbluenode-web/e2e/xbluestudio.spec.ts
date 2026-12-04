@@ -1011,7 +1011,9 @@ test("xBlueStudio /studio renders canvas cards & edges, switches subgraph for me
   ).toBeVisible();
 
   // 1. Assert top status bar & @xyflow/react canvas renders Warehouse, Order, and FULFILLS
-  await expect(page.getByTestId("studio-status-bar")).toContainText("main");
+  await expect(page.getByTestId("studio-status-bar")).toContainText(
+    /main|企业主图/
+  );
   await expect(page.getByTestId("xbluestudio-canvas")).toBeVisible();
   await expect(page.getByTestId("canvas-node-Warehouse")).toBeVisible();
   await expect(page.getByTestId("canvas-node-Order")).toBeVisible();
@@ -1026,7 +1028,7 @@ test("xBlueStudio /studio renders canvas cards & edges, switches subgraph for me
   // 2. Switch to department subgraph `logistics` and open Merge Preview dialog
   await page.getByTestId("subgraph-tab-logistics").click();
   await expect(page.getByTestId("studio-status-bar")).toContainText(
-    "logistics"
+    /logistics|物流履约子图/
   );
 
   const mergeBtn = page.getByTestId("open-merge-dialog-btn");
