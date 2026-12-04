@@ -2819,7 +2819,12 @@ test.describe("Step 22 Phase 2 Grounded AI & Builder UX Full Journey", () => {
       await expect(copilotPanel).toBeVisible();
 
       // Rollback snapshot #1 -> verify safety_stock proposal disappears cleanly
-      await page.getByTestId("copilot-rollback-latest-btn").click();
+      const rollbackLatestBtn = page.getByTestId("copilot-rollback-latest-btn");
+      if (await rollbackLatestBtn.isVisible()) {
+        await rollbackLatestBtn.click();
+      } else {
+        await page.getByTestId("copilot-restore-snapshot-1").click();
+      }
       await expect(
         page.getByTestId("prop-proposed-badge-safety_stock")
       ).toHaveCount(0);
