@@ -26,6 +26,7 @@ from connectors.domestic import (
     OpenGaussConnector,
     TiDbConnector,
 )
+from connectors.extension_feed import EXTENSION_FEED_SPEC, ExtensionFeedConnector
 from connectors.graphql_api import GRAPHQL_SPEC, GraphqlConnector
 from connectors.nosql import (
     CASSANDRA_SPEC,
@@ -124,6 +125,7 @@ _REGISTRY_ORDER: list[tuple[ConnectorSpecModel, type[BaseConnector]]] = [
     (REST_API_SPEC, RestApiConnector),
     (GRAPHQL_SPEC, GraphqlConnector),
     (WEBHOOK_SPEC, WebhookConnector),
+    (EXTENSION_FEED_SPEC, ExtensionFeedConnector),
 ]
 
 _CLASS_BY_TYPE: dict[str, type[BaseConnector]] = {
@@ -140,7 +142,7 @@ def is_driver_available(connector_type: ConnectorType) -> bool:
 
 
 def list_connector_specs() -> list[ConnectorSpecModel]:
-    """Return all 32 ConnectorSpecModel cards with runtime driver availability."""
+    """Return all 33 ConnectorSpecModel cards with runtime driver availability."""
     out: list[ConnectorSpecModel] = []
     for spec, _cls in _REGISTRY_ORDER:
         avail = is_driver_available(spec.connector_type)
@@ -155,6 +157,7 @@ def create_connector(
     *,
     allow_private_network: bool = False,
     tenant_id: str = "default",
+    enabled_pack: str | None = None,
 ) -> BaseConnector:
     """Instantiate a concrete BaseConnector after verifying driver availability."""
     cls = _CLASS_BY_TYPE.get(connector_type)
@@ -169,6 +172,14 @@ def create_connector(
                 f"connector {connector_type} requires optional driver {req_mod!r} "
                 "which is only included in the full parser image"
             ),
+        )
+    if cls is ExtensionFeedConnector:
+        return ExtensionFeedConnector(
+            config,
+            secrets,
+            allow_private_network=allow_private_network,
+            tenant_id=tenant_id,
+            enabled_pack=enabled_pack,
         )
     return cls(
         config,

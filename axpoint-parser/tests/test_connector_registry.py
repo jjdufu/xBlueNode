@@ -11,7 +11,7 @@ from main import app
 TEST_TOKEN = "step02-registry-token-0123456789abcdef"
 
 
-def test_connector_types_returns_all_32_specs(
+def test_connector_types_returns_all_33_specs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
@@ -24,10 +24,11 @@ def test_connector_types_returns_all_32_specs(
     )
     assert resp.status_code == 200
     items = resp.json()
-    assert len(items) == 32
+    assert len(items) == 33
 
     seen_types = {item["connector_type"] for item in items}
-    assert len(seen_types) == 32
+    assert len(seen_types) == 33
+    assert "EXTENSION_FEED" in seen_types
     for item in items:
         assert item["display_name"]
         assert isinstance(item["config_schema"], dict)
