@@ -846,31 +846,33 @@ async function installV2JourneyMocks(
             dataset_count: 2,
             lake_total_rows: 1200,
             metric_points_24h: 480,
-            published_dashboard_count: 1,
+            active_stream_count: 0,
             open_alert_count: 0,
-            active_agent_count: 1,
+            pending_approval_count: 0,
           },
           subgraphs: [
             {
               slug: "main",
               display_name: "企业主图",
               is_dev_sandbox: false,
+              schema_version: 1,
               node_type_count: 4,
               edge_type_count: 2,
               node_count: 14,
               link_count: 12,
-              cert_level: "L2_MAPPED",
-              certified_at: null,
+              cert_level: "L2_RUNNABLE",
             },
           ],
           hourly_series: Array.from({ length: 24 }, (_, idx) => ({
-            bucket_start: new Date(
+            hour_utc: new Date(
               Date.UTC(2026, 7, 21, 9 + idx, 0, 0)
             ).toISOString(),
             metric_points: 20,
             synced_rows: 50,
           })),
-          recent_datasets: [],
+          active_alerts: [],
+          pending_approvals: [],
+          recent_simulations: [],
         }),
       });
       return;
@@ -2916,6 +2918,7 @@ test.describe("Step 22 Phase 2 Grounded AI & Builder UX Full Journey", () => {
       await expect(patModal).toHaveCount(0);
 
       // Issue BUILDER token from MCP Builder Drawer/Tab & inspect MCP JSON snippet
+      await page.goto("/integrations");
       await page.getByTestId("axagent-tab-mcp").click();
       const mcpCard = page.getByTestId("mcp-builder-config-card");
       await expect(mcpCard).toBeVisible();
@@ -3366,12 +3369,16 @@ test.describe("Step 22 Phase 2 Grounded AI & Builder UX Full Journey", () => {
         }
       }
 
-      await page.goto("/agents");
+      await page.goto("/integrations");
       await page.getByTestId("axagent-tab-im").click();
       await expect(page.getByTestId("im-connector-panel")).toBeVisible();
 
       const connectorName = `feishu_step22_${runSuffix}`;
-      await page.getByTestId("new-im-connector-btn").click();
+      await page
+        .getByTestId("new-im-connector-btn")
+        .or(page.getByTestId("empty-new-im-connector-btn"))
+        .first()
+        .click();
       const imModal = page.getByTestId("im-connector-modal");
       await expect(imModal).toBeVisible();
       await page.getByTestId("im-connector-name-input").fill(connectorName);

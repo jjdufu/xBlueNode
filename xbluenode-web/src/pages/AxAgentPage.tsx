@@ -186,6 +186,9 @@ export function AxAgentPage({
       (prev) => {
         const next = new URLSearchParams(prev);
         next.delete("im_bind");
+        if (!next.has("tab")) {
+          next.set("tab", "im");
+        }
         return next;
       },
       { replace: true }
