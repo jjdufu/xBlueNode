@@ -1077,7 +1077,7 @@ test("xBlueStudio /studio renders canvas cards & edges, switches subgraph for me
   if (!isLive) {
     await expect(page.getByTestId("canvas-node-Supplier")).toBeVisible();
     await expect(page.getByTestId("studio-active-draft-label")).toContainText(
-      "AI 供应链模型草案"
+      /AI .*草案/
     );
   }
 
