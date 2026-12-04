@@ -2670,11 +2670,10 @@ test.describe("Step 22 Phase 2 Grounded AI & Builder UX Full Journey", () => {
       ).toContainText("/ 5");
 
       // Wait for async onboarding-status payload (`<5/5` renders steps; `5/5` renders expand toggle)
+      const dataIngestStep = page.getByTestId("onboarding-step-DATA_INGEST");
       const expandToggle = page.getByTestId("onboarding-expand-toggle");
-      await expect(
-        page.getByTestId("onboarding-step-DATA_INGEST").or(expandToggle)
-      ).toBeVisible();
-      if (await expandToggle.isVisible()) {
+      await expect(dataIngestStep.or(expandToggle).first()).toBeVisible();
+      if (!(await dataIngestStep.isVisible()) && (await expandToggle.isVisible())) {
         await expandToggle.click();
       }
       for (const stepKey of [
