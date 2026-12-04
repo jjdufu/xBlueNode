@@ -353,6 +353,9 @@ pub struct Connection {
     pub config: serde_json::Map<String, serde_json::Value>,
     /// Names of secret fields that are currently populated (`["password"]`, etc.).
     pub secret_fields_set: Vec<String>,
+    /// Optional bound `ds_credentials.id` UUID pointer (never contains secret material).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<Uuid>,
     /// Whether outbound private/RFC1918 addresses are permitted.
     pub allow_private_network: bool,
     /// Latest test status (`UNTESTED`, `OK`, `FAILED`).

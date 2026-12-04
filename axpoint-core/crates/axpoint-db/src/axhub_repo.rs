@@ -184,6 +184,7 @@ fn decode_connection_with_credential(
         connector_type,
         config,
         secret_fields_set,
+        credential_id: cred_id,
         allow_private_network: row.get("allow_private_network"),
         status,
         last_test_message: row.get("last_test_message"),

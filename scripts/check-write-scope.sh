@@ -89,6 +89,7 @@ is_allowed_for_composite_role() {
   if [[ "$role_expr" == *"+"* ]]; then
     local IFS='+'
     local parts=($role_expr)
+    IFS=$' \t\n'
     local sub_role
     for sub_role in "${parts[@]}"; do
       if [[ "$sub_role" == "orchestrator" || -z "$sub_role" ]]; then

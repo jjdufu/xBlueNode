@@ -335,15 +335,13 @@ export function NodeConfigForm({
   const updateConfigField = (key: string, val: unknown) => {
     if (!canEdit) return;
     const nextCfg: Record<string, unknown> = { ...node.config };
-    if (val === undefined) {
-      delete nextCfg[key];
-    } else {
-      nextCfg[key] = val;
-    }
     if (
       node.kind === "PANEL_REPLAY" &&
       (key === "max_slots" || key === "holding_steps" || key === "origin_mode")
     ) {
+      delete nextCfg.max_slots;
+      delete nextCfg.holding_steps;
+      delete nextCfg.origin_mode;
       const prevSpec =
         typeof nextCfg.spec === "object" &&
         nextCfg.spec !== null &&
@@ -358,6 +356,10 @@ export function NodeConfigForm({
         prevSpec.origin_mode = val;
       }
       nextCfg.spec = prevSpec;
+    } else if (val === undefined) {
+      delete nextCfg[key];
+    } else {
+      nextCfg[key] = val;
     }
     onChangeNode({ ...node, config: nextCfg });
     setRawJsonDraft(JSON.stringify(nextCfg, null, 2));
@@ -676,7 +678,22 @@ export function NodeConfigForm({
               const propSpec = unwrapNullableSchema(rawSpec);
               const pType = primaryJsonSchemaType(propSpec);
               const isRequired = requiredSet.has(propKey);
-              const val = node.config[propKey] ?? propSpec.default;
+              const replaySpecObj =
+                node.kind === "PANEL_REPLAY" &&
+                typeof node.config.spec === "object" &&
+                node.config.spec !== null &&
+                !Array.isArray(node.config.spec)
+                  ? (node.config.spec as Record<string, unknown>)
+                  : undefined;
+              const replayAliasVal =
+                propKey === "max_slots"
+                  ? replaySpecObj?.slot_count
+                  : propKey === "holding_steps"
+                    ? replaySpecObj?.tenure_steps
+                    : propKey === "origin_mode"
+                      ? replaySpecObj?.origin_mode
+                      : undefined;
+              const val = replayAliasVal ?? node.config[propKey] ?? propSpec.default;
               const fieldLabel = isZh
                 ? (propSpec.title ?? OPERATOR_FIELD_LABELS_ZH[propKey] ?? propKey)
                 : (propSpec.title ?? OPERATOR_FIELD_LABELS_EN[propKey] ?? propKey);
