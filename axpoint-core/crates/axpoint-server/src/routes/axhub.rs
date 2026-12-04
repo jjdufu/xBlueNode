@@ -113,7 +113,50 @@ pub(crate) const fn secret_fields_for(connector_type: ConnectorType) -> &'static
             "client_secret",
         ],
         ConnectorType::Webhook => &["secret"],
+        ConnectorType::ExtensionFeed => &["api_token", "api_key", "secret"],
     }
+}
+
+pub(crate) async fn verify_extension_feed_enabled<R>(
+    store: &R,
+    keyring: &CredentialKeyring,
+    tenant_id: &str,
+    connector_type: ConnectorType,
+    config: &serde_json::Map<String, serde_json::Value>,
+    secrets: &mut BTreeMap<String, String>,
+) -> Result<Option<String>, AppError>
+where
+    R: axpoint_domain::ports::OpsRepository + axpoint_domain::ports::ConnectionRepository,
+{
+    if connector_type != ConnectorType::ExtensionFeed {
+        return Ok(None);
+    }
+    let pack_id = config
+        .get("pack_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(AppError::Forbidden("PACK_DISABLED"))?;
+    let allowed_env = std::env::var("AXPOINT_ALLOWED_PACKS").ok();
+    if !axpoint_domain::ops::is_pack_allowed_by_env(pack_id, allowed_env.as_deref()) {
+        return Err(AppError::Forbidden("PACK_DISABLED"));
+    }
+    let pack_state = store
+        .get_pack_state(tenant_id, pack_id)
+        .await?
+        .ok_or(AppError::Forbidden("PACK_DISABLED"))?;
+    if !pack_state.enabled {
+        return Err(AppError::Forbidden("PACK_DISABLED"));
+    }
+    if let Some(cred_id) = pack_state.credential_id
+        && let Some(sealed) = store.get_credential(tenant_id, cred_id).await?
+    {
+        let pack_secrets = open_secret_map(keyring, tenant_id, Some(&sealed))?;
+        for (k, v) in pack_secrets {
+            secrets.entry(k).or_insert(v);
+        }
+    }
+    Ok(Some(String::from(pack_id)))
 }
 
 /// Opens a [`SealedCredential`] into a `BTreeMap<String, String>` bound to `(tenant_id, cred.id)`.
@@ -609,12 +652,22 @@ async fn test_connection_handler(
         .get_connection(&principal.tenant_id, id)
         .await?
         .ok_or(AppError::NotFound("CONNECTION_NOT_FOUND"))?;
-    let secrets = open_secret_map(&state.keyring, &principal.tenant_id, sealed.as_ref())?;
+    let mut secrets = open_secret_map(&state.keyring, &principal.tenant_id, sealed.as_ref())?;
+    let enabled_pack = verify_extension_feed_enabled(
+        &state.store,
+        &state.keyring,
+        &principal.tenant_id,
+        conn.connector_type,
+        &conn.config,
+        &mut secrets,
+    )
+    .await?;
     let sidecar_req = SidecarConnectorRequest {
         connector_type: conn.connector_type,
         config: conn.config,
         secrets,
         allow_private_network: conn.allow_private_network,
+        enabled_pack,
     };
 
     match state
@@ -663,12 +716,22 @@ async fn discover_connection_handler(
         .get_connection(&principal.tenant_id, id)
         .await?
         .ok_or(AppError::NotFound("CONNECTION_NOT_FOUND"))?;
-    let secrets = open_secret_map(&state.keyring, &principal.tenant_id, sealed.as_ref())?;
+    let mut secrets = open_secret_map(&state.keyring, &principal.tenant_id, sealed.as_ref())?;
+    let enabled_pack = verify_extension_feed_enabled(
+        &state.store,
+        &state.keyring,
+        &principal.tenant_id,
+        conn.connector_type,
+        &conn.config,
+        &mut secrets,
+    )
+    .await?;
     let sidecar_req = SidecarConnectorRequest {
         connector_type: conn.connector_type,
         config: conn.config,
         secrets,
         allow_private_network: conn.allow_private_network,
+        enabled_pack,
     };
     let objects = state
         .sidecar
@@ -695,7 +758,16 @@ async fn preview_connection_handler(
         .get_connection(&principal.tenant_id, id)
         .await?
         .ok_or(AppError::NotFound("CONNECTION_NOT_FOUND"))?;
-    let secrets = open_secret_map(&state.keyring, &principal.tenant_id, sealed.as_ref())?;
+    let mut secrets = open_secret_map(&state.keyring, &principal.tenant_id, sealed.as_ref())?;
+    let enabled_pack = verify_extension_feed_enabled(
+        &state.store,
+        &state.keyring,
+        &principal.tenant_id,
+        conn.connector_type,
+        &conn.config,
+        &mut secrets,
+    )
+    .await?;
     let sidecar_req = SidecarPreviewRequest {
         connector_type: conn.connector_type,
         config: conn.config,
@@ -703,6 +775,7 @@ async fn preview_connection_handler(
         allow_private_network: conn.allow_private_network,
         source_ref: req.source_ref,
         limit: req.limit,
+        enabled_pack,
     };
     let resp = state
         .sidecar

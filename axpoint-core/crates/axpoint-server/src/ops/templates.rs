@@ -3224,6 +3224,8 @@ mod tests {
             version: String::from("1.0.0"),
             industry: String::from("通用"),
             description: String::from("测试模板包"),
+            pack_kind: axpoint_domain::ops::TemplatePackKind::Standard,
+            subgraph_slug: None,
             contents: TemplateContents {
                 schema: String::from("schema.json"),
                 datasets: Vec::new(),
@@ -3234,6 +3236,9 @@ mod tests {
                 dashboards: Vec::new(),
                 agents: Vec::new(),
                 export_templates: Vec::new(),
+                score_models: Vec::new(),
+                replays: Vec::new(),
+                competency: None,
             },
             sha256: BTreeMap::from([(String::from("schema.json"), good_sha)]),
         };

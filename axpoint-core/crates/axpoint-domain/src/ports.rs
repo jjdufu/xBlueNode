@@ -18,10 +18,12 @@ use crate::analytics::{
     AnalyticsPrincipal, AskFeedbackKind, AskTurnRecord, AxqlCompilePlan, AxqlQueryRequest,
     AxqlQueryResponse, CreateMetricRequest, CreateSavedQueryRequest, FewShotTurn,
     GroundingEvalRunRecord, MaterializeRequest, MetricDef, MetricQuery, MetricQueryResult,
-    NewAskTurnInput, NewGroundingEvalRunInput, NewQueryHistoryEntry, NewTransformDraftInput,
-    PivotResult, PivotSpec, QueryHistoryEntry, QueryHistoryListQuery, QueryRequest, QueryResult,
-    SavedQuery, SchemaRecallBundle, TransformDraft, TransformPreview, UpdateMetricRequest,
-    UpdateSavedQueryRequest,
+    NewAskTurnInput, NewGroundingEvalRunInput, NewQueryHistoryEntry, NewScoreModelInput,
+    NewTransformDraftInput, PivotResult, PivotSpec, PromoteScoreModelResponse, QueryHistoryEntry,
+    QueryHistoryListQuery, QueryRequest, QueryResult, SavedQuery, SchemaRecallBundle,
+    ScoreModelListQuery, ScoreModelRecord, SidecarScoreEvaluateRequest,
+    SidecarScoreEvaluateResponse, SidecarScoreTrainRequest, SidecarScoreTrainResponse,
+    TransformDraft, TransformPreview, UpdateMetricRequest, UpdateSavedQueryRequest,
 };
 use crate::axhub::{
     CatalogSearchHit, ColumnMeta, CommitStagingRequest, Connection, ConnectionStatus,
@@ -86,9 +88,10 @@ use crate::im::{
 use crate::ops::{
     BackupKind, BackupRecord, CreateWorkItemRequest, DatabaseHealth, FlowWorkItemInput,
     JobsHealthStats, MigrationsHealth, NewTemplateInstallInput, OnboardingStatusResponse,
-    OutboxStats, PatchWorkItemRequest, PlatformPulseResponse, RetentionPolicyRecord,
-    TemplateCreatedObject, TemplateInstallRecord, TemplateInstallStatus, WorkItem, WorkItemDetail,
-    WorkItemEvent, WorkItemEventKind, WorkItemListQuery,
+    OutboxStats, PackStateRecord, PatchWorkItemRequest, PlatformPulseResponse,
+    PutExtensionPackStateRequest, RetentionPolicyRecord, TemplateCreatedObject,
+    TemplateInstallRecord, TemplateInstallStatus, WorkItem, WorkItemDetail, WorkItemEvent,
+    WorkItemEventKind, WorkItemListQuery,
 };
 use crate::platform::{
     ApiTokenRecord, AuditRecord, BoxFuture, JobListQuery, JobListResponse, JobRecord, LeasedJob,
@@ -109,9 +112,11 @@ use crate::rules::{
 };
 use crate::sim::{
     Checkpoint, CreateDecisionRequest, CreateOverlayLinkRequest, CreateOverlayNodeRequest,
-    CreateScenarioRequest, DecisionRecord, ImpactListQuery, ImpactRow, PatchOverlayLinkRequest,
-    PatchOverlayNodeRequest, RefreshBaseResponse, SandboxGraphLink, SandboxGraphNode,
-    SandboxGraphResponse, SandboxScope, ScenarioRecord, ScopePreflightSlice, SimGraph, SimResult,
+    CreateScenarioRequest, CreateSimReplayRequest, DecisionRecord, ImpactListQuery, ImpactRow,
+    PanelReplayExecutionOutput, PanelReplaySpec, PatchOverlayLinkRequest, PatchOverlayNodeRequest,
+    RefreshBaseResponse, SandboxGraphLink, SandboxGraphNode, SandboxGraphResponse, SandboxScope,
+    ScenarioRecord, ScopePreflightSlice, SimGraph, SimReplayRecord, SimReplaySeriesResponse,
+    SimResult,
 };
 use crate::studio::{
     CertifySubgraphRequest, CreateDraftRequest, CreateSubgraphRequest, DocEntityGroup, DraftStatus,
@@ -930,6 +935,24 @@ pub trait SidecarPort: Send + Sync {
         tenant_id: &str,
         req: &PiiAnonymizeRequest,
     ) -> impl Future<Output = Result<PiiAnonymizeResponse, AppError>> + Send;
+
+    /// Invokes `POST /scoring/evaluate` on the Sidecar (`02-STEP37` §37.0).
+    fn evaluate_tabular_score(
+        &self,
+        _tenant_id: &str,
+        _req: &SidecarScoreEvaluateRequest,
+    ) -> impl Future<Output = Result<SidecarScoreEvaluateResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("TABULAR_SCORE_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /scoring/train` on the Sidecar (`02-STEP37` §37.0).
+    fn train_tabular_ranker(
+        &self,
+        _tenant_id: &str,
+        _req: &SidecarScoreTrainRequest,
+    ) -> impl Future<Output = Result<SidecarScoreTrainResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("TABULAR_SCORE_UNSUPPORTED")))
+    }
 }
 
 /// Persistence port for `AxGraph` business nodes, links, hybrid search, and entity links (Step 03).
@@ -1350,6 +1373,54 @@ pub trait AnalyticsRepository: Send + Sync {
     ) -> impl Future<Output = Result<Vec<GroundingEvalRunRecord>, AppError>> + Send {
         std::future::ready(Ok(Vec::new()))
     }
+
+    /// Lists registered tabular score models in `an_score_models` (`02-STEP37` §37.0).
+    fn list_score_models(
+        &self,
+        _tenant_id: &str,
+        _query: ScoreModelListQuery,
+    ) -> impl Future<Output = Result<PaginatedList<ScoreModelRecord>, AppError>> + Send {
+        std::future::ready(Ok(PaginatedList {
+            items: Vec::new(),
+            next_cursor: None,
+        }))
+    }
+
+    /// Loads a single `an_score_models` row by UUID (`02-STEP37` §37.0).
+    fn get_score_model(
+        &self,
+        _tenant_id: &str,
+        _id: Uuid,
+    ) -> impl Future<Output = Result<Option<ScoreModelRecord>, AppError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Loads the active `CONFIRMED` score model for `(tenant_id, model_key)` (`02-STEP37` §37.1).
+    fn get_confirmed_score_model(
+        &self,
+        _tenant_id: &str,
+        _model_key: &str,
+    ) -> impl Future<Output = Result<Option<ScoreModelRecord>, AppError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Inserts a new `an_score_models` record (`02-STEP37` §37.1).
+    fn register_score_model(
+        &self,
+        _tenant_id: &str,
+        _input: NewScoreModelInput,
+    ) -> impl Future<Output = Result<ScoreModelRecord, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("SCORE_MODEL_UNSUPPORTED")))
+    }
+
+    /// Atomically promotes `model_id` from `PROPOSED` to `CONFIRMED` and demotes any prior `CONFIRMED` row for the same `model_key` (`02-STEP37` §37.0).
+    fn promote_score_model(
+        &self,
+        _tenant_id: &str,
+        _model_id: Uuid,
+    ) -> impl Future<Output = Result<Option<PromoteScoreModelResponse>, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("SCORE_MODEL_UNSUPPORTED")))
+    }
 }
 
 /// Domain query execution port exposed by `AxAnalytics` to `AxFlow` (Step 07), `AxAgent` (Step 09), and `xBlueView` (Step 11) (`05-STEP04` §04.9).
@@ -1400,6 +1471,26 @@ pub trait AnalyticsQueryPort: Send + Sync {
         _req: AxqlQueryRequest,
     ) -> impl Future<Output = Result<AxqlQueryResponse, AppError>> + Send {
         std::future::ready(Err(AppError::Unsupported("AXQL_UNSUPPORTED")))
+    }
+
+    /// Extracts panel & benchmark streams from `DuckLake` and executes `SINGLE_ORIGIN` or multi-core `ALL_ORIGINS` replay (`01-STEP36` §36.0 & `03-STEP38` §38.2).
+    fn execute_panel_replay(
+        &self,
+        _principal: &AnalyticsPrincipal,
+        _spec: &PanelReplaySpec,
+        _output_series_lake_table: Option<&str>,
+    ) -> impl Future<Output = Result<PanelReplayExecutionOutput, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("PANEL_REPLAY_UNSUPPORTED")))
+    }
+
+    /// Loads persisted step-by-step trajectory points from `series_lake_table` for a completed replay (`03-STEP38` §38.0).
+    fn load_replay_series(
+        &self,
+        _principal: &AnalyticsPrincipal,
+        _replay_id: Uuid,
+        _series_lake_table: &str,
+    ) -> impl Future<Output = Result<SimReplaySeriesResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("PANEL_REPLAY_UNSUPPORTED")))
     }
 }
 
@@ -3106,6 +3197,70 @@ pub trait SimRepository: Send + Sync {
         decision_id: Uuid,
         actor_user_id: Option<Uuid>,
     ) -> impl Future<Output = Result<DecisionRecord, AppError>> + Send;
+
+    /// Inserts a `RUNNING` panel replay record in `ax_sim_replays` (`03-STEP38` §38.0).
+    fn create_sim_replay(
+        &self,
+        _tenant_id: &str,
+        _created_by: Option<Uuid>,
+        _req: &CreateSimReplayRequest,
+        _series_lake_table: &str,
+    ) -> impl Future<Output = Result<SimReplayRecord, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("PANEL_REPLAY_UNSUPPORTED")))
+    }
+
+    /// Lists paginated panel replay records in `tenant_id` (`03-STEP38` §38.0).
+    fn list_sim_replays(
+        &self,
+        _tenant_id: &str,
+        _subgraph_slug: Option<&str>,
+        _limit: u32,
+        _cursor: Option<&str>,
+    ) -> impl Future<Output = Result<PaginatedList<SimReplayRecord>, AppError>> + Send {
+        std::future::ready(Ok(PaginatedList {
+            items: Vec::new(),
+            next_cursor: None,
+        }))
+    }
+
+    /// Fetches a single `ax_sim_replays` row by UUID in `tenant_id` (`03-STEP38` §38.0).
+    fn get_sim_replay(
+        &self,
+        _tenant_id: &str,
+        _replay_id: Uuid,
+    ) -> impl Future<Output = Result<Option<SimReplayRecord>, AppError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Marks an `ax_sim_replays` row `SUCCEEDED` and stores `summary_json` (`03-STEP38` §38.0).
+    fn complete_sim_replay(
+        &self,
+        _tenant_id: &str,
+        _replay_id: Uuid,
+        _summary_json: serde_json::Value,
+        _series_lake_table: &str,
+    ) -> impl Future<Output = Result<SimReplayRecord, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("PANEL_REPLAY_UNSUPPORTED")))
+    }
+
+    /// Marks an `ax_sim_replays` row `FAILED` with `error_message` (`03-STEP38` §38.0).
+    fn fail_sim_replay(
+        &self,
+        _tenant_id: &str,
+        _replay_id: Uuid,
+        _error_message: &str,
+    ) -> impl Future<Output = Result<(), AppError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    /// Deletes an `ax_sim_replays` row by UUID (`03-STEP38` §38.0).
+    fn delete_sim_replay(
+        &self,
+        _tenant_id: &str,
+        _replay_id: Uuid,
+    ) -> impl Future<Output = Result<bool, AppError>> + Send {
+        std::future::ready(Ok(false))
+    }
 }
 
 /// Persistence port for `xBlueView` dashboards, widgets, assets, spatial twin bindings,
@@ -4020,6 +4175,35 @@ pub trait OpsRepository: Send + Sync {
             generated_at: chrono::Utc::now(),
             ..PlatformPulseResponse::default()
         }))
+    }
+
+    /// Fetches the current tenant runtime state for an extension pack (`ax_pack_states`, `03-STEP38` §38.1).
+    fn get_pack_state(
+        &self,
+        _tenant_id: &str,
+        _pack_id: &str,
+    ) -> impl Future<Output = Result<Option<PackStateRecord>, AppError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Lists all persisted `ax_pack_states` rows for `tenant_id` (`03-STEP38` §38.1).
+    fn list_pack_states(
+        &self,
+        _tenant_id: &str,
+    ) -> impl Future<Output = Result<Vec<PackStateRecord>, AppError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Atomically upserts `ax_pack_states` and suspends/resumes all `ax_flow_deployments` + `ax_flow_hooks`
+    /// created by `pack_id` in `ax_template_installs.object_map` (`03-STEP38` §38.1.2).
+    fn upsert_pack_state_and_freeze(
+        &self,
+        _tenant_id: &str,
+        _pack_id: &str,
+        _actor: Option<Uuid>,
+        _req: &PutExtensionPackStateRequest,
+    ) -> impl Future<Output = Result<(PackStateRecord, i64), AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("PACK_GOVERNANCE_UNSUPPORTED")))
     }
 }
 

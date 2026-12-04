@@ -209,6 +209,7 @@ pub async fn populate_enterprise_seed(store: &MockStep09Store) -> Result<(), App
             flow_id: f1_id,
             environment: Environment::Prod,
             version: 1,
+            suspended: false,
             deployed_by: None,
             deployed_at: Utc::now(),
         },

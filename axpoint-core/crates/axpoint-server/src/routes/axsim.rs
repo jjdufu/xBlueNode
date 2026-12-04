@@ -20,11 +20,12 @@ use axpoint_domain::ports::{
 use axpoint_domain::sim::{
     CheckpointsResponse, CompareKpiCell, CompareKpiRow, CompareNodeCell, CompareNodeRow,
     CompareScenarioColumn, CompareScenariosQuery, CompareScenariosResponse, CreateDecisionRequest,
-    CreateOverlayLinkRequest, CreateOverlayNodeRequest, CreateScenarioRequest, DecisionRecord,
-    DecisionStatus, ImpactListQuery, ImpactRow, PatchOverlayLinkRequest, PatchOverlayNodeRequest,
-    RefreshBaseResponse, SandboxGraphLink, SandboxGraphNode, SandboxGraphResponse, SandboxScope,
-    ScenarioRecord, ScenarioStatus, ScopePreflightReport, ScopePreflightRequest, SimAskIntent,
-    SimAskRequest, SimAskResponse, SimEventSpec, SimGoalConstraint, SimGraph, SimParams,
+    CreateOverlayLinkRequest, CreateOverlayNodeRequest, CreateScenarioRequest,
+    CreateSimReplayRequest, DecisionRecord, DecisionStatus, ImpactListQuery, ImpactRow,
+    PatchOverlayLinkRequest, PatchOverlayNodeRequest, RefreshBaseResponse, SandboxGraphLink,
+    SandboxGraphNode, SandboxGraphResponse, SandboxScope, ScenarioRecord, ScenarioStatus,
+    ScopePreflightReport, ScopePreflightRequest, SimAskIntent, SimAskRequest, SimAskResponse,
+    SimEventSpec, SimGoalConstraint, SimGraph, SimParams, SimReplayRecord, SimReplaySeriesResponse,
     evaluate_scope_preflight,
 };
 use axpoint_domain::topology::{
@@ -117,6 +118,15 @@ pub(crate) fn router() -> Router<AppState> {
             "/axsim/decisions/{id}/rebase",
             post(rebase_decision_handler),
         )
+        .route(
+            "/axsim/replays",
+            get(list_replays_handler).post(create_replay_handler),
+        )
+        .route(
+            "/axsim/replays/{id}",
+            get(get_replay_handler).delete(delete_replay_handler),
+        )
+        .route("/axsim/replays/{id}/series", get(get_replay_series_handler))
 }
 
 #[derive(Debug, Serialize)]
@@ -2099,4 +2109,79 @@ impl OutboxSubscriber for SimApprovalDecidedSubscriber {
             Ok(())
         })
     }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayListQuery {
+    subgraph_slug: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+async fn list_replays_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiQuery(query): ApiQuery<ReplayListQuery>,
+) -> Result<Json<PaginatedList<SimReplayRecord>>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 500);
+    let page = state
+        .store
+        .list_sim_replays(
+            &principal.tenant_id,
+            query.subgraph_slug.as_deref(),
+            limit,
+            query.cursor.as_deref(),
+        )
+        .await?;
+    Ok(Json(page))
+}
+
+async fn create_replay_handler(
+    State(_state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiJson(_req): ApiJson<CreateSimReplayRequest>,
+) -> Result<(axum::http::StatusCode, Json<SimReplayRecord>), HttpError> {
+    principal.require(Permission::SimRun)?;
+    Err(HttpError(AppError::Unsupported("PANEL_REPLAY_UNSUPPORTED")))
+}
+
+async fn get_replay_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Result<Json<SimReplayRecord>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let rec = state
+        .store
+        .get_sim_replay(&principal.tenant_id, id)
+        .await?
+        .ok_or(AppError::NotFound("SIM_REPLAY_NOT_FOUND"))?;
+    Ok(Json(rec))
+}
+
+async fn delete_replay_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    principal.require(Permission::SimRun)?;
+    let deleted = state
+        .store
+        .delete_sim_replay(&principal.tenant_id, id)
+        .await?;
+    if !deleted {
+        return Err(HttpError(AppError::NotFound("SIM_REPLAY_NOT_FOUND")));
+    }
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+async fn get_replay_series_handler(
+    State(_state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(_id): ApiPath<Uuid>,
+) -> Result<Json<SimReplaySeriesResponse>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    Err(HttpError(AppError::Unsupported("PANEL_REPLAY_UNSUPPORTED")))
 }

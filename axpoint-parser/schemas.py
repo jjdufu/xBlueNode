@@ -64,6 +64,7 @@ ConnectorType = Literal[
     "REST_API",
     "GRAPHQL",
     "WEBHOOK",
+    "EXTENSION_FEED",
 ]
 
 ConnectorCategory = Literal[
@@ -75,6 +76,7 @@ ConnectorCategory = Literal[
     "TIMESERIES",
     "STREAM",
     "API",
+    "EXTENSION",
 ]
 
 SourceKind = Literal[
@@ -89,6 +91,9 @@ SourceKind = Literal[
 ]
 
 SyncMode = Literal["SNAPSHOT", "APPEND", "UPSERT", "LOG_CDC"]
+DesignMaturityLiteral = Literal["PROPOSED", "CONFIRMED"]
+ReplayOriginModeLiteral = Literal["SINGLE_ORIGIN", "ALL_ORIGINS"]
+TemplatePackKindLiteral = Literal["STANDARD", "EXTENSION"]
 SchemaPolicy = Literal["STRICT", "ADDITIVE", "EVOLVE"]
 QualityRuleKind = Literal[
     "NOT_NULL",
@@ -193,6 +198,7 @@ class ConnectorActionRequest(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     secrets: dict[str, str] = Field(default_factory=dict)
     allow_private_network: bool = False
+    enabled_pack: str | None = None
 
 
 class ConnectorPreviewRequest(ConnectorActionRequest):
@@ -299,6 +305,7 @@ class SyncRequest(BaseModel):
     stream_offsets: dict[str, str] = Field(default_factory=dict)
     continuous_stream: bool = False
     cdc_slot_meta: dict[str, Any] = Field(default_factory=dict)
+    enabled_pack: str | None = None
     lake_table: str
     schema_policy: SchemaPolicy = "ADDITIVE"
     expected_schema: list[ColumnProfile] = Field(default_factory=list)

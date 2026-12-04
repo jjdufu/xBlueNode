@@ -32,6 +32,7 @@
 | 0022 | `0022_state_visibility_policies.sql` | Step 27 | `sec_row_policies` 状态驱动动态行级视野模式 `policy_mode` 与活跃期退场列 `ttl_timestamp_field` / `ttl_max_age_hours` | [05-STEP27](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/05-STEP27-AXQL-ONTOLOGY-COMPILER-AND-DYNAMIC-VISIBILITY.md) §27.1 |
 | 0023 | `0023_sim_events_and_geoshape.sql` | Step 28 | `xb_nodes.geo_shape`、`ax_sim_base_nodes` / `ax_sim_overlay_nodes` 空间几何列，以及 `ax_sim_scenarios` 定时/条件事件队列与 `deadline_report` 列 | [06-STEP28](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/06-STEP28-SIM-EVENT-QUEUE-DEADLINE-AND-RUST-GEOSHAPE.md) §28.1 |
 | 0024 | `0024_streams_and_harness_runs.sql` | Step 29 | `ds_datasets` 常驻流租约与 `LOG_CDC` 位点列、单主流租约函数、`xb_competency_suites`、`xb_harness_runs` 及 `HARNESS_VERIFY_RUN` 审计动作 | [07-STEP29](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/07-STEP29-STREAM-WORKERS-LOG-CDC-AND-AUTONOMOUS-HARNESS.md) §29.1 |
+| 0025 | `0025_pack_states_replay_and_scoring.sql` | Step 36 | 租户扩展包运行态 `ax_pack_states`、防泄漏评分模型注册表 `an_score_models`（`embargo_steps >= horizon_steps`）、面板分槽回放表 `ax_sim_replays`、`ax_flow_deployments.suspended` 冻结列与四端枚举扩展 | [01-STEP36](../../plans/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/01-STEP36-PANEL-REPLAY-KERNEL-AND-ASOF-GUARD.md) §36.1 |
 
 Step 01 与 Step 06 不含迁移（Step 06 使用 0006 中的映射表与 0004 中的时序表）。
 
@@ -90,6 +91,9 @@ Step 01 与 Step 06 不含迁移（Step 06 使用 0006 中的映射表与 0004 �
 | `sec_audit_chain_heads` | 0013 | 0014（锚点） | 13 / 14 | 是 |
 | `sec_login_states` | 0013 | — | 13 | 否（登录前无租户上下文；一次性、10 分钟过期） |
 | `ax_work_items`、`ax_work_item_events`、`ax_template_installs` | 0014 | — | 14 | 是 |
+| `ax_pack_states` | 0025 | — | 36 / 38 | 是 |
+| `an_score_models` | 0025 | — | 36 / 37 | 是 |
+| `ax_sim_replays` | 0025 | — | 36 / 38 | 是 |
 | `ax_backups` | 0014 | — | 14 | 否（平台级，仅 `default` 租户 `OPS_ADMIN` 经接口访问） |
 
 DuckLake 目录表位于 `lake_catalog` 模式，属主为 `axpoint_lake`，由 DuckLake 扩展自行创建与迁移，不在 `deploy/migrations/` 中。

@@ -88,7 +88,7 @@ Rust 中定义在 `axpoint-domain/src/enums.rs`（`#[serde(rename_all = "SCREAMI
 | `DataType` | `STRING` `INT64` `FLOAT64` `DECIMAL` `BOOLEAN` `DATE` `TIMESTAMP` `BINARY` `JSON` `LIST` `STRUCT` | 列画像、结果列、属性定义 |
 | `PiiCategory` | `NONE` `PHONE` `ID_CARD` `EMAIL` `BANK_CARD` `NAME` `ADDRESS` `SECRET` | 列画像、属性定义、脱敏 |
 | `MaskRule` | `NONE` `MASK_PHONE` `MASK_ID_CARD` `MASK_EMAIL` `MASK_BANK_CARD` `MASK_NAME` `MASK_ADDRESS` `HMAC_HASH` `REDACT` | 脱敏策略 |
-| `ConnectorType` | 文件类：`FILE_UPLOAD` `S3` `SFTP`；关系库：`POSTGRES` `MYSQL` `MSSQL` `ORACLE` `SQLITE` `CLICKHOUSE` `DAMENG` `KINGBASE` `OPENGAUSS` `OCEANBASE` `TIDB` `DORIS` `STARROCKS` `HIVE`；NoSQL：`MONGODB` `REDIS` `ELASTICSEARCH` `CASSANDRA` `HBASE` `NEO4J`；时序：`INFLUXDB` `TDENGINE` `IOTDB`；消息：`KAFKA` `MQTT` `PULSAR`；接口：`REST_API` `GRAPHQL` `WEBHOOK` | `ds_connections.connector_type` |
+| `ConnectorType` | 文件类：`FILE_UPLOAD` `S3` `SFTP`；关系库：`POSTGRES` `MYSQL` `MSSQL` `ORACLE` `SQLITE` `CLICKHOUSE` `DAMENG` `KINGBASE` `OPENGAUSS` `OCEANBASE` `TIDB` `DORIS` `STARROCKS` `HIVE`；NoSQL：`MONGODB` `REDIS` `ELASTICSEARCH` `CASSANDRA` `HBASE` `NEO4J`；时序：`INFLUXDB` `TDENGINE` `IOTDB`；消息：`KAFKA` `MQTT` `PULSAR`；接口与受控扩展：`REST_API` `GRAPHQL` `WEBHOOK` `EXTENSION_FEED` | `ds_connections.connector_type` |
 | `SourceKind` | `FILE_TABLE` `SQL_TABLE` `NOSQL_COLLECTION` `TIMESERIES` `STREAM` `API_RESOURCE` `WEBHOOK_STREAM` `DERIVED_VIEW` | `ds_datasets.source_kind` |
 | `SyncMode` | `SNAPSHOT` `APPEND` `UPSERT` `LOG_CDC` | `ds_datasets.sync_mode` |
 | `QualityRuleKind` | `NOT_NULL` `UNIQUE` `RANGE` `REGEX` `ENUM_SET` `FRESHNESS_MINUTES` `ROW_COUNT_MIN` | `ds_quality_rules.rule_kind` |
@@ -102,7 +102,7 @@ Rust 中定义在 `axpoint-domain/src/enums.rs`（`#[serde(rename_all = "SCREAMI
 | `AggFn` | `SUM` `AVG` `COUNT` `COUNT_DISTINCT` `MIN` `MAX` `MEDIAN` `LAST` | 聚合规则、透视 |
 | `MetricSourceTag` | `SYNC` `AGGREGATION` `DERIVED` `ACTION` `MANUAL` `ALGORITHM` | `xb_metric_series.source_tag` |
 | `RollupGrain` | `MINUTE` `HOUR` `DAY` `MONTH` | `xb_metric_rollups.grain` |
-| `FlowOperator` | `SOURCE_INGEST` `SQL_TRANSFORM` `LLM_EXTRACT` `XBLUE_MAP` `AGG_TRIGGER` `CAUSAL_SIM` `HUMAN_APPROVAL` `ACTION_EMIT` `HTTP_CALL` `AGENT_TASK` | `ax_flows.nodes[].kind` |
+| `FlowOperator` | `SOURCE_INGEST` `SQL_TRANSFORM` `LLM_EXTRACT` `XBLUE_MAP` `AGG_TRIGGER` `CAUSAL_SIM` `HUMAN_APPROVAL` `ACTION_EMIT` `HTTP_CALL` `AGENT_TASK` `TABULAR_SCORE` `PANEL_REPLAY` | `ax_flows.nodes[].kind` |
 | `TriggerType` | `MANUAL` `CRON` `OUTBOX_EVENT` `WEBHOOK` `API` `MCP` `RULE` `SIM_APPLY` | `ax_flows.trigger_cfg.type`、`ax_flow_runs.trigger_source` |
 | `RunStatus` | `PENDING` `RUNNING` `WAITING_APPROVAL` `SUCCEEDED` `FAILED` `CANCELED` | `ax_flow_runs.status` |
 | `StepStatus` | `PENDING` `RUNNING` `WAITING_APPROVAL` `SUCCEEDED` `FAILED` `SKIPPED` | `ax_flow_step_logs.status` |
@@ -112,13 +112,13 @@ Rust 中定义在 `axpoint-domain/src/enums.rs`（`#[serde(rename_all = "SCREAMI
 | `AlertStatus` | `OPEN` `ACK` `RESOLVED` | `ax_alerts.status` |
 | `NotifyKind` | `WEBHOOK` `EMAIL` `WECOM` `DINGTALK` `FEISHU` | `ax_notify_channels.kind` |
 | `InterventionMode` | `RATIO` `ADD` `ABSOLUTE` | `AxSimAction.mode` |
-| `WidgetKind` | `KPI_CARD` `TABLE` `PIVOT_TABLE` `LINE_CHART` `BAR_CHART` `PIE_CHART` `SCATTER` `SANKEY` `HEATMAP` `GAUGE` `RADAR` `GRAPH_TOPOLOGY` `MAP` `FLOOR_PLAN` `SCENE_3D` `ALERT_LIST` `SIM_COMPARE` `ACTION_BUTTON` `ACTION_FORM` `MARKDOWN_NOTE` | `xv_widgets.widget_kind` |
+| `WidgetKind` | `KPI_CARD` `TABLE` `PIVOT_TABLE` `LINE_CHART` `BAR_CHART` `PIE_CHART` `SCATTER` `SANKEY` `HEATMAP` `GAUGE` `RADAR` `GRAPH_TOPOLOGY` `MAP` `FLOOR_PLAN` `SCENE_3D` `ALERT_LIST` `SIM_COMPARE` `ACTION_BUTTON` `ACTION_FORM` `MARKDOWN_NOTE` `RANGE_CANDLESTICK` `TRAJECTORY_DRAWDOWN` | `xv_widgets.widget_kind`、`xv_charts.widget_kind` |
 | `AssetKind` | `FLOOR_PLAN_IMAGE` `GEOJSON` `ICON` `MODEL_3D` | `xv_assets.asset_kind` |
 | `ExportFormat` | `XLSX` `CSV` `PDF` `DOCX` `PPTX` `MARKDOWN` | `xv_export_jobs.export_format` |
 | `Sensitivity` | `PUBLIC` `INTERNAL` `CONFIDENTIAL` `SECRET` | 资源 `sensitivity`、用户 `clearance` |
 | `Permission` | `DATA_READ` `DATA_SYNC` `DATA_ADMIN` `STUDIO_EDIT` `STUDIO_PUBLISH` `FLOW_EDIT` `FLOW_RUN` `FLOW_PUBLISH` `APPROVAL_DECIDE` `RULE_EDIT` `ALERT_ACK` `AGENT_EDIT` `AGENT_RUN` `SIM_RUN` `SIM_APPLY` `VIEW_EDIT` `VIEW_SHARE` `EXPORT_DATA` `PII_RAW_READ` `GUARD_ADMIN` `OPS_ADMIN` | `sec_roles.permissions` |
 | `BuiltinRole` | `ADMIN`（全部权限）`ANALYST` `OPERATOR` `VIEWER` | `sec_roles.name` |
-| `AuditAction` | `LOGIN` `LOGOUT` `TOKEN_ISSUE` `TOKEN_REVOKE` `QUERY_SQL` `ASK_DATA` `RAG_ASK` `DATA_SYNC` `FILE_UPLOAD` `SCHEMA_PUBLISH` `FLOW_RUN` `APPROVAL_DECIDE` `MCP_CALL` `AGENT_CHAT` `SIM_APPLY` `EXPORT_FILE` `SHARE_CREATE` `SHARE_ACCESS` `POLICY_CHANGE` `BACKUP_RUN` `TEMPLATE_INSTALL` `BUILDER_MCP_MUTATE` `TRIAL_TEMPLATE_CLONE` `STUDIO_SNAPSHOT_RESTORE` `IM_ACCOUNT_BIND` `CHART_PUBLISH` `OBJECT_ACTION_INVOKE` `TRIAL_TICK_CERTIFY` `HARNESS_VERIFY_RUN` | `sec_audit_logs.action` |
+| `AuditAction` | `LOGIN` `LOGOUT` `TOKEN_ISSUE` `TOKEN_REVOKE` `QUERY_SQL` `ASK_DATA` `RAG_ASK` `DATA_SYNC` `FILE_UPLOAD` `SCHEMA_PUBLISH` `FLOW_RUN` `APPROVAL_DECIDE` `MCP_CALL` `AGENT_CHAT` `SIM_APPLY` `EXPORT_FILE` `SHARE_CREATE` `SHARE_ACCESS` `POLICY_CHANGE` `BACKUP_RUN` `TEMPLATE_INSTALL` `BUILDER_MCP_MUTATE` `TRIAL_TEMPLATE_CLONE` `STUDIO_SNAPSHOT_RESTORE` `IM_ACCOUNT_BIND` `CHART_PUBLISH` `OBJECT_ACTION_INVOKE` `TRIAL_TICK_CERTIFY` `HARNESS_VERIFY_RUN` `PACK_STATE_CHANGE` `SCORE_MODEL_PROMOTE` `SIM_REPLAY_RUN` | `sec_audit_logs.action` |
 | `StructuredOutputMode` | `NONE` `JSON_OBJECT` `JSON_SCHEMA` | `ax_llm_providers.structured_mode`（Step 15） |
 | `GroundingMode` | `SEMANTIC_METRIC` `DOMAIN_OBJECT` `GUARDED_SQL` `GROUNDED_DOC` `ABSTAINED` `CLARIFICATION` | `an_ask_turns.grounding_mode`（Step 16） |
 | `TokenProfile` | `GENERAL` `BUILDER` | `sec_api_tokens.token_profile`（Step 17） |
@@ -143,6 +143,8 @@ Rust 中定义在 `axpoint-domain/src/enums.rs`（`#[serde(rename_all = "SCREAMI
 | `GraphAlgoBackend` | `PETGRAPH_MEMORY` `DUCKDB_PUSHDOWN` | `AlgoRunResponse.backend`（Step 29） |
 | `HarnessRunStatus` | `PASS` `GAP_DETECTED` `FAILED` | `xb_harness_runs.status`（Step 29） |
 | `HarnessGapKind` | `MISSING_METRIC` `UNMAPPED_JOIN_EDGE` `EMPTY_DEV_DATA` `GROUNDING_MISMATCH` `VALUE_OUT_OF_TOLERANCE` `EXECUTION_ERROR` | `HarnessGapDiagnostic.gap_kind`（Step 29） |
+| `ReplayOriginMode` | `SINGLE_ORIGIN` `ALL_ORIGINS` | `PanelReplaySpec.origin_mode`（Step 36） |
+| `TemplatePackKind` | `STANDARD` `EXTENSION` | `TemplateManifest.pack_kind`（Step 38） |
 
 ---
 
@@ -160,7 +162,7 @@ Rust 侧 `axpoint-domain::AppError` 枚举与 HTTP 状态码映射：
 | :--- | :--- | :--- |
 | `BadRequest(code, msg)` | 400 | `INVALID_ARGUMENT` `INVALID_GEOMETRY` `SQL_REJECTED` `JOIN_PATH_UNGROUNDED` `AXQL_UNMAPPED_SYMBOL` `CYCLE_DETECTED` `DIV_BY_ZERO` `LIMIT_OUT_OF_RANGE` `SCHEMA_INVALID` `UNCONFIRMED_PROPOSALS_REMAIN` `DERIVED_METRIC_WRITE_FORBIDDEN` `SIM_DIVERGENT` `BUILDER_SCOPE_FORBIDDEN` `DEV_SANDBOX_REQUIRED` |
 | `Unauthorized(code)` | 401 | `TOKEN_MISSING` `TOKEN_INVALID` `TOKEN_EXPIRED` `SIGNATURE_INVALID` |
-| `Forbidden(code)` | 403 | `PERMISSION_DENIED` `POLICY_DENIED` `BUILDER_TOKEN_PROD_FORBIDDEN` |
+| `Forbidden(code)` | 403 | `PERMISSION_DENIED` `POLICY_DENIED` `BUILDER_TOKEN_PROD_FORBIDDEN` `PACK_DISABLED` |
 | `NotFound(code)` | 404 | `ROUTE_NOT_FOUND` `DATASET_NOT_FOUND` `NODE_NOT_FOUND` `FLOW_NOT_FOUND` `JOB_NOT_FOUND` `SHARE_NOT_FOUND`（跨租户访问一律返回 404） |
 | `Conflict(code)` | 409 | `NAME_TAKEN` `VERSION_CONFLICT` `SCHEMA_BREAKING_CHANGE` `IDEMPOTENCY_REPLAY` |
 | `PayloadTooLarge(code)` | 413 | `UPLOAD_TOO_LARGE` `ARCHIVE_BOMB` |
@@ -295,3 +297,4 @@ where
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | 空（不导出） | Core / Sidecar | OTLP 追踪导出 |
 | `RUST_LOG` | `axpoint_server=info,info` | Core | 日志级别 |
 | `NAMING_DENYLIST` | 无（不入库） | `scripts/naming-guard.sh` / CI | 命名守卫正则，CI 来自仓库变量 `vars.NAMING_DENYLIST` |
+| `AXPOINT_ALLOWED_PACKS` | `*` | Core | 允许启用的受控扩展包范围（`*` 允许全部预置包，`none` 物理屏蔽全部扩展包，或逗号分隔白名单，Step 38） |

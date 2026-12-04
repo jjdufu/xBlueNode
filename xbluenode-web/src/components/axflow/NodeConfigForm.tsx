@@ -47,6 +47,10 @@ function suggestedOutputPathsForOperator(kind: FlowOperator): string[] {
       return ["status", "body"];
     case "AGENT_TASK":
       return ["answer"];
+    case "TABULAR_SCORE":
+      return ["scored_rows", "regime_code", "boundary_margin", "model_id", "maturity"];
+    case "PANEL_REPLAY":
+      return ["replay_id", "terminal_multiple", "max_drawdown", "retention_rate"];
   }
 }
 

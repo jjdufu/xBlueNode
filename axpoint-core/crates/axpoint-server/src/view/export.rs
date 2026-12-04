@@ -1502,7 +1502,9 @@ fn widget_to_export_section(
         | WidgetKind::Sankey
         | WidgetKind::Heatmap
         | WidgetKind::Gauge
-        | WidgetKind::Radar => {
+        | WidgetKind::Radar
+        | WidgetKind::RangeCandlestick
+        | WidgetKind::TrajectoryDrawdown => {
             let echarts_option = chart_builder::build_echarts_option(widget, data, is_dark);
             let data_table = Some(widget_resp_to_embedded_table(&widget.title, data));
             ExportSection::Chart {

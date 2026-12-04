@@ -16,7 +16,9 @@ mod system;
 pub(crate) mod xblue;
 mod xblueview;
 
-pub(crate) use axhub::{open_secret_map, sanitize_dataset_prefix, to_six_field_cron};
+pub(crate) use axhub::{
+    open_secret_map, sanitize_dataset_prefix, to_six_field_cron, verify_extension_feed_enabled,
+};
 pub(crate) use documents::ingest_text_with_deps;
 
 use axpoint_domain::AppError;

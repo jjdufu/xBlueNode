@@ -140,6 +140,8 @@ export function WidgetRenderer({
     case "GAUGE":
     case "RADAR":
     case "GRAPH_TOPOLOGY":
+    case "RANGE_CANDLESTICK":
+    case "TRAJECTORY_DRAWDOWN":
       return (
         <EChartsWidget
           widget={widget}

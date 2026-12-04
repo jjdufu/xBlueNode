@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::AppError;
+pub use crate::enums::TemplatePackKind;
 use crate::enums::{
     AlertStatus, Cardinality, DeadlineWindowStatus, RetentionTarget, RuntimeCertLevel, Severity,
     SyncMode,
@@ -433,12 +434,21 @@ pub struct TemplateContents {
     /// Optional relative paths to export template descriptors.
     #[serde(default)]
     pub export_templates: Vec<String>,
+    /// Optional relative paths to initial score model definitions (`03-STEP38` §38.0).
+    #[serde(default)]
+    pub score_models: Vec<String>,
+    /// Optional relative paths to panel replay preset definitions (`03-STEP38` §38.0).
+    #[serde(default)]
+    pub replays: Vec<String>,
+    /// Optional relative path to competency QA suite JSON (`05-STEP40` §40.0).
+    #[serde(default)]
+    pub competency: Option<String>,
 }
 
-/// Industry template pack `manifest.json` contract (`§14.0`, `§14.5.1`).
+/// Industry template pack `manifest.json` contract (`§14.0`, `§14.5.1`, `03-STEP38` §38.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateManifest {
-    /// Stable pack identifier (`supply_chain`, `manufacturing_equipment`, `retail_store`).
+    /// Stable pack identifier (`supply_chain`, `manufacturing_equipment`, `retail_store`, `cn_equity_research`).
     pub id: String,
     /// Human-readable Chinese pack title.
     pub name: String,
@@ -448,6 +458,12 @@ pub struct TemplateManifest {
     pub industry: String,
     /// Summary description.
     pub description: String,
+    /// Pack governance tier (`STANDARD` static sample pack vs `EXTENSION` opt-in runtime pack).
+    #[serde(default)]
+    pub pack_kind: TemplatePackKind,
+    /// Optional dedicated `xBlueStudio` subgraph slug targeted when installing an `EXTENSION` pack.
+    #[serde(default)]
+    pub subgraph_slug: Option<String>,
     /// Object file inventory.
     pub contents: TemplateContents,
     /// Map of relative file path to lowercase hex SHA-256 digest.
@@ -1260,6 +1276,95 @@ pub struct PlatformPulseResponse {
     pub recent_simulations: Vec<PulseSimulationItem>,
 }
 
+/// Persisted tenant-scoped extension pack runtime state (`ax_pack_states`, `01-STEP36` §36.1 & `03-STEP38` §38.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackStateRecord {
+    /// Pack identifier (`^[a-z][a-z0-9_]{1,62}$`).
+    pub pack_id: String,
+    /// Whether this extension pack is enabled for the current tenant (`false` by default).
+    pub enabled: bool,
+    /// Optional bound `ds_credentials.id` (plaintext secrets are never returned).
+    pub credential_id: Option<Uuid>,
+    /// Optional non-secret runtime parameters JSON.
+    pub config_json: serde_json::Value,
+    /// Last updating user UUID.
+    pub updated_by: Option<Uuid>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Comprehensive runtime status card for a single controlled extension pack (`GET /api/axops/packs`, `03-STEP38` §38.1.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionPackSummary {
+    /// Stable extension pack identifier.
+    pub pack_id: String,
+    /// Human-readable pack title.
+    pub name: String,
+    /// Semantic version string.
+    pub version: String,
+    /// Target industry label.
+    pub industry: String,
+    /// Summary description.
+    pub description: String,
+    /// Whether the current tenant has enabled this extension pack (`false` by default).
+    pub enabled: bool,
+    /// Current template installation status in the tenant (`None` when not yet installed).
+    pub install_status: Option<TemplateInstallStatus>,
+    /// Latest installation UUID, if any.
+    pub install_id: Option<Uuid>,
+    /// Bound `ds_credentials.id`, if configured (never echoes plaintext secrets).
+    pub credential_id: Option<Uuid>,
+    /// Display name orconnection hint of the bound credential, if resolved.
+    pub credential_name: Option<String>,
+    /// Non-secret pack runtime configuration JSON.
+    pub config_json: serde_json::Value,
+    /// Count of active (non-suspended) `AxFlow` deployments belonging to this pack.
+    pub active_flow_count: i64,
+    /// Primary cockpit slug installed by this pack, if available.
+    pub primary_dashboard_slug: Option<String>,
+    /// Timestamp of latest state mutation, if recorded.
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// Request payload for `PUT /api/axops/packs/{pack_id}/state` (`03-STEP38` §38.1.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutExtensionPackStateRequest {
+    /// Target runtime enabled state (`false` atomically suspends linked scheduled flows while preserving lake/graph data).
+    pub enabled: bool,
+    /// Optional `ds_credentials.id` binding.
+    #[serde(default)]
+    pub credential_id: Option<Uuid>,
+    /// Optional non-secret pack configuration JSON.
+    #[serde(default = "default_pack_config_obj")]
+    pub config_json: serde_json::Value,
+}
+
+fn default_pack_config_obj() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
+}
+
+/// Evaluates the process-level `AXPOINT_ALLOWED_PACKS` deployment guardrail (`03-STEP38` §38.1.2).
+///
+/// - Unset, empty, or `"*"`: permits all built-in extension packs (tenant `enabled` still defaults to `false`).
+/// - `"none"` (case-insensitive): physically blocks all `EXTENSION` packs across the process.
+/// - Comma-separated whitelist: permits only listed `pack_id`s.
+#[must_use]
+pub fn is_pack_allowed_by_env(pack_id: &str, raw_env: Option<&str>) -> bool {
+    let trimmed = raw_env.map_or("", str::trim);
+    if trimmed.is_empty() || trimmed == "*" {
+        return true;
+    }
+    if trimmed.eq_ignore_ascii_case("none") {
+        return false;
+    }
+    trimmed
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .any(|allowed| allowed == pack_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1347,5 +1452,22 @@ mod tests {
         assert!(!parsed.dry_run);
         assert_eq!(parsed.on_conflict, TemplateConflictStrategy::Rename);
         Ok(())
+    }
+
+    #[test]
+    fn allowed_packs_env_guardrail_matches_spec() {
+        assert!(is_pack_allowed_by_env("cn_equity_research", None));
+        assert!(is_pack_allowed_by_env("cn_equity_research", Some("  ")));
+        assert!(is_pack_allowed_by_env("cn_equity_research", Some("*")));
+        assert!(!is_pack_allowed_by_env("cn_equity_research", Some("none")));
+        assert!(!is_pack_allowed_by_env("cn_equity_research", Some("NONE")));
+        assert!(is_pack_allowed_by_env(
+            "cn_equity_research",
+            Some("grid_spot_market, cn_equity_research")
+        ));
+        assert!(!is_pack_allowed_by_env(
+            "cn_equity_research",
+            Some("grid_spot_market")
+        ));
     }
 }

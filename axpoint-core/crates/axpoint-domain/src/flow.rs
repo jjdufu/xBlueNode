@@ -338,6 +338,9 @@ pub struct FlowDeploymentRecord {
     pub environment: Environment,
     /// Deployed version number.
     pub version: i32,
+    /// Whether scheduled/event triggers on this deployment are suspended (`03-STEP38` §38.1.2).
+    #[serde(default)]
+    pub suspended: bool,
     /// Actor user UUID.
     pub deployed_by: Option<Uuid>,
     /// Deployment timestamp.

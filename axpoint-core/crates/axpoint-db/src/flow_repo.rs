@@ -255,6 +255,7 @@ fn decode_flow_deployment(row: &sqlx::postgres::PgRow) -> Result<FlowDeploymentR
         flow_id: row.get("flow_id"),
         environment,
         version: row.get("version"),
+        suspended: row.try_get("suspended").unwrap_or(false),
         deployed_by: row.get("deployed_by"),
         deployed_at: row.get("deployed_at"),
     })

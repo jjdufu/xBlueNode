@@ -6,12 +6,12 @@ use axpoint_domain::axhub::PaginatedList;
 use axpoint_domain::enums::{JobKind, Permission, RetentionTarget};
 use axpoint_domain::ops::{
     BackupRecord, CreateBackupRequest, CreateWorkItemCommentRequest, CreateWorkItemRequest,
-    DeepHealthReport, DemoLoadResponse, DemoScenario, InstallTemplateRequest,
+    DeepHealthReport, DemoLoadResponse, DemoScenario, ExtensionPackSummary, InstallTemplateRequest,
     OnboardingStatusResponse, OutboxStats, PatchWorkItemRequest, PlatformPulseResponse,
-    PutRetentionPolicyRequest, RetentionPolicyRecord, ShowcaseLoadResponse, SystemInfoResponse,
-    TemplateInstallRecord, TemplateManifest, TemplatePackDetail, TemplatePlanRequest,
-    TemplatePreviewResponse, TemplateUninstallResponse, WorkItem, WorkItemDetail, WorkItemEvent,
-    WorkItemListQuery,
+    PutExtensionPackStateRequest, PutRetentionPolicyRequest, RetentionPolicyRecord,
+    ShowcaseLoadResponse, SystemInfoResponse, TemplateInstallRecord, TemplateManifest,
+    TemplatePackDetail, TemplatePlanRequest, TemplatePreviewResponse, TemplateUninstallResponse,
+    WorkItem, WorkItemDetail, WorkItemEvent, WorkItemListQuery,
 };
 use axpoint_domain::platform::{JobListQuery, JobListResponse, JobRecord, NewJob};
 use axpoint_domain::ports::{
@@ -109,6 +109,11 @@ fn templates_and_demo_router() -> Router<AppState> {
             post(load_showcase_demo_handler),
         )
         .route("/axops/demo/{scenario}/load", post(load_demo_handler))
+        .route("/axops/packs", get(list_extension_packs_handler))
+        .route(
+            "/axops/packs/{pack_id}/state",
+            put(put_extension_pack_state_handler),
+        )
 }
 
 fn work_items_router() -> Router<AppState> {
@@ -653,6 +658,30 @@ async fn add_work_item_comment_handler(
         .add_work_item_comment(&principal.tenant_id, id, actor_opt(&principal), req)
         .await?;
     Ok((StatusCode::CREATED, Json(ev)))
+}
+
+async fn list_extension_packs_handler(
+    State(_state): State<AppState>,
+    principal: AuthPrincipal,
+) -> Result<Json<PaginatedList<ExtensionPackSummary>>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    Ok(Json(PaginatedList {
+        items: Vec::new(),
+        next_cursor: None,
+    }))
+}
+
+async fn put_extension_pack_state_handler(
+    State(_state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(pack_id): ApiPath<String>,
+    ApiJson(_req): ApiJson<PutExtensionPackStateRequest>,
+) -> Result<Json<ExtensionPackSummary>, HttpError> {
+    principal.require(Permission::OpsAdmin)?;
+    let _ = pack_id;
+    Err(HttpError(AppError::Unsupported(
+        "PACK_GOVERNANCE_UNSUPPORTED",
+    )))
 }
 
 #[cfg(test)]

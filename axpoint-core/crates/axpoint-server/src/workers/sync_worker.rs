@@ -265,13 +265,24 @@ impl SyncDatasetHandler {
         } else {
             DEFAULT_SYNC_BATCH_ROWS
         };
+        let mut secrets = src.secrets;
+        let enabled_pack = crate::routes::verify_extension_feed_enabled(
+            &self.store,
+            &self.keyring,
+            &job.tenant_id,
+            src.connector_type,
+            &src.config,
+            &mut secrets,
+        )
+        .await?;
+        let pending_webhook_ids = src.pending_webhook_ids;
         let sync_req = SidecarSyncRequest {
             tenant_id: job.tenant_id.clone(),
             dataset_id: ds.id.to_string(),
             batch_id: sj.batch_id.to_string(),
             connector_type: src.connector_type,
             config: src.config,
-            secrets: src.secrets,
+            secrets,
             allow_private_network: src.allow_private_network,
             source_ref: src.source_ref,
             sync_mode: ds.sync_mode,
@@ -287,6 +298,7 @@ impl SyncDatasetHandler {
             batch_rows,
             continuous_stream: ds.continuous_stream,
             cdc_slot_meta: ds.cdc_slot_meta.clone(),
+            enabled_pack,
         };
 
         let result = self
@@ -299,8 +311,23 @@ impl SyncDatasetHandler {
             )
             .await?;
 
+        self.finalize_sync_execution(&job.tenant_id, ds, sj, &pending_webhook_ids, &result)
+            .await?;
+
+        serde_json::to_value(&result)
+            .map_err(|err| AppError::Config(format!("serialize sync result failed: {err}")))
+    }
+
+    async fn finalize_sync_execution(
+        &self,
+        tenant_id: &str,
+        ds: &axpoint_domain::axhub::Dataset,
+        sj: &axpoint_domain::axhub::SyncJob,
+        pending_webhook_ids: &[i64],
+        result: &SidecarSyncResult,
+    ) -> Result<(), AppError> {
         self.store
-            .complete_sync_execution(&job.tenant_id, sj.id, ds.id, &result)
+            .complete_sync_execution(tenant_id, sj.id, ds.id, result)
             .await?;
 
         if !result.deleted_primary_keys.is_empty() {
@@ -309,11 +336,11 @@ impl SyncDatasetHandler {
             if !deleted_row_keys.is_empty()
                 && let Err(err) = self
                     .store
-                    .purge_deleted_mapped_source_rows(&job.tenant_id, ds.id, &deleted_row_keys)
+                    .purge_deleted_mapped_source_rows(tenant_id, ds.id, &deleted_row_keys)
                     .await
             {
                 tracing::warn!(
-                    tenant_id = %job.tenant_id,
+                    tenant_id = %tenant_id,
                     dataset_id = %ds.id,
                     error = %err,
                     "purge_deleted_mapped_source_rows failed"
@@ -323,7 +350,7 @@ impl SyncDatasetHandler {
 
         if let Err(err) = axpoint_domain::ports::JobQueuePort::enqueue(
             &self.store,
-            &job.tenant_id,
+            tenant_id,
             axpoint_domain::platform::NewJob::new(
                 axpoint_domain::enums::JobKind::EmbedNodes,
                 serde_json::json!({}),
@@ -331,24 +358,22 @@ impl SyncDatasetHandler {
         )
         .await
         {
-            tracing::warn!(tenant_id = %job.tenant_id, error = %err, "post-sync EmbedNodes enqueue failed");
+            tracing::warn!(tenant_id = %tenant_id, error = %err, "post-sync EmbedNodes enqueue failed");
         }
 
-        if !src.pending_webhook_ids.is_empty() {
+        if !pending_webhook_ids.is_empty() {
             self.store
-                .mark_webhook_events_flushed(&job.tenant_id, &src.pending_webhook_ids)
+                .mark_webhook_events_flushed(tenant_id, pending_webhook_ids)
                 .await?;
         }
 
         let written_u64 = u64::try_from(result.rows_written.max(0)).unwrap_or(0);
         metrics::counter!(
             "axpoint_dataset_sync_rows_total",
-            "tenant" => job.tenant_id.clone()
+            "tenant" => tenant_id.to_owned()
         )
         .increment(written_u64);
-
-        serde_json::to_value(&result)
-            .map_err(|err| AppError::Config(format!("serialize sync result failed: {err}")))
+        Ok(())
     }
 }
 
