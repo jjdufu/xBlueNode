@@ -5,7 +5,7 @@
 2. **`AxFlow` 新增通用编排算子 `TABULAR_SCORE` 与 `PANEL_REPLAY`**：使任何业务域均可在可视化 DAG 与定时调度（如每日盘后 `19:30` 触发）中串联「增量同步 $\rightarrow$ 时点特征打分 $\rightarrow$ 分槽模拟账本更新 $\rightarrow$ 零幻觉简评与多渠道出品」；
 3. **`AxSim` 面板回放接口装配**：在 `/api/axsim/replays*` 暴露完整的面板回放增删查与时间序列读取能力。
 
-总览索引与工程约束见 [00-V5-MASTER-INDEX.md](../00-V5-MASTER-INDEX.md)、[IRON_RULES.md](../../../IRON_RULES.md)、[API_CONTRACT.md](../../../docs/API_CONTRACT.md) 与 [A4-API-CONTRACT-INDEX.md](../../../docs/standards/A4-API-CONTRACT-INDEX.md)。
+总览索引与工程约束见 [00-V5-MASTER-INDEX.md](../00-V5-MASTER-INDEX.md)、[IRON_RULES.md](../../../../IRON_RULES.md)、[API_CONTRACT.md](../../../../docs/API_CONTRACT.md) 与 [A4-API-CONTRACT-INDEX.md](../../../../docs/standards/A4-API-CONTRACT-INDEX.md)。
 
 ---
 

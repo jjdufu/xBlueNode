@@ -6,7 +6,7 @@
 3. **强制 `Embargo` 隔离带的截面排序树（`ranker.py`）**：基于 `LightGBM` 训练跨期超额排序模型，物理阻断未结算标签泄漏，输出逐行特征贡献度（SHAP），并强制新模型落入 `PROPOSED` 草稿态；
 4. **单一通用扩展源框架（`EXTENSION_FEED`）**：不为具体外部网站增设专用枚举，统一由 `ExtensionFeedConnector` 在校验 Core 下发的租户启用签名头后动态调用对应扩展包的数据提供器。
 
-总览索引与工程约束见 [00-V5-MASTER-INDEX.md](../00-V5-MASTER-INDEX.md)、[IRON_RULES.md](../../../IRON_RULES.md) 与 [A1-CONVENTIONS-ENUMS-ROUTES.md](../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)。
+总览索引与工程约束见 [00-V5-MASTER-INDEX.md](../00-V5-MASTER-INDEX.md)、[IRON_RULES.md](../../../../IRON_RULES.md) 与 [A1-CONVENTIONS-ENUMS-ROUTES.md](../../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)。
 
 ---
 

@@ -92,7 +92,7 @@
 | C65 | 云/端双轨 50 例反幻觉对抗基准 100% 拦截 | 16 / 22 | [02-STEP16](../../plans/completed/v2-ux-and-grounded-ai-step15-22/grounded-ai/02-STEP16-ONTOLOGY-GROUNDED-ASK-AND-CITATION-GUARD.md) §16.5、[08-STEP22](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/08-STEP22-V2-E2E-BENCHMARKS-AND-ACCEPTANCE.md) §22.2 | step16 “hallucination-eval-100”；step22 “dual-track-cloud_flagship-100”、“dual-track-local_7b_qwen-100” |
 | C74 | 会话级显式上下文锁定问数、五区语义驾驶舱预设与发布前全组件健康自检 | 20 | [06-STEP20](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/06-STEP20-SIM-PREFLIGHT-SCOPED-QUERY-AND-VIEW-ZONES.md) §20.2～§20.4 | step20 “scoped-ask-isolated”、“view-zone-preset”、“view-publish-preflight” |
 | C75 | 企业 IM（飞书 / 钉钉 / 企业微信）零入站端口出站长连接双向智能体网关与提问人行级权限继承 | 21 | [07-STEP21](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/07-STEP21-IM-BIDIRECTIONAL-AGENT-CONNECTORS.md) §21.1～§21.4 | step21 “im-bind-token”、“im-rls-inherited”、“im-leader-failover” |
-| C100 | 声明式横截面双栏规则评分卡、状态切换边界裕度分类器与强制 `Embargo` 隔离带防泄漏树排序引擎（`PROPOSED` 草稿隔离） | 37 | [02-STEP37](../../plans/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.1 | step37 “scorecard-breakdown-exact”、“embargo-zero-leakage”、“score-model-proposed-isolated” |
+| C100 | 声明式横截面双栏规则评分卡、状态切换边界裕度分类器与强制 `Embargo` 隔离带防泄漏树排序引擎（`PROPOSED` 草稿隔离） | 37 | [02-STEP37](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.1 | step37 “scorecard-breakdown-exact”、“embargo-zero-leakage”、“score-model-proposed-isolated” |
 
 ### E 推演
 
@@ -106,7 +106,7 @@
 | C44 | 决策落到动作（审批后执行） | 10 | §10.8 | step10 “applied”、“audit-sim-apply”、“conflict” |
 | C73 | 推演沙盘范围静态完整度预检（因果传导覆盖率、聚合闭合度与截断边诊断） | 20 | [06-STEP20](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/06-STEP20-SIM-PREFLIGHT-SCOPED-QUERY-AND-VIEW-ZONES.md) §20.1 | step20 “sim-preflight-warn”、“sim-preflight-closed” |
 | C87 | `AxSim` 定时事件与条件触发事件队列及红线约束最晚干预步（`deadline_step`）反推 | 28 | [06-STEP28](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/06-STEP28-SIM-EVENT-QUEUE-DEADLINE-AND-RUST-GEOSHAPE.md) §28.2 | step28 “sim-scheduled-conditional-events”、“sim-deadline-step” |
-| C99 | `AxAnalytics` 安全 `ASOF JOIN` 时点防泄漏关联守卫与 `AxSim` 受约束面板分槽全起跑日并行回放（`PANEL_REPLAY`） | 36 / 38 | [01-STEP36](../../plans/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/01-STEP36-PANEL-REPLAY-KERNEL-AND-ASOF-GUARD.md) §36.2～§36.3 | step36 “asof-join-guarded”、“panel-replay-all-origins”、“replay-retention-and-halt” |
+| C99 | `AxAnalytics` 安全 `ASOF JOIN` 时点防泄漏关联守卫与 `AxSim` 受约束面板分槽全起跑日并行回放（`PANEL_REPLAY`） | 36 / 38 | [01-STEP36](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/01-STEP36-PANEL-REPLAY-KERNEL-AND-ASOF-GUARD.md) §36.2～§36.3 | step36 “asof-join-guarded”、“panel-replay-all-origins”、“replay-retention-and-halt” |
 
 ### F 可视
 
@@ -124,8 +124,8 @@
 | C80 | 一等公民可视化制图工作台（`xv_charts`）与问数结果 1 步钉入驾驶舱 | 25 | [03-STEP25](../../plans/completed/v3-craft-and-world-runtime-step23-30/craft-ux/03-STEP25-CHART-STUDIO-VTABLE-PIVOT-AND-MAGNETIC-GRID.md) §25.2 | step25 “chart-asset-crud”、“pin-chart-to-dashboard” |
 | C81 | `@visactor/react-vtable` 高性能多维透视表、KPI 火花线与驾驶舱可视轨道磁吸网格 | 25 | [03-STEP25](../../plans/completed/v3-craft-and-world-runtime-step23-30/craft-ux/03-STEP25-CHART-STUDIO-VTABLE-PIVOT-AND-MAGNETIC-GRID.md) §25.3～§25.4 | step25 “vtable-pivot-render”、“grid-float-tidy” |
 | C94 | 全域运行态势脉冲接口（`/api/axops/pulse`）与真数据多行业矩阵总控看板 | 32 | [02-STEP32](../../plans/completed/v4-modeling-console-and-industry-worlds-step31-35/console-and-ia/02-STEP32-LIVE-OPERATIONAL-DASHBOARD-AND-PULSE-API.md) §32.1～§32.2 | step32 “pulse-rls-isolated”、“dashboard-live-pulse”、“dashboard-subgraph-matrix” |
-| C102 | `xBlueView` 四值区间均线打点图（`RANGE_CANDLESTICK`）、多基准状态阴影水下回撤图（`TRAJECTORY_DRAWDOWN`）与多页签沉浸运行态 | 39 | [04-STEP39](../../plans/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/04-STEP39-HIGH-DENSITY-TEMPORAL-WIDGETS-AND-ROW-INSPECTOR.md) §39.1～§39.2 | step39 “candlestick-and-drawdown-render”、“view-tabs-immersive-ok” |
-| C103 | `TableWidget` 声明式行内展开归因体检抽屉（`row_inspector`：合成算式条 + 双栏正负贡献胶囊 + 关联实体时序子图 + 动作触发） | 39 | [04-STEP39](../../plans/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/04-STEP39-HIGH-DENSITY-TEMPORAL-WIDGETS-AND-ROW-INSPECTOR.md) §39.1 | step39 “table-row-inspector-expand”、“inspector-action-loop” |
+| C102 | `xBlueView` 四值区间均线打点图（`RANGE_CANDLESTICK`）、多基准状态阴影水下回撤图（`TRAJECTORY_DRAWDOWN`）与多页签沉浸运行态 | 39 | [04-STEP39](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/04-STEP39-HIGH-DENSITY-TEMPORAL-WIDGETS-AND-ROW-INSPECTOR.md) §39.1～§39.2 | step39 “candlestick-and-drawdown-render”、“view-tabs-immersive-ok” |
+| C103 | `TableWidget` 声明式行内展开归因体检抽屉（`row_inspector`：合成算式条 + 双栏正负贡献胶囊 + 关联实体时序子图 + 动作触发） | 39 | [04-STEP39](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/04-STEP39-HIGH-DENSITY-TEMPORAL-WIDGETS-AND-ROW-INSPECTOR.md) §39.1 | step39 “table-row-inspector-expand”、“inspector-action-loop” |
 
 ### G 系统
 
@@ -142,8 +142,8 @@
 | C92 | Phase 3 双轨全旅程端到端验收、画布/大图性能基准与 92 项能力溯源总门禁 | 30 | [08-STEP30](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/08-STEP30-V3-E2E-CRAFT-BENCHMARKS-AND-ACCEPTANCE.md) §30.1～§30.2 | step30 “v3-journey-pass”、“traceability-92-ok” |
 | C93 | 全站平实业务建模语言（界面零玄学术语）、建模工作室置前导航与单行系统设置入口 | 31 | [01-STEP31](../../plans/completed/v4-modeling-console-and-industry-worlds-step31-35/console-and-ia/01-STEP31-PLAIN-MODELING-TERMINOLOGY-AND-SHELL-REFORGE.md) §31.1～§31.3 | step31 “ui-zero-ontology-jargon”、“nav-modeling-promoted”、“settings-flat-entry” |
 | C98 | 十万级多行业秒级向量化装载器（`< 8s`）、Phase 4 全旅程端到端验收与 98 项能力溯源总门禁 | 35 | [05-STEP35](../../plans/completed/v4-modeling-console-and-industry-worlds-step31-35/industry-worlds/05-STEP35-SHOWCASE-VECTOR-SEEDER-E2E-AND-ACCEPTANCE.md) §35.1～§35.2 | step35 “showcase-145k-seeded-fast”、“v4-journey-pass”、“traceability-98-ok” |
-| C101 | `AxOps` 租户级扩展包运行时启停治理（默认未启用、停用保数据冻结、AES-GCM 凭证绑定与审计）及 `TABULAR_SCORE` / `PANEL_REPLAY` 编排算子 | 38 | [03-STEP38](../../plans/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/03-STEP38-PACK-RUNTIME-GOVERNANCE-AND-FLOW-OPS.md) §38.1～§38.2 | step38 “pack-default-disabled”、“pack-suspend-preserves-lake”、“flow-tabular-and-replay-ok” |
-| C104 | 预置可选多因子研究与复盘扩展包（`cn_equity_research`：默认静默、按需装载达 `L4_CERTIFIED`、三重基准对照与零幻觉盘后简评）及 104 项能力总门禁 | 40 | [05-STEP40](../../plans/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/05-STEP40-EQUITY-RESEARCH-PACK-AND-V5-ACCEPTANCE.md) §40.1～§40.2 | step40 “equity-pack-opt-in-l4”、“equity-triple-benchmark-and-grounded-brief”、“traceability-104-ok” |
+| C101 | `AxOps` 租户级扩展包运行时启停治理（默认未启用、停用保数据冻结、AES-GCM 凭证绑定与审计）及 `TABULAR_SCORE` / `PANEL_REPLAY` 编排算子 | 38 | [03-STEP38](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/03-STEP38-PACK-RUNTIME-GOVERNANCE-AND-FLOW-OPS.md) §38.1～§38.2 | step38 “pack-default-disabled”、“pack-suspend-preserves-lake”、“flow-tabular-and-replay-ok” |
+| C104 | 预置可选多因子研究与复盘扩展包（`cn_equity_research`：默认静默、按需装载达 `L4_CERTIFIED`、三重基准对照与零幻觉盘后简评）及 104 项能力总门禁 | 40 | [05-STEP40](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/05-STEP40-EQUITY-RESEARCH-PACK-AND-V5-ACCEPTANCE.md) §40.1～§40.2 | step40 “equity-pack-opt-in-l4”、“equity-triple-benchmark-and-grounded-brief”、“traceability-104-ok” |
 
 ---
 
@@ -177,7 +177,7 @@
 | D24 | REST API | `REST_API`（5 种分页、6 种认证、限速重试） | 02 | §02.7.1 | `test_connectors_api.py` |
 | D25 | GraphQL | `GRAPHQL`（Relay 分页，拒绝变更操作） | 02 | §02.7.2 | `test_connectors_api.py` |
 | D26 | Webhook 推送 | `WEBHOOK`（HMAC / Bearer、去重、防重放） | 02 | §02.7.3 | step02 “webhook-ok”、“webhook-bad”、“webhook-dup”、“webhook-rows” |
-| D27 | 受控扩展包数据源 | `EXTENSION_FEED`（未启用租户物理阻断；支持公开免费行情季报源与加密令牌历史源无缝切换） | 37 / 40 | [02-STEP37](../../plans/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.2、[05-STEP40](../../plans/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/05-STEP40-EQUITY-RESEARCH-PACK-AND-V5-ACCEPTANCE.md) §40.0 | step37 “extension-feed-disabled-403”；step40 “extension-feed-pit-sync-ok” |
+| D27 | 受控扩展包数据源 | `EXTENSION_FEED`（未启用租户物理阻断；支持公开免费行情季报源与加密令牌历史源无缝切换） | 37 / 40 | [02-STEP37](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.2、[05-STEP40](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/05-STEP40-EQUITY-RESEARCH-PACK-AND-V5-ACCEPTANCE.md) §40.0 | step37 “extension-feed-disabled-403”；step40 “extension-feed-pit-sync-ok” |
 
 ---
 

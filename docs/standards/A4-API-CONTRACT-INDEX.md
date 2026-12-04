@@ -88,7 +88,7 @@
 | `GET /saved-queries`、`POST /saved-queries`、`GET /saved-queries/{id}`、`PATCH /saved-queries/{id}`、`DELETE /saved-queries/{id}`、`POST /saved-queries/{id}/run` | `DATA_READ` / `VIEW_EDIT` | §04.9 |
 | `POST /ask`（可选 `context`，见 [10](../../plans/completed/v1-foundation-step00-14/10-STEP11-12-XBLUEVIEW-TWIN-DASHBOARD-EXPORT.md) §11.6）、`POST /ask/{turn_id}/feedback`、`GET /ask/sessions/{session_id}` | `DATA_READ` | §04.6、[02-STEP16](../../plans/completed/v2-ux-and-grounded-ai-step15-22/grounded-ai/02-STEP16-ONTOLOGY-GROUNDED-ASK-AND-CITATION-GUARD.md) §16.2 |
 | `POST /grounding-eval/run`、`GET /grounding-eval/runs` | `GUARD_ADMIN` \| `OPS_ADMIN` / `DATA_READ` | [02-STEP16](../../plans/completed/v2-ux-and-grounded-ai-step15-22/grounded-ai/02-STEP16-ONTOLOGY-GROUNDED-ASK-AND-CITATION-GUARD.md) §16.5 |
-| `GET /score-models`、`POST /score-models`、`GET /score-models/{id}`、`POST /score-models/{id}/promote` | `DATA_READ` / `DATA_ADMIN` | [02-STEP37](../../plans/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.0、§37.1 |
+| `GET /score-models`、`POST /score-models`、`GET /score-models/{id}`、`POST /score-models/{id}/promote` | `DATA_READ` / `DATA_ADMIN` | [02-STEP37](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.0、§37.1 |
 | `POST /transform/draft`、`PATCH /transform/{id}`、`POST /transform/{id}/apply`、`POST /transform/{id}/discard` | `DATA_SYNC` | §04.7 |
 | `GET /history` | `DATA_READ` | §04.9 |
 
@@ -144,7 +144,7 @@
 | `GET /scenarios/{id}/impacts`、`GET /scenarios/{id}/checkpoints`、`GET /scenarios/compare`（`?ids=&metrics=&briefing=`） | `DATA_READ` | §10.5、§10.7.2 |
 | `POST /ask` | `SIM_RUN` | §10.7.3 |
 | `POST /scenarios/{id}/decisions`、`GET /decisions/{id}`、`POST /decisions/{id}/rebase` | `SIM_RUN`（审批需 `SIM_APPLY`） | §10.8 |
-| `GET /replays`、`POST /replays`、`GET /replays/{id}`、`DELETE /replays/{id}`、`GET /replays/{id}/series` | `DATA_READ` / `SIM_RUN` | [01-STEP36](../../plans/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/01-STEP36-PANEL-REPLAY-KERNEL-AND-ASOF-GUARD.md) §36.2、[03-STEP38](../../plans/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/03-STEP38-PACK-RUNTIME-GOVERNANCE-AND-FLOW-OPS.md) §38.0 |
+| `GET /replays`、`POST /replays`、`GET /replays/{id}`、`DELETE /replays/{id}`、`GET /replays/{id}/series` | `DATA_READ` / `SIM_RUN` | [01-STEP36](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/01-STEP36-PANEL-REPLAY-KERNEL-AND-ASOF-GUARD.md) §36.2、[03-STEP38](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/03-STEP38-PACK-RUNTIME-GOVERNANCE-AND-FLOW-OPS.md) §38.0 |
 
 ## 9. xBlueView（`/api/xblueview`）
 
@@ -194,7 +194,7 @@
 | `GET /templates`、`GET /templates/{pack_id}`、`GET /templates/{pack_id}/preview`、`POST /templates/{pack_id}/plan`、`POST /templates/{pack_id}/install`、`GET /templates/installs`、`POST /templates/installs/{id}/apply`、`POST /templates/installs/{id}/uninstall` | `DATA_READ` / `OPS_ADMIN` | 14 / 19 | §14.5、[05-STEP19](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/05-STEP19-ONBOARDING-TEMPLATE-HUB-AND-APP-PACKAGING.md) §19.2 |
 | `POST /demo/{scenario}/load` | `OPS_ADMIN` | 14 | §14.6 |
 | `POST /demo/showcase/load` | `OPS_ADMIN` | 35 | [05-STEP35](../../plans/completed/v4-modeling-console-and-industry-worlds-step31-35/industry-worlds/05-STEP35-SHOWCASE-VECTOR-SEEDER-E2E-AND-ACCEPTANCE.md) §35.0 |
-| `GET /packs`、`PUT /packs/{pack_id}/state` | `DATA_READ` / `OPS_ADMIN` | 38 | [03-STEP38](../../plans/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/03-STEP38-PACK-RUNTIME-GOVERNANCE-AND-FLOW-OPS.md) §38.1 |
+| `GET /packs`、`PUT /packs/{pack_id}/state` | `DATA_READ` / `OPS_ADMIN` | 38 | [03-STEP38](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/03-STEP38-PACK-RUNTIME-GOVERNANCE-AND-FLOW-OPS.md) §38.1 |
 | `GET /work-items`、`POST /work-items`、`GET /work-items/{id}`、`PATCH /work-items/{id}`、`POST /work-items/{id}/comments` | `DATA_READ` / `FLOW_RUN` | 14 | §14.7 |
 
 ---
@@ -211,7 +211,7 @@
 | `POST /render/chart` | 12 | [10](../../plans/completed/v1-foundation-step00-14/10-STEP11-12-XBLUEVIEW-TWIN-DASHBOARD-EXPORT.md) §12.3 |
 | `POST /export/{format}` | 12 | §12.4 |
 | `POST /pii/analyze`、`POST /pii/anonymize` | 13 | [11](../../plans/completed/v1-foundation-step00-14/11-STEP13-AXGUARD-SECURITY-GOVERNANCE.md) §13.8.1 |
-| `POST /scoring/evaluate`、`POST /scoring/train` | 37 | [02-STEP37](../../plans/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.0、§37.1 |
+| `POST /scoring/evaluate`、`POST /scoring/train` | 37 | [02-STEP37](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.0、§37.1 |
 
 Core 调用 Sidecar 时附加请求头 `X-AxPoint-Internal-Token`、`X-AxPoint-Tenant`、`X-AxPoint-Timezone`、`traceparent`（A1 §6 第 5 条）。
 

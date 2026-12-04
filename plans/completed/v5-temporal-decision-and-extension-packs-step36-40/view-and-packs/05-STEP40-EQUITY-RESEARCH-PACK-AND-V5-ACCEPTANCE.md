@@ -2,7 +2,7 @@
 
 本步完成 Phase 5 的总装收官：将完整的 A 股多因子研究、市场阶段事前熔断、右侧突破跟踪、错期分槽模拟与实盘台账体系封装为**纯配置与扩展脚本驱动的可选扩展包 `cn_equity_research`**（100% 驱动 Step 36～39 构建的水平通用原语，零核心特化破例），预置在仓库内但**默认对所有租户不启用、不加载**；并通过全链路红队与端到端回归测试完成 104 项平台能力总验收。
 
-总览索引与工程约束见 [00-V5-MASTER-INDEX.md](../00-V5-MASTER-INDEX.md)、[IRON_RULES.md](../../../IRON_RULES.md)、[QUALITY_GATES_AND_VERIFICATION.md](../../../docs/QUALITY_GATES_AND_VERIFICATION.md) 与 [A7-REQUIREMENTS-TRACEABILITY.md](../../../docs/standards/A7-REQUIREMENTS-TRACEABILITY.md)。
+总览索引与工程约束见 [00-V5-MASTER-INDEX.md](../00-V5-MASTER-INDEX.md)、[IRON_RULES.md](../../../../IRON_RULES.md)、[QUALITY_GATES_AND_VERIFICATION.md](../../../../docs/QUALITY_GATES_AND_VERIFICATION.md) 与 [A7-REQUIREMENTS-TRACEABILITY.md](../../../../docs/standards/A7-REQUIREMENTS-TRACEABILITY.md)。
 
 ---
 

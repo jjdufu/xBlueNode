@@ -5,7 +5,7 @@
 2. **`TRAJECTORY_DRAWDOWN`（多基准状态阴影与水下回撤双窗图）**：上窗绘制主序列与多条参考基准累计曲线，自动将暂停/预警状态区间渲染为半透明背景色带；下窗同步缩放展示水下回撤深度；
 3. **`TableWidget` 声明式行内体检抽屉（`options.row_inspector`）与看板多页签沉浸运行态**：在任意数据表中点开行首箭头即可原地展开「基准合成公式条 + 左右双栏正负归因胶囊与特征贡献条 + 关联实体时序打点子图 + 快捷 `ActionSpec` 按钮」，配合 `?immersive=1` 呈现纯净多页签专业工作台。
 
-总览索引与工程约束见 [00-V5-MASTER-INDEX.md](../00-V5-MASTER-INDEX.md)、[IRON_RULES.md](../../../IRON_RULES.md) 与 [A1-CONVENTIONS-ENUMS-ROUTES.md](../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)。
+总览索引与工程约束见 [00-V5-MASTER-INDEX.md](../00-V5-MASTER-INDEX.md)、[IRON_RULES.md](../../../../IRON_RULES.md) 与 [A1-CONVENTIONS-ENUMS-ROUTES.md](../../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)。
 
 ---
 

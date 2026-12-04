@@ -1,20 +1,20 @@
 # xBlueNode / AxPoint Phase 5 实施总蓝图：通用时序决策底座与受控扩展包体系（Step 36～40）
 
-本文件是 `plans/v5-temporal-decision-and-extension-packs-step36-40/` 的**唯一总入口**，承接已完成归档的四期基线：
-- **Phase 1**（[Step 00～14](../completed/v1-foundation-step00-14/00-MASTER-INDEX.md)，迁移 `0001`～`0014`，能力项 `C01`～`C59`）
-- **Phase 2**（[Step 15～22](../completed/v2-ux-and-grounded-ai-step15-22/00-V2-MASTER-INDEX.md)，迁移 `0015`～`0019`，能力项 `C60`～`C75`）
-- **Phase 3**（[Step 23～30](../completed/v3-craft-and-world-runtime-step23-30/00-V3-MASTER-INDEX.md)，迁移 `0020`～`0024`，能力项 `C76`～`C92`）
-- **Phase 4**（[Step 31～35](../completed/v4-modeling-console-and-industry-worlds-step31-35/00-V4-MASTER-INDEX.md)，无新增迁移，能力项 `C93`～`C98`，基线版本 `v0.4.2`）
+本文件是 `plans/completed/v5-temporal-decision-and-extension-packs-step36-40/` 的**唯一总入口**，承接已完成归档的四期基线：
+- **Phase 1**（[Step 00～14](../v1-foundation-step00-14/00-MASTER-INDEX.md)，迁移 `0001`～`0014`，能力项 `C01`～`C59`）
+- **Phase 2**（[Step 15～22](../v2-ux-and-grounded-ai-step15-22/00-V2-MASTER-INDEX.md)，迁移 `0015`～`0019`，能力项 `C60`～`C75`）
+- **Phase 3**（[Step 23～30](../v3-craft-and-world-runtime-step23-30/00-V3-MASTER-INDEX.md)，迁移 `0020`～`0024`，能力项 `C76`～`C92`）
+- **Phase 4**（[Step 31～35](../v4-modeling-console-and-industry-worlds-step31-35/00-V4-MASTER-INDEX.md)，无新增迁移，能力项 `C93`～`C98`，基线版本 `v0.4.2`）
 
-本阶段严格坚守**「平台底座 100% 领域无关（Domain-Neutral）、垂直行业能力封装为预置可选扩展包」**的设计原则，零扩充 Rust Crate（严守 [A1](../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md) §1 锁定的 8 个核心 Crate），聚焦两大正交工程目标：
+本阶段严格坚守**「平台底座 100% 领域无关（Domain-Neutral）、垂直行业能力封装为预置可选扩展包」**的设计原则，零扩充 Rust Crate（严守 [A1](../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md) §1 锁定的 8 个核心 Crate），聚焦两大正交工程目标：
 1. **专项一：通用时序决策、截面评分与受约束面板回放水平底座（`core-primitives/`，Step 36～38）**；
 2. **专项二：高密度区间/回撤/行内体检视图原语与受控多因子研究扩展包（`view-and-packs/`，Step 39～40）**。
 
 常驻工程约束、三级门禁与多团队/多代理并发规约见：
-- [IRON_RULES.md](../../IRON_RULES.md)
-- [QUALITY_GATES_AND_VERIFICATION.md](../../docs/QUALITY_GATES_AND_VERIFICATION.md)
-- [MULTI_AGENT_TEAM_WORKFLOW.md](../../docs/MULTI_AGENT_TEAM_WORKFLOW.md)
-- [A1-CONVENTIONS-ENUMS-ROUTES.md](../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)
+- [IRON_RULES.md](../../../IRON_RULES.md)
+- [QUALITY_GATES_AND_VERIFICATION.md](../../../docs/QUALITY_GATES_AND_VERIFICATION.md)
+- [MULTI_AGENT_TEAM_WORKFLOW.md](../../../docs/MULTI_AGENT_TEAM_WORKFLOW.md)
+- [A1-CONVENTIONS-ENUMS-ROUTES.md](../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)
 
 ---
 
@@ -47,7 +47,7 @@
 2. **预置可选扩展包 `cn_equity_research` 与 Phase 5 全栈总装验收（Step 40）**：
    - 交付预置在 `templates/packs/cn_equity_research/` 与 `axpoint-parser/packs/cn_equity_research/` 的完整多因子量化研究扩展包（默认不启用、不自动加载；内置免费公开源通道与加密令牌高精度历史通道，另附离线确定性向量化测试种子器供 CI 门禁零外网验证）；
    - 完整覆盖 124 申万二级行业业务图（达成 `L4_CERTIFIED`）、21 行业合格池、6 状态量价两融事前熔断、200 分制双栏评分卡 + 60 步隔离带排序树（含固化主模型与月度自学习 `PROPOSED` 对照模型）、近 20 日右侧放量突破观察、`12格×5日` 滚动模拟与实盘台账 `ActionSpec`、`沪深300全收益 / 中证1000 / 21行业等权` 三重基准对照、`19:30` 零幻觉简评及 2 页 PDF 摘要出品；
-   - 将 [A7-REQUIREMENTS-TRACEABILITY.md](../../docs/standards/A7-REQUIREMENTS-TRACEABILITY.md) 扩充至 **`C01`～`C104`（104 项）与 `D01`～`D27`（27 类）**，跑通 `step36.sh`～`step40.sh` 与 `all.sh` 全绿验收。
+   - 将 [A7-REQUIREMENTS-TRACEABILITY.md](../../../docs/standards/A7-REQUIREMENTS-TRACEABILITY.md) 扩充至 **`C01`～`C104`（104 项）与 `D01`～`D27`（27 类）**，跑通 `step36.sh`～`step40.sh` 与 `all.sh` 全绿验收。
 
 ---
 
@@ -80,7 +80,7 @@ flowchart TD
     WT4 --> L24
 ```
 
-按 [MULTI_AGENT_TEAM_WORKFLOW.md](../../docs/MULTI_AGENT_TEAM_WORKFLOW.md) 规范，**L23 四条轨道物理写入集合互不相交**：
+按 [MULTI_AGENT_TEAM_WORKFLOW.md](../../../docs/MULTI_AGENT_TEAM_WORKFLOW.md) 规范，**L23 四条轨道物理写入集合互不相交**：
 
 | 阶段层 | 分支 / Worktree | 槽位与数据库 | 派发角色（`check-write-scope.sh`） | 独占写入边界（`ALLOWED_PATHS`） | 独立验收官 |
 | :--- | :--- | :--- | :--- | :--- | :--- |

@@ -4,7 +4,7 @@
 1. **`AxAnalytics` 安全 `ASOF JOIN` 时点关联守卫**：在 `DuckDbDialect` AST 校验器中放行向后时点连接（观测时刻 $\ge$ 生效/披露时刻）及横截面分位窗口函数，从语法根源消除低频事件对齐高频序列时的未来函数泄漏；
 2. **`AxSim` 第二模态 `PANEL_REPLAY`（通用受约束面板分槽回放内核）**：面向任意长周期多实体时间序列面板，多核并行推演受槽位数、轮换步长、最小分配粒度、分组配额上限、双向闭锁掩码、摩擦损耗、系统暂停状态与原位免摩擦续期约束的资源分配轨迹。
 
-总览索引与工程约束见 [00-V5-MASTER-INDEX.md](../00-V5-MASTER-INDEX.md)、[IRON_RULES.md](../../../IRON_RULES.md)、[API_CONTRACT.md](../../../docs/API_CONTRACT.md)、[A1-CONVENTIONS-ENUMS-ROUTES.md](../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md) 与 [A2-DATABASE-MIGRATIONS-INDEX.md](../../../docs/standards/A2-DATABASE-MIGRATIONS-INDEX.md)。
+总览索引与工程约束见 [00-V5-MASTER-INDEX.md](../00-V5-MASTER-INDEX.md)、[IRON_RULES.md](../../../../IRON_RULES.md)、[API_CONTRACT.md](../../../../docs/API_CONTRACT.md)、[A1-CONVENTIONS-ENUMS-ROUTES.md](../../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md) 与 [A2-DATABASE-MIGRATIONS-INDEX.md](../../../../docs/standards/A2-DATABASE-MIGRATIONS-INDEX.md)。
 
 ---
 
