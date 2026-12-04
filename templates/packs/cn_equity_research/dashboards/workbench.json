@@ -185,7 +185,7 @@
       "position": { "x": 12, "y": 4, "w": 12, "h": 7 },
       "data_source": {
         "kind": "SQL",
-        "sql": "SELECT n.node_key AS symbol, n.title AS security_name, json_extract_string(n.properties, '$.sector_name') AS sector_name, json_extract_string(n.properties, '$.breakout_state') AS breakout_state, ROUND(COALESCE(TRY_CAST(json_extract_string(n.metrics, '$.close_price') AS DOUBLE), 0.0), 2) AS close_price, ROUND(COALESCE(TRY_CAST(json_extract_string(n.metrics, '$.quality_score') AS DOUBLE), 0.0), 2) AS quality_score FROM ax.nodes n WHERE n.type_name = 'ListedSecurity' AND json_extract_string(n.properties, '$.is_watched') = 'true' ORDER BY quality_score DESC LIMIT 20"
+        "sql": "SELECT u.symbol, u.security_name, u.sector_name, c.breakout_state, ROUND(c.close_price, 2) AS close_price, ROUND(c.total_score, 2) AS quality_score FROM security_universe u JOIN eq_scored_candidates c ON u.symbol = c.symbol LEFT JOIN ax.nodes n ON n.type_name = 'ListedSecurity' AND n.node_key = u.symbol WHERE c.trade_date = (SELECT MAX(trade_date) FROM eq_scored_candidates) AND COALESCE(TRY_CAST(json_extract_string(n.properties, '$.is_watched') AS BOOLEAN), u.is_watched) = TRUE ORDER BY c.total_score DESC LIMIT 20"
       },
       "encoding": {},
       "options": {

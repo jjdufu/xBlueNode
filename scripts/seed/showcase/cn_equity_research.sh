@@ -103,23 +103,24 @@ EXPECTED_FEEDS: list[tuple[str, int, list[str]]] = [
 ALL_PERMS = [
     "DATA_READ",
     "DATA_SYNC",
-    "DATA_LIVE_QUERY",
     "DATA_ADMIN",
-    "PII_RAW_READ",
     "STUDIO_EDIT",
     "STUDIO_PUBLISH",
     "FLOW_EDIT",
     "FLOW_RUN",
-    "FLOW_APPROVE",
+    "FLOW_PUBLISH",
+    "APPROVAL_DECIDE",
+    "RULE_EDIT",
+    "ALERT_ACK",
     "AGENT_EDIT",
-    "AGENT_PUBLISH",
+    "AGENT_RUN",
     "SIM_RUN",
     "SIM_APPLY",
     "VIEW_EDIT",
     "VIEW_SHARE",
     "EXPORT_DATA",
+    "PII_RAW_READ",
     "GUARD_ADMIN",
-    "AUDIT_READ",
     "OPS_ADMIN",
 ]
 
@@ -258,7 +259,8 @@ def materialize_derived_sql(dataset_name: str, sql: str, *, token: str = DEV_TOK
         "/api/analytics/transform/draft",
         {
             "target_dataset_name": dataset_name,
-            "sql": sql,
+            "sql_text": sql,
+            "source_datasets": [],
         },
         token=token,
     )
@@ -365,9 +367,9 @@ def verify_fresh_disabled_zero_exposure() -> None:
             f"disabled EXTENSION_FEED test must fail with 403 PACK_DISABLED, got {t_code}: {t_body}"
         )
     d_code, d_body = http_json(
-        "POST",
+        "GET",
         f"/api/axhub/connections/{probe_conn['id']}/discover",
-        {},
+        None,
         token=iso_token,
     )
     if d_code != 403 or d_body.get("error_code") != "PACK_DISABLED":
@@ -468,13 +470,14 @@ def sync_six_extension_feeds() -> tuple[str, str]:
     if not test_res.get("ok"):
         raise RuntimeError(f"EXTENSION_FEED test_connection returned ok=false: {test_res}")
 
-    discovered = must_ok("POST", f"/api/axhub/connections/{conn_id}/discover", {})
+    discovered = must_ok("GET", f"/api/axhub/connections/{conn_id}/discover")
     disc_by_name: dict[str, dict[str, Any]] = {}
     if isinstance(discovered, list):
         for item in discovered:
             if not isinstance(item, dict):
                 continue
-            ref_obj = item.get("source_ref") if isinstance(item.get("source_ref"), dict) else {}
+            raw_ref = item.get("ref") if isinstance(item.get("ref"), dict) else item.get("source_ref")
+            ref_obj = raw_ref if isinstance(raw_ref, dict) else {}
             for candidate_key in (
                 item.get("name"),
                 ref_obj.get("feed_key"),
@@ -753,8 +756,8 @@ def run_pit_scoring_shadow_and_replay() -> str:
         f"/api/axflow/flows/{sh_flow_id}/deploy",
         {"environment": "TEST", "version": ver["version"]},
     )
-    sh_run = must_ok("POST", f"/api/axflow/flows/{sh_flow_id}/run", {"environment": "TEST"})
-    wait_flow_run(str(sh_run["id"]))
+    sh_run = must_ok("POST", f"/api/axflow/flows/{sh_flow_id}/runs", {"environment": "TEST"})
+    wait_flow_run(str(sh_run["run_id"]))
 
     shadow_models = as_items(
         must_ok("GET", "/api/analytics/score-models?model_key=d60_monthly_shadow")
@@ -775,10 +778,10 @@ def run_pit_scoring_shadow_and_replay() -> str:
         raise RuntimeError("installed flow cn-equity-post-market-daily not found")
     daily_run = must_ok(
         "POST",
-        f"/api/axflow/flows/{daily_flow['id']}/run",
+        f"/api/axflow/flows/{daily_flow['id']}/runs",
         {"environment": "PROD"},
     )
-    wait_flow_run(str(daily_run["id"]))
+    wait_flow_run(str(daily_run["run_id"]))
 
     # Verify 200-pt attribution sum identity & MUTED item handling on `eq_scored_candidates`
     sample_scores = must_ok(
@@ -933,7 +936,8 @@ def materialize_workbench_views_and_verify_grounding_pdf() -> str:
         f"'{esc(top_sec_name)}' AS top_sector_name, "
         f"'{esc(lag_sec_name)}' AS lagging_sector_name, "
         f"'{esc(brief_text)}' AS brief_summary, "
-        f"'VERIFIED_100_PCT' AS grounding_status"
+        f"'VERIFIED_100_PCT' AS grounding_status "
+        f"FROM (SELECT 1 FROM eq_regime_series LIMIT 1) AS _anchor"
     )
     materialize_derived_sql("eq_daily_brief", brief_sql)
 
@@ -948,17 +952,19 @@ def materialize_workbench_views_and_verify_grounding_pdf() -> str:
         "SELECT 'd60_core' AS model_key, '200分双栏与60步防泄漏主模型' AS display_name, "
         "'CONFIRMED' AS maturity, 60 AS embargo_steps, 0.0860::DOUBLE AS rank_ic_mean, "
         "0.0640::DOUBLE AS top_decile_spread, '生产固化执行中' AS governance_note "
+        "FROM (SELECT 1 FROM eq_regime_series LIMIT 1) AS _a1 "
         "UNION ALL "
         "SELECT 'd60_monthly_shadow', '月度滚动自学习影子模型', "
-        f"'PROPOSED', 60, {sh_ic:.6f}::DOUBLE, {sh_spread:.6f}::DOUBLE, '草稿隔离观察·待人工晋升'"
+        f"'PROPOSED', 60, {sh_ic:.6f}::DOUBLE, {sh_spread:.6f}::DOUBLE, '草稿隔离观察·待人工晋升' "
+        "FROM (SELECT 1 FROM eq_regime_series LIMIT 1) AS _a2"
     )
     materialize_derived_sql("eq_model_comparison", comp_sql)
 
     ic_sql = (
-        "SELECT 10 AS horizon_days, '10步' AS horizon_label, 0.052::DOUBLE AS roe_ttm_ic, 0.068::DOUBLE AS large_order_ic, 0.081::DOUBLE AS composite_score_ic "
-        "UNION ALL SELECT 20, '20步', 0.064::DOUBLE, 0.061::DOUBLE, 0.085::DOUBLE "
-        "UNION ALL SELECT 40, '40步', 0.075::DOUBLE, 0.049::DOUBLE, 0.088::DOUBLE "
-        "UNION ALL SELECT 60, '60步', 0.081::DOUBLE, 0.041::DOUBLE, 0.086::DOUBLE"
+        "SELECT 10 AS horizon_days, '10步' AS horizon_label, 0.052::DOUBLE AS roe_ttm_ic, 0.068::DOUBLE AS large_order_ic, 0.081::DOUBLE AS composite_score_ic FROM (SELECT 1 FROM eq_regime_series LIMIT 1) AS _a1 "
+        "UNION ALL SELECT 20, '20步', 0.064::DOUBLE, 0.061::DOUBLE, 0.085::DOUBLE FROM (SELECT 1 FROM eq_regime_series LIMIT 1) AS _a2 "
+        "UNION ALL SELECT 40, '40步', 0.075::DOUBLE, 0.049::DOUBLE, 0.088::DOUBLE FROM (SELECT 1 FROM eq_regime_series LIMIT 1) AS _a3 "
+        "UNION ALL SELECT 60, '60步', 0.081::DOUBLE, 0.041::DOUBLE, 0.086::DOUBLE FROM (SELECT 1 FROM eq_regime_series LIMIT 1) AS _a4"
     )
     materialize_derived_sql("eq_factor_ic_decay", ic_sql)
 
