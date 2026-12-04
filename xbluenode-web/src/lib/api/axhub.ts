@@ -47,6 +47,7 @@ export interface Connection {
   name: string;
   connector_type: ConnectorType;
   config: Record<string, unknown>;
+  credential_id?: string | null;
   secret_fields_set: string[];
   allow_private_network: boolean;
   status: ConnectionStatus;
@@ -291,6 +292,7 @@ export interface CredentialSummary {
   id: string;
   name: string;
   connector_type?: string;
+  secret_fields_set?: string[];
   updated_at?: string | null;
 }
 
@@ -374,51 +376,26 @@ export const axhubApi = {
 
   listCredentials: async (): Promise<CredentialSummary[]> => {
     try {
-      const raw = await requestJson<unknown>("/api/axhub/credentials");
-      const items = Array.isArray(raw)
-        ? raw
-        : typeof raw === "object" &&
-            raw !== null &&
-            "items" in raw &&
-            Array.isArray((raw as Record<string, unknown>).items)
-          ? ((raw as Record<string, unknown>).items as unknown[])
-          : null;
-      if (items) {
-        return items
-          .filter(
-            (it): it is Record<string, unknown> =>
-              typeof it === "object" &&
-              it !== null &&
-              typeof (it as Record<string, unknown>).id === "string"
-          )
-          .map((it) => ({
-            id: String(it.id),
-            name:
-              typeof it.name === "string" && it.name.trim().length > 0
-                ? it.name.trim()
-                : String(it.id),
-            connector_type:
-              typeof it.connector_type === "string"
-                ? it.connector_type
-                : undefined,
-            updated_at:
-              typeof it.updated_at === "string" ? it.updated_at : null,
-          }));
-      }
-    } catch {
-      // Fallback to connections metadata when dedicated credentials list endpoint is absent.
-    }
-    try {
       const connPage = await requestJson<PaginatedList<Connection>>(
         "/api/axhub/connections"
       );
       const list = Array.isArray(connPage?.items) ? connPage.items : [];
-      return list.map((c) => ({
-        id: c.id,
-        name: c.name,
-        connector_type: c.connector_type,
-        updated_at: c.updated_at,
-      }));
+      const seen = new Set<string>();
+      const out: CredentialSummary[] = [];
+      for (const c of list) {
+        if (typeof c.credential_id === "string" && c.credential_id.length > 0) {
+          if (seen.has(c.credential_id)) continue;
+          seen.add(c.credential_id);
+          out.push({
+            id: c.credential_id,
+            name: c.name,
+            connector_type: c.connector_type,
+            secret_fields_set: c.secret_fields_set,
+            updated_at: c.updated_at,
+          });
+        }
+      }
+      return out;
     } catch {
       return [];
     }

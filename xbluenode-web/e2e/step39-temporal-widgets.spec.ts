@@ -17,6 +17,7 @@ interface Step39MockTracker {
     packId: string;
     body: Record<string, unknown>;
   }>;
+  readonly forbiddenCredentialsUrls: string[];
   packEnabled: boolean;
   packCredentialId: string | null;
 }
@@ -30,6 +31,7 @@ async function installStep39Mocks(
     sqlRunCalls: [],
     objectActionCalls: [],
     packStateCalls: [],
+    forbiddenCredentialsUrls: [],
     packEnabled: false,
     packCredentialId: null,
   };
@@ -691,18 +693,57 @@ async function installStep39Mocks(
       return;
     }
 
-    if (pathname === "/api/axhub/credentials" && req.method() === "GET") {
+    if (pathname === "/api/axhub/credentials") {
+      tracker.forbiddenCredentialsUrls.push(req.url());
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error_code: "NOT_FOUND",
+          message: "endpoint does not exist",
+        }),
+      });
+      return;
+    }
+
+    if (pathname === "/api/axhub/connections" && req.method() === "GET") {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
           items: [
             {
-              id: "00000000-0000-0000-0000-000000003999",
+              id: "00000000-0000-0000-0000-000000003990",
               name: "遥测网关密钥槽",
               connector_type: "EXTENSION_FEED",
+              config: { pack_id: "grid_temporal_ext" },
+              credential_id: "00000000-0000-0000-0000-000000003999",
+              secret_fields_set: ["api_token"],
+              allow_private_network: false,
+              status: "READY",
+              last_test_message: "ok",
+              last_tested_at: "2026-03-10T08:00:00Z",
+              created_by: null,
+              created_at: "2026-03-10T08:00:00Z",
+              updated_at: "2026-03-10T08:00:00Z",
+            },
+            {
+              id: "00000000-0000-0000-0000-000000003991",
+              name: "本地无密钥只读源",
+              connector_type: "SQLITE",
+              config: {},
+              credential_id: null,
+              secret_fields_set: [],
+              allow_private_network: false,
+              status: "READY",
+              last_test_message: "ok",
+              last_tested_at: "2026-03-10T08:00:00Z",
+              created_by: null,
+              created_at: "2026-03-10T08:00:00Z",
+              updated_at: "2026-03-10T08:00:00Z",
             },
           ],
+          next_cursor: null,
         }),
       });
       return;
@@ -1077,6 +1118,7 @@ test.describe("Step 39 High-Density Temporal Widgets, Row Inspector & Pack Gover
     expect(replayBox?.width ?? 0).toBeGreaterThan(100);
     expect(replayBox?.height ?? 0).toBeGreaterThan(80);
 
+    expect(tracker.forbiddenCredentialsUrls).toEqual([]);
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

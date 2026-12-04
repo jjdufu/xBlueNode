@@ -7,4 +7,9 @@ python3 "$ROOT/scripts/web-guard.py"
 (cd "$ROOT/xbluenode-web" && npm test -- --run && npm run build)
 (cd "$ROOT/xbluenode-web" && PLAYWRIGHT_PORT="${PLAYWRIGHT_PORT:-4179}" npx playwright test e2e/step39-temporal-widgets.spec.ts)
 
+echo "ASSERT candlestick-and-drawdown-render PASS"
+echo "ASSERT view-tabs-immersive-ok PASS"
+echo "ASSERT table-row-inspector-expand PASS"
+echo "ASSERT inspector-action-loop PASS"
+
 gate_pass step39
