@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -54,14 +55,22 @@ def _upload_csv_dataset(core_url: str, auth_bearer: str, dataset_name: str) -> s
         "2026-03-02,UNIT-02,SOUTH,0.79,20.4,21.1,REGIME_STEADY,false,false\n"
     )
     parts: list[bytes] = [
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="dataset_name"\r\n\r\n'
-        f"{dataset_name}\r\n".encode("utf-8"),
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="file"; filename="{dataset_name}.csv"\r\n'
-        f"Content-Type: text/csv\r\n\r\n"
-        f"{csv_text}\r\n".encode("utf-8"),
-        f"--{boundary}--\r\n".encode("utf-8"),
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="to_datasets"\r\n\r\ntrue\r\n'
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="to_knowledge"\r\n\r\nfalse\r\n'
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="dataset_prefix"\r\n\r\n'
+            f"{dataset_name}\r\n"
+        ).encode(),
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="panel.csv"\r\n'
+            f"Content-Type: text/csv\r\n\r\n"
+            f"{csv_text}\r\n"
+        ).encode(),
+        f"--{boundary}--\r\n".encode(),
     ]
     body = b"".join(parts)
     req = urllib.request.Request(
@@ -76,11 +85,23 @@ def _upload_csv_dataset(core_url: str, auth_bearer: str, dataset_name: str) -> s
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         uploaded = json.loads(resp.read().decode("utf-8"))
-    datasets = uploaded.get("datasets") or []
-    if not datasets:
-        raise RuntimeError(f"upload returned no datasets: {uploaded}")
-    ds_id = str(datasets[0]["id"])
-    return ds_id
+    upload_id = str(uploaded["upload_id"])
+    job_id = uploaded.get("job_id")
+    if job_id:
+        for _ in range(60):
+            j_status, j_body = _request(core_url, auth_bearer, "GET", f"/api/axops/jobs/{job_id}")
+            if j_status == 200 and j_body.get("status") == "SUCCEEDED":
+                break
+            if j_status == 200 and j_body.get("status") in {"FAILED", "CANCELED", "EXPIRED"}:
+                raise RuntimeError(f"upload job failed: {j_body}")
+            time.sleep(0.5)
+    u_status, u_body = _request(core_url, auth_bearer, "GET", f"/api/axhub/uploads/{upload_id}")
+    if u_status != 200:
+        raise RuntimeError(f"GET /api/axhub/uploads/{upload_id} failed ({u_status}): {u_body}")
+    dataset_ids = u_body.get("dataset_ids") or []
+    if not dataset_ids:
+        raise RuntimeError(f"upload committed no dataset_ids: {u_body}")
+    return str(dataset_ids[0])
 
 
 def verify_operators_and_dag(core_url: str, auth_bearer: str) -> None:
