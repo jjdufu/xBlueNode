@@ -598,38 +598,37 @@ def _build_macro_regime_spine(
     limit_down = np.zeros(n_obs, dtype=np.int64)
     broken_limit = np.zeros(n_obs, dtype=np.int64)
 
-    # 9 macro windows across 260 trading dates covering all 6 discrete market states:
-    # - Mid-history steps 110..134 (25 steps) and 200..219 (20 steps) hit NEUTRAL_WAIT (中性观望)
-    # - Latest steps 245..259 hit constructive active recovery/bullish state (放量偏强 / 温和回暖)
+    # 8 macro windows across 260 trading dates covering all 6 discrete market states:
+    # - turnover_vs_ma20 is centered around 1.0 (turnover / MA20 ratio in 0.76..1.34)
+    # - Mid-history steps 110..134 (25 steps >= 15) hit NEUTRAL_STANDBY (中性观望, halt)
+    # - Latest steps 232..259 hit constructive STRONG_SURGE (放量偏强, allow_new_entries=True)
     windows: tuple[tuple[int, int, float, float, float, float, float, int, int, int], ...] = (
         # (start, end_excl, daily_drift, to_ma20, ma20_ratio, broken_ratio, margin_roc, up, dn, brk)
-        (0, 40, 0.0016, 0.08, 0.61, 0.16, 0.020, 56, 6, 11),  # 温和回暖
-        (40, 80, 0.0034, 0.28, 0.78, 0.12, 0.052, 96, 3, 13),  # 放量偏强
-        (80, 110, 0.0002, 0.34, 0.54, 0.42, 0.024, 48, 19, 35),  # 放量谨慎
-        (110, 135, 0.0000, -0.01, 0.45, 0.27, -0.001, 26, 11, 10),  # 中性观望 (25 steps >= 15)
-        (135, 165, -0.0032, 0.22, 0.29, 0.39, -0.032, 21, 48, 14),  # 弱势放量
-        (165, 200, -0.0018, -0.24, 0.24, 0.31, -0.044, 17, 29, 8),  # 弱势缩量
-        (200, 220, 0.0000, -0.01, 0.46, 0.26, -0.001, 28, 10, 10),  # 中性观望 (20 steps >= 15)
-        (220, 245, 0.0019, 0.10, 0.63, 0.16, 0.022, 62, 5, 12),  # 温和回暖
-        (245, 260, 0.0028, 0.23, 0.73, 0.13, 0.038, 84, 4, 13),  # 放量偏强 / 温和回暖 (latest!)
+        (0, 40, 0.0016, 1.03, 0.56, 0.16, 0.018, 56, 6, 11),  # 温和回暖 (MILD_RECOVERY)
+        (40, 80, 0.0034, 1.25, 0.76, 0.12, 0.052, 96, 3, 13),  # 放量偏强 (STRONG_SURGE)
+        (80, 110, 0.0002, 1.28, 0.53, 0.41, 0.024, 48, 19, 35),  # 放量谨慎 (SURGE_CAUTIOUS)
+        (110, 135, -0.0028, 0.90, 0.27, 0.28, -0.032, 18, 34, 10),  # 中性观望 (NEUTRAL_STANDBY)
+        (135, 165, -0.0014, 1.11, 0.395, 0.24, -0.018, 24, 28, 12),  # 弱势放量 (WEAK_HIGH_VOL)
+        (165, 200, -0.0012, 0.82, 0.400, 0.22, -0.022, 19, 22, 8),  # 弱势缩量 (WEAK_LOW_VOL)
+        (200, 232, 0.0018, 1.04, 0.57, 0.16, 0.020, 60, 5, 11),  # 温和回暖 (MILD_RECOVERY)
+        (232, 260, 0.0029, 1.24, 0.74, 0.13, 0.038, 84, 4, 13),  # 放量偏强 (STRONG_SURGE)
     )
 
     for w_start, w_end, drift, to_v, ma_r, brk_r, m_roc, u_cnt, d_cnt, b_cnt in windows:
         span = w_end - w_start
         obs_slice = slice(warmup_steps + w_start, warmup_steps + w_end)
-        is_neutral = abs(drift) < 1e-9
-        noise_scale = 0.0012 if is_neutral else 0.0048
-        mkt_ret[obs_slice] = drift + rng.normal(0.0, noise_scale, size=span)
+        mkt_ret[obs_slice] = drift + rng.normal(0.0, 0.0042, size=span)
 
-        ind_scale = 0.006 if is_neutral else 0.018
-        turnover_vs_ma20[w_start:w_end] = to_v + rng.normal(0.0, ind_scale, size=span)
+        turnover_vs_ma20[w_start:w_end] = np.clip(
+            to_v + rng.normal(0.0, 0.022, size=span), 0.76, 1.34
+        )
         ma20_above_ratio[w_start:w_end] = np.clip(
-            ma_r + rng.normal(0.0, ind_scale * 0.8, size=span), 0.08, 0.94
+            ma_r + rng.normal(0.0, 0.012, size=span), 0.08, 0.94
         )
         broken_limit_ratio[w_start:w_end] = np.clip(
-            brk_r + rng.normal(0.0, ind_scale * 0.7, size=span), 0.04, 0.65
+            brk_r + rng.normal(0.0, 0.012, size=span), 0.04, 0.65
         )
-        margin_roc_lag1[w_start:w_end] = m_roc + rng.normal(0.0, ind_scale * 0.4, size=span)
+        margin_roc_lag1[w_start:w_end] = m_roc + rng.normal(0.0, 0.004, size=span)
         limit_up[w_start:w_end] = np.maximum(
             1, u_cnt + rng.integers(-4, 5, size=span, dtype=np.int64)
         )
@@ -639,6 +638,20 @@ def _build_macro_regime_spine(
         broken_limit[w_start:w_end] = np.maximum(
             1, b_cnt + rng.integers(-2, 3, size=span, dtype=np.int64)
         )
+
+    # Keep regime boundary bands crisp across NEUTRAL_STANDBY / WEAK_HIGH_VOL / WEAK_LOW_VOL
+    ma20_above_ratio[110:135] = np.clip(ma20_above_ratio[110:135], 0.18, 0.33)
+    turnover_vs_ma20[110:135] = np.clip(turnover_vs_ma20[110:135], 0.80, 1.02)
+    margin_roc_lag1[110:135] = np.clip(margin_roc_lag1[110:135], -0.055, -0.018)
+
+    ma20_above_ratio[135:165] = np.clip(ma20_above_ratio[135:165], 0.37, 0.415)
+    turnover_vs_ma20[135:165] = np.clip(turnover_vs_ma20[135:165], 1.06, 1.16)
+
+    ma20_above_ratio[165:200] = np.clip(ma20_above_ratio[165:200], 0.37, 0.43)
+    turnover_vs_ma20[165:200] = np.clip(turnover_vs_ma20[165:200], 0.76, 0.89)
+
+    ma20_above_ratio[232:260] = np.clip(ma20_above_ratio[232:260], 0.66, 0.84)
+    turnover_vs_ma20[232:260] = np.clip(turnover_vs_ma20[232:260], 1.16, 1.32)
 
     mkt_ret[warmup_steps + n_obs :] = 0.0012 + rng.normal(
         0.0, 0.0045, size=total_steps - (warmup_steps + n_obs)
@@ -650,9 +663,11 @@ def _build_macro_regime_spine(
     med_ret_5d = idx_levels_all[obs_idx] / idx_levels_all[obs_idx - 5] - 1.0
     med_ret_20d = idx_levels_all[obs_idx] / idx_levels_all[obs_idx - 20] - 1.0
     med_ret_60d = idx_levels_all[obs_idx] / idx_levels_all[obs_idx - 60] - 1.0
-    for n_s, n_e in ((110, 135), (200, 220)):
-        med_ret_5d[n_s:n_e] = rng.normal(0.0, 0.0018, size=n_e - n_s)
-        med_ret_20d[n_s:n_e] = rng.normal(-0.001, 0.0025, size=n_e - n_s)
+
+    # Anchor 20d median returns in STRONG_SURGE and NEUTRAL_STANDBY windows
+    med_ret_20d[40:80] = np.maximum(med_ret_20d[40:80], 0.028)
+    med_ret_20d[110:135] = np.minimum(med_ret_20d[110:135], -0.032)
+    med_ret_20d[232:260] = np.maximum(med_ret_20d[232:260], 0.028)
 
     return _MacroSpine(
         mkt_ret_all=mkt_ret,
@@ -844,7 +859,8 @@ def _generate_seed_bundle_uncached(seed: int) -> dict[str, pa.Table]:
                 prof_v = -0.48 + float(rng.normal(0.0, 0.06))
                 ocf_v = 0.32 + float(rng.normal(0.0, 0.08))
                 gm_v = 0.54 + float(rng.normal(0.0, 0.03))
-                pe_v: float | None = None
+                # Entity 75 -> None (null mute), Entity 80 -> -0.15 (<= 0 expr mute)
+                pe_v: float | None = None if i == 75 else -0.15
                 debt_v = 0.71 + float(rng.normal(0.0, 0.03))
             else:
                 roe_v = float(
@@ -859,8 +875,8 @@ def _generate_seed_bundle_uncached(seed: int) -> dict[str, pa.Table]:
                 ocf_v = float(np.clip(0.98 + 0.280 * q_i + rng.normal(0.0, 0.06), 0.35, 1.85))
                 gm_v = float(np.clip(0.77 + 0.115 * q_i + rng.normal(0.0, 0.02), 0.48, 0.98))
                 pe_v = round(
-                    float(np.clip(50.0 - 21.0 * q_i + rng.normal(0.0, 6.5), 4.0, 97.5)),
-                    2,
+                    float(np.clip(0.50 - 0.21 * q_i + rng.normal(0.0, 0.065), 0.04, 0.975)),
+                    4,
                 )
                 debt_v = float(np.clip(0.44 - 0.115 * q_i + rng.normal(0.0, 0.025), 0.12, 0.76))
 
@@ -942,7 +958,8 @@ def _generate_seed_bundle_uncached(seed: int) -> dict[str, pa.Table]:
     beta_vec = np.where(np.arange(n_symbols) < 84, 1.05, 0.92) + rng.normal(
         0.0, 0.08, size=n_symbols
     )
-    idio_noise = rng.normal(0.0, 0.0135, size=(total_steps, n_symbols))
+    idio_vol_vec = np.clip(0.024 - 0.008 * alpha_q, 0.012, 0.044)
+    idio_noise = rng.normal(0.0, 1.0, size=(total_steps, n_symbols)) * idio_vol_vec[None, :]
 
     ret_all[0] = rng.normal(0.0005, 0.010, size=n_symbols)
     ret_all[1:] = (
@@ -1044,9 +1061,9 @@ def _generate_seed_bundle_uncached(seed: int) -> dict[str, pa.Table]:
     rs = avg_gain / np.maximum(avg_loss, 1e-9)
     rsi_12_obs = np.clip(100.0 - (100.0 / (1.0 + rs)), 2.0, 98.0)
 
-    # 20d annualized volatility
+    # 20d daily return volatility (0.010..0.055 scale matching d60_core >= 0.038 penalty band)
     ret_win_20 = sliding_window_view(ret_all[obs_s - 19 : obs_e], 20, axis=0)  # (n_obs, 120, 20)
-    volatility_20d_obs = np.clip(ret_win_20.std(axis=-1) * np.sqrt(252.0), 0.10, 0.85)
+    volatility_20d_obs = np.clip(ret_win_20.std(axis=-1), 0.010, 0.055)
 
     # Volume ratio (vol[t] / mean(vol[t-5..t-1])) and 5d pullback volume ratio
     vol_prev5 = _rolling_mean_2d(vol_all[obs_s - 5 : obs_e - 1], 5)
@@ -1060,7 +1077,7 @@ def _generate_seed_bundle_uncached(seed: int) -> dict[str, pa.Table]:
 
     turnover_obs = np.clip(
         0.026 * (vol_obs / base_vol_lots[None, :])
-        + np.clip(0.004 * turnover_vs_ma20[:, None], -0.008, 0.015),
+        + np.clip(0.012 * (turnover_vs_ma20[:, None] - 1.0), -0.008, 0.015),
         0.003,
         0.18,
     )
@@ -1117,9 +1134,9 @@ def _generate_seed_bundle_uncached(seed: int) -> dict[str, pa.Table]:
     )
 
     breakout_arr = np.full((n_obs, n_symbols), "NONE", dtype=object)
-    breakout_arr[pullback_hold_mask] = "PULLBACK_HOLD"
-    breakout_arr[first_brk_mask] = "FIRST_BREAKOUT"
-    breakout_arr[new_high_mask] = "NEW_HIGH"
+    breakout_arr[pullback_hold_mask] = "回踩守稳"
+    breakout_arr[first_brk_mask] = "首日突破"
+    breakout_arr[new_high_mask] = "连创新高"
 
     # Tradable mask (~98.8% True, historical halts, clean core tradable on latest step)
     tradable_obs = rng.random(size=(n_obs, n_symbols)) > 0.012

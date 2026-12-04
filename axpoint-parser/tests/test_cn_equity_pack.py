@@ -202,17 +202,19 @@ def test_offline_seed_speed_determinism_and_all_six_feed_invariants() -> None:
         assert 25 <= lag_days <= 90, f"unexpected disclosure lag {lag_days}d ({rp_s} -> {ann_s})"
 
     pe_vals = pit_tbl["pe_sector_pct"].to_pylist()
-    null_pe_symbols = {
+    muted_pe_symbols = {
         sym
         for sym, pe in zip(pit_tbl["symbol"].to_pylist(), pe_vals, strict=True)
-        if pe is None
+        if pe is None or pe <= 0.0
     }
-    assert len(null_pe_symbols) == 2
+    assert len(muted_pe_symbols) == 2
+    assert any(pe is None for pe in pe_vals)
+    assert any(pe is not None and pe <= 0.0 for pe in pe_vals)
     for pe in pe_vals:
-        if pe is not None:
-            assert 0.0 <= pe <= 100.0
+        if pe is not None and pe > 0.0:
+            assert 0.04 <= pe <= 0.975
 
-    # Verify CompositeScorecardSpec genuinely mutes null pe_sector_pct on loss-making entities
+    # Verify CompositeScorecardSpec mutes null and <= 0 pe_sector_pct per d60_core.json
     pit_pl = pl.from_arrow(pit_tbl)
     assert isinstance(pit_pl, pl.DataFrame)
     sc_spec = CompositeScorecardSpec(
@@ -222,30 +224,30 @@ def test_offline_seed_speed_determinism_and_all_six_feed_invariants() -> None:
         max_score=200.0,
         groups=[
             ScorecardGroupSpec(
-                group_key="fundamentals",
+                group_key="fundamental_valuation",
                 title_zh="基本面与估值",
-                title_en="Fundamentals",
+                title_en="Fundamentals & Valuation",
                 items=[
                     RuleBucketSpec(
-                        key="roe_strong",
-                        label_zh="高ROE",
-                        label_en="High ROE",
+                        key="roe_ttm",
+                        label_zh="净资产收益率(TTM)",
+                        label_en="ROE TTM",
                         expr_kind="RANGE",
                         source_col="roe_ttm",
-                        low=0.15,
-                        high=1.0,
-                        points=25.0,
+                        low=0.12,
+                        points=12.0,
                     ),
                     RuleBucketSpec(
-                        key="pe_attractive",
-                        label_zh="估值合理分位",
-                        label_en="Attractive Sector PE",
+                        key="pe_sector_pct",
+                        label_zh="行业内估值分位",
+                        label_en="Sector PE Percentile",
                         expr_kind="RANGE",
                         source_col="pe_sector_pct",
-                        low=0.0,
-                        high=45.0,
-                        points=20.0,
+                        low=0.0001,
+                        high=0.55,
+                        points=8.0,
                         mute_when_null=True,
+                        muted_when_expr="pe_sector_pct <= 0",
                     ),
                 ],
             )
@@ -257,15 +259,15 @@ def test_offline_seed_speed_determinism_and_all_six_feed_invariants() -> None:
         time_col="report_period",
         entity_col="symbol",
     )
-    loss_rows = sc_res.df.filter(pl.col("symbol").is_in(list(null_pe_symbols)))
+    loss_rows = sc_res.df.filter(pl.col("symbol").is_in(list(muted_pe_symbols)))
     assert loss_rows.height == 12
     for b_json in loss_rows["attribution_json"].to_list():
         parsed_bd = orjson.loads(b_json)
         by_key = {it["key"]: it for it in parsed_bd["items"]}
-        assert by_key["pe_attractive"]["status"] == "MUTED"
-        assert by_key["pe_attractive"]["points"] == 0.0
+        assert by_key["pe_sector_pct"]["status"] == "MUTED"
+        assert by_key["pe_sector_pct"]["points"] == 0.0
 
-    # 4) equity_daily_bars: 31,200 rows, sorted ascending, OHLC & RSI invariants, breakouts
+    # 4) equity_daily_bars: 31,200 rows, sorted ascending, OHLC/RSI/vol_20d & Chinese breakouts
     bars_tbl = feeds_a[FEED_EQUITY_DAILY_BARS]
     assert bars_tbl.num_rows == 31_200
     bar_dates = bars_tbl["trade_date"].to_pylist()
@@ -279,6 +281,7 @@ def test_offline_seed_speed_determinism_and_all_six_feed_invariants() -> None:
     close_np = bars_tbl["close_price"].to_numpy(zero_copy_only=False)
     vol_np = bars_tbl["volume_lots"].to_numpy(zero_copy_only=False)
     rsi_np = bars_tbl["rsi_12"].to_numpy(zero_copy_only=False)
+    vol20_np = bars_tbl["volatility_20d"].to_numpy(zero_copy_only=False)
 
     assert bool(np.all(open_np > 0.0))
     assert bool(np.all(close_np > 0.0))
@@ -287,6 +290,9 @@ def test_offline_seed_speed_determinism_and_all_six_feed_invariants() -> None:
     assert bool(np.all(high_np >= np.maximum(open_np, close_np)))
     assert bool(np.all(vol_np >= 0.0))
     assert bool(np.all((rsi_np >= 0.0) & (rsi_np <= 100.0)))
+    assert bool(np.all((vol20_np >= 0.010) & (vol20_np <= 0.055)))
+    assert bool(np.any(vol20_np >= 0.038))
+    assert bool(np.any(vol20_np < 0.030))
 
     bars_pl = pl.from_arrow(bars_tbl)
     assert isinstance(bars_pl, pl.DataFrame)
@@ -294,54 +300,58 @@ def test_offline_seed_speed_determinism_and_all_six_feed_invariants() -> None:
     latest_core_breakouts = bars_pl.filter(
         (pl.col("trade_date") == latest_date)
         & (pl.col("in_core_pool") == True)  # noqa: E712
-        & pl.col("breakout_state").is_in(["FIRST_BREAKOUT", "NEW_HIGH", "PULLBACK_HOLD"])
+        & pl.col("breakout_state").is_in(["首日突破", "连创新高", "回踩守稳"])
     )
     assert latest_core_breakouts.height >= 6
     assert set(latest_core_breakouts["breakout_state"].to_list()) == {
-        "FIRST_BREAKOUT",
-        "NEW_HIGH",
-        "PULLBACK_HOLD",
+        "首日突破",
+        "连创新高",
+        "回踩守稳",
     }
 
-    # 5) market_regime_daily: 260 rows, >= 15-step NEUTRAL_WAIT window + constructive latest date
+    # 5) market_regime_daily: 260 rows matching exact d60_core.json 6-state classifier
     reg_tbl = feeds_a[FEED_MARKET_REGIME_DAILY]
     assert reg_tbl.num_rows == 260
+    to_ma20_np = reg_tbl["turnover_vs_ma20"].to_numpy(zero_copy_only=False)
+    assert bool(np.all((to_ma20_np >= 0.70) & (to_ma20_np <= 1.40)))
     reg_pl = pl.from_arrow(reg_tbl)
     assert isinstance(reg_pl, pl.DataFrame)
     regime_spec = DiscreteRegimeSpec(
         agg_mode="FIRST",
-        default_regime_code="NEUTRAL_WAIT",
-        default_label_zh="中性观望",
-        default_label_en="Neutral Wait",
-        default_allow_new_entries=False,
+        default_regime_code="MILD_RECOVERY",
+        default_label_zh="温和回暖",
+        default_label_en="Mild Recovery",
+        default_allow_new_entries=True,
         rules=[
             RegimeRuleSpec(
-                regime_code="STRONG_BULL",
+                regime_code="STRONG_SURGE",
                 label_zh="放量偏强",
                 allow_new_entries=True,
                 conditions=[
-                    RegimeThresholdCondition(source_col="ma20_above_ratio", low=0.68),
-                    RegimeThresholdCondition(source_col="turnover_vs_ma20", low=0.15),
-                    RegimeThresholdCondition(source_col="broken_limit_ratio", high=0.25),
+                    RegimeThresholdCondition(source_col="ma20_above_ratio", low=0.62, scale=0.15),
+                    RegimeThresholdCondition(source_col="turnover_vs_ma20", low=1.12, scale=0.25),
+                    RegimeThresholdCondition(source_col="median_ret_20d", low=0.02, scale=0.05),
                 ],
             ),
             RegimeRuleSpec(
-                regime_code="MILD_RECOVERY",
-                label_zh="温和回暖",
-                allow_new_entries=True,
-                conditions=[
-                    RegimeThresholdCondition(source_col="ma20_above_ratio", low=0.55),
-                    RegimeThresholdCondition(source_col="turnover_vs_ma20", low=0.02),
-                    RegimeThresholdCondition(source_col="broken_limit_ratio", high=0.28),
-                ],
-            ),
-            RegimeRuleSpec(
-                regime_code="HIGH_VOL_CAUTION",
+                regime_code="SURGE_CAUTIOUS",
                 label_zh="放量谨慎",
                 allow_new_entries=True,
                 conditions=[
-                    RegimeThresholdCondition(source_col="turnover_vs_ma20", low=0.20),
-                    RegimeThresholdCondition(source_col="broken_limit_ratio", low=0.32),
+                    RegimeThresholdCondition(source_col="turnover_vs_ma20", low=1.18, scale=0.25),
+                    RegimeThresholdCondition(source_col="broken_limit_ratio", low=0.32, scale=0.15),
+                ],
+            ),
+            RegimeRuleSpec(
+                regime_code="NEUTRAL_STANDBY",
+                label_zh="中性观望",
+                allow_new_entries=False,
+                conditions=[
+                    RegimeThresholdCondition(source_col="ma20_above_ratio", high=0.36, scale=0.15),
+                    RegimeThresholdCondition(source_col="median_ret_20d", high=-0.025, scale=0.05),
+                    RegimeThresholdCondition(
+                        source_col="margin_20d_roc_lag1", high=-0.01, scale=0.04
+                    ),
                 ],
             ),
             RegimeRuleSpec(
@@ -349,8 +359,8 @@ def test_offline_seed_speed_determinism_and_all_six_feed_invariants() -> None:
                 label_zh="弱势放量",
                 allow_new_entries=True,
                 conditions=[
-                    RegimeThresholdCondition(source_col="ma20_above_ratio", high=0.38),
-                    RegimeThresholdCondition(source_col="turnover_vs_ma20", low=0.08),
+                    RegimeThresholdCondition(source_col="ma20_above_ratio", high=0.42, scale=0.15),
+                    RegimeThresholdCondition(source_col="turnover_vs_ma20", low=1.05, scale=0.25),
                 ],
             ),
             RegimeRuleSpec(
@@ -358,8 +368,13 @@ def test_offline_seed_speed_determinism_and_all_six_feed_invariants() -> None:
                 label_zh="弱势缩量",
                 allow_new_entries=True,
                 conditions=[
-                    RegimeThresholdCondition(source_col="ma20_above_ratio", high=0.38),
-                    RegimeThresholdCondition(source_col="turnover_vs_ma20", high=-0.08),
+                    RegimeThresholdCondition(source_col="ma20_above_ratio", high=0.44, scale=0.15),
+                    RegimeThresholdCondition(
+                        source_col="turnover_vs_ma20",
+                        high=0.92,
+                        high_inclusive=False,
+                        scale=0.20,
+                    ),
                 ],
             ),
         ],
@@ -367,24 +382,24 @@ def test_offline_seed_speed_determinism_and_all_six_feed_invariants() -> None:
     reg_out = classify_discrete_regimes(reg_pl, regime_spec, time_col="trade_date")
     codes = reg_out.step_df["regime_code"].to_list()
     assert set(codes) == {
-        "STRONG_BULL",
+        "STRONG_SURGE",
         "MILD_RECOVERY",
-        "HIGH_VOL_CAUTION",
+        "SURGE_CAUTIOUS",
+        "NEUTRAL_STANDBY",
         "WEAK_HIGH_VOL",
         "WEAK_LOW_VOL",
-        "NEUTRAL_WAIT",
     }
-    # Longest contiguous NEUTRAL_WAIT window must be >= 15 steps, and latest step active
+    # Longest contiguous NEUTRAL_STANDBY window must be >= 15 steps, and latest step active
     max_neutral_streak = 0
     cur_streak = 0
     for code in codes:
-        if code == "NEUTRAL_WAIT":
+        if code == "NEUTRAL_STANDBY":
             cur_streak += 1
             max_neutral_streak = max(max_neutral_streak, cur_streak)
         else:
             cur_streak = 0
     assert max_neutral_streak >= 15
-    assert reg_out.latest_regime_code in {"STRONG_BULL", "MILD_RECOVERY"}
+    assert reg_out.latest_regime_code in {"STRONG_SURGE", "MILD_RECOVERY"}
     assert reg_out.step_df["allow_new_entries"].to_list()[-1] is True
 
     # 6) triple_benchmarks_daily: 780 rows, exact 3 benchmarks
