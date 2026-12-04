@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use axpoint_domain::analytics::{
     AnalyticsPrincipal, MetricQuery, MetricQueryResult, PivotResult, PivotSpec, QueryColumn,
-    QueryRequest, QueryResult,
+    QueryRequest, QueryResult, ScoreModelRecord, SidecarScoreEvaluateRequest,
+    SidecarScoreEvaluateResponse, SidecarScoreTrainRequest, SidecarScoreTrainResponse,
 };
-use axpoint_domain::axhub::PaginatedList;
+use axpoint_domain::axhub::{Dataset, PaginatedList};
 use axpoint_domain::enums::{
     DataType, Environment, FlowOperator, OutboxTopic, PiiCategory, RunStatus, StepStatus,
     TriggerType,
@@ -525,6 +526,9 @@ struct MemFlowState {
     event_flows: Vec<EventFlowItem>,
     nodes: HashMap<Uuid, BlueNode>,
     metrics: HashMap<(Uuid, String), f64>,
+    datasets: HashMap<Uuid, Dataset>,
+    score_models: HashMap<Uuid, ScoreModelRecord>,
+    sim_replays: HashMap<Uuid, axpoint_domain::sim::SimReplayRecord>,
     next_step_id: i64,
     next_action_id: i64,
 }
@@ -1289,6 +1293,98 @@ impl AnalyticsQueryPort for MockAnalytics {
         _s: PivotSpec,
     ) -> impl Future<Output = Result<PivotResult, AppError>> {
         std::future::ready(Err(AppError::NotFound("DATASET_NOT_FOUND")))
+    }
+    fn evaluate_tabular_score(
+        &self,
+        _tenant_id: &str,
+        _req: &SidecarScoreEvaluateRequest,
+    ) -> impl Future<Output = Result<SidecarScoreEvaluateResponse, AppError>> {
+        std::future::ready(Ok(SidecarScoreEvaluateResponse {
+            scored_rows: 48,
+            regime_code: Some(String::from("REGIME_STEADY")),
+            boundary_margin: Some(0.18),
+            snapshot_id: 7,
+            schema: Vec::new(),
+            regime_schema: Vec::new(),
+        }))
+    }
+    fn train_tabular_ranker(
+        &self,
+        _tenant_id: &str,
+        req: &SidecarScoreTrainRequest,
+    ) -> impl Future<Output = Result<SidecarScoreTrainResponse, AppError>> {
+        std::future::ready(Ok(SidecarScoreTrainResponse {
+            artifact_relpath: format!("score_models/{}.json", req.model_key),
+            purged_train_rows: 240,
+            embargo_dropped_rows: i64::from(req.embargo_steps).saturating_mul(10),
+            metrics_json: serde_json::json!({
+                "rank_ic_mean": 0.084,
+                "ic_ir": 1.12,
+            }),
+        }))
+    }
+    fn execute_panel_replay(
+        &self,
+        _principal: &AnalyticsPrincipal,
+        spec: &axpoint_domain::sim::replay::PanelReplaySpec,
+        _output_series_lake_table: Option<&str>,
+    ) -> impl Future<Output = Result<axpoint_domain::sim::replay::PanelReplayExecutionOutput, AppError>>
+    {
+        let slices = vec![
+            axpoint_domain::sim::replay::PanelStepSlice {
+                step_key: String::from("2026-03-01"),
+                regime_code: String::from("REGIME_STEADY"),
+                entities: vec![
+                    axpoint_domain::sim::replay::PanelEntityBar {
+                        entity_key: String::from("UNIT-01"),
+                        group_key: String::from("NORTH"),
+                        rank_score: Some(0.92),
+                        entry_price: 10.0,
+                        mark_price: 10.5,
+                        entry_blocked: false,
+                        exit_blocked: false,
+                    },
+                    axpoint_domain::sim::replay::PanelEntityBar {
+                        entity_key: String::from("UNIT-02"),
+                        group_key: String::from("SOUTH"),
+                        rank_score: Some(0.81),
+                        entry_price: 20.0,
+                        mark_price: 20.8,
+                        entry_blocked: false,
+                        exit_blocked: false,
+                    },
+                ],
+                benchmarks: BTreeMap::new(),
+            },
+            axpoint_domain::sim::replay::PanelStepSlice {
+                step_key: String::from("2026-03-02"),
+                regime_code: String::from("REGIME_STEADY"),
+                entities: vec![
+                    axpoint_domain::sim::replay::PanelEntityBar {
+                        entity_key: String::from("UNIT-01"),
+                        group_key: String::from("NORTH"),
+                        rank_score: Some(0.95),
+                        entry_price: 10.5,
+                        mark_price: 11.2,
+                        entry_blocked: false,
+                        exit_blocked: false,
+                    },
+                    axpoint_domain::sim::replay::PanelEntityBar {
+                        entity_key: String::from("UNIT-02"),
+                        group_key: String::from("SOUTH"),
+                        rank_score: Some(0.79),
+                        entry_price: 20.8,
+                        mark_price: 21.4,
+                        entry_blocked: false,
+                        exit_blocked: false,
+                    },
+                ],
+                benchmarks: BTreeMap::new(),
+            },
+        ];
+        std::future::ready(axpoint_domain::sim::replay::execute_replay_sequential(
+            spec, &slices,
+        ))
     }
 }
 
@@ -3151,37 +3247,74 @@ mod step10_causal_sim_tests {
     }
 
     impl DatasetRepository for MockStore {
-        fn list_datasets(
+        async fn list_datasets(
             &self,
             _t: &str,
             _q: DatasetListQuery,
-        ) -> impl Future<Output = Result<PaginatedList<Dataset>, AppError>> {
-            std::future::ready(Ok(PaginatedList {
-                items: Vec::new(),
+        ) -> Result<PaginatedList<Dataset>, AppError> {
+            let guard = self.inner.lock().await;
+            Ok(PaginatedList {
+                items: guard.datasets.values().cloned().collect(),
                 next_cursor: None,
-            }))
+            })
         }
-        fn get_dataset(
+        async fn get_dataset(&self, _t: &str, id: Uuid) -> Result<Option<Dataset>, AppError> {
+            let guard = self.inner.lock().await;
+            Ok(guard.datasets.get(&id).cloned())
+        }
+        async fn get_dataset_by_name(
             &self,
             _t: &str,
-            _id: Uuid,
-        ) -> impl Future<Output = Result<Option<Dataset>, AppError>> {
-            std::future::ready(Ok(None))
+            name: &str,
+        ) -> Result<Option<Dataset>, AppError> {
+            let guard = self.inner.lock().await;
+            Ok(guard.datasets.values().find(|d| d.name == name).cloned())
         }
-        fn get_dataset_by_name(
+        async fn create_dataset(
             &self,
-            _t: &str,
-            _n: &str,
-        ) -> impl Future<Output = Result<Option<Dataset>, AppError>> {
-            std::future::ready(Ok(None))
-        }
-        fn create_dataset(
-            &self,
-            _t: &str,
-            _o: Option<Uuid>,
-            _r: CreateDatasetRequest,
-        ) -> impl Future<Output = Result<Dataset, AppError>> {
-            std::future::ready(Err(AppError::NotFound("MOCK")))
+            tenant_id: &str,
+            owner: Option<Uuid>,
+            req: CreateDatasetRequest,
+        ) -> Result<Dataset, AppError> {
+            let mut guard = self.inner.lock().await;
+            let id = Uuid::new_v4();
+            let now = Utc::now();
+            let ds = Dataset {
+                id,
+                connection_id: req.connection_id,
+                name: req.name.clone(),
+                display_name: if req.display_name.is_empty() {
+                    req.name.clone()
+                } else {
+                    req.display_name
+                },
+                description: req.description,
+                source_kind: req.source_kind,
+                source_ref: req.source_ref,
+                sync_mode: req.sync_mode,
+                primary_key: req.primary_key,
+                cursor_column: req.cursor_column,
+                cursor_value: None,
+                delete_column: req.delete_column,
+                schema_policy: req.schema_policy,
+                lake_schema: format!("tenant_{tenant_id}"),
+                lake_table: format!("ds_{}", req.name),
+                schema_json: Vec::new(),
+                schema_version: 1,
+                row_count: 0,
+                last_snapshot_id: None,
+                last_synced_at: None,
+                schedule_cron: req.schedule_cron,
+                continuous_stream: req.continuous_stream,
+                cdc_slot_meta: req.cdc_slot_meta,
+                tags: req.tags,
+                owner_user_id: owner,
+                status: axpoint_domain::axhub::DatasetStatus::Ready,
+                created_at: now,
+                updated_at: now,
+            };
+            guard.datasets.insert(id, ds.clone());
+            Ok(ds)
         }
         fn update_dataset(
             &self,
@@ -3208,19 +3341,47 @@ mod step10_causal_sim_tests {
         fn start_sync_execution(
             &self,
             _t: &str,
-            _d: Uuid,
-            _j: Uuid,
+            dataset_id: Uuid,
+            job_id: Uuid,
         ) -> impl Future<Output = Result<SyncJob, AppError>> {
-            std::future::ready(Err(AppError::NotFound("MOCK")))
+            let now = Utc::now();
+            std::future::ready(Ok(SyncJob {
+                id: Uuid::new_v4(),
+                dataset_id,
+                job_id,
+                batch_id: Uuid::new_v4(),
+                sync_mode: axpoint_domain::enums::SyncMode::Snapshot,
+                status: axpoint_domain::enums::JobStatus::Running,
+                cursor_from: None,
+                cursor_to: None,
+                rows_read: 0,
+                rows_written: 0,
+                rows_deleted: 0,
+                snapshot_id: None,
+                schema_change: axpoint_domain::axhub::SchemaChange::default(),
+                quality_result: axpoint_domain::axhub::QualityReport::default(),
+                error_code: None,
+                error_message: None,
+                started_at: Some(now),
+                finished_at: None,
+                created_at: now,
+            }))
         }
-        fn complete_sync_execution(
+        async fn complete_sync_execution(
             &self,
             _t: &str,
             _s: Uuid,
-            _d: Uuid,
-            _r: &SidecarSyncResult,
-        ) -> impl Future<Output = Result<(), AppError>> {
-            std::future::ready(Ok(()))
+            dataset_id: Uuid,
+            res: &SidecarSyncResult,
+        ) -> Result<(), AppError> {
+            let mut guard = self.inner.lock().await;
+            if let Some(ds) = guard.datasets.get_mut(&dataset_id) {
+                ds.row_count = res.rows_written;
+                ds.last_snapshot_id = Some(res.snapshot_id);
+                ds.schema_json.clone_from(&res.schema);
+                ds.last_synced_at = Some(Utc::now());
+            }
+            Ok(())
         }
         fn fail_sync_execution(
             &self,
@@ -3645,6 +3806,591 @@ mod step10_causal_sim_tests {
         }
     }
 
+    impl axpoint_domain::ports::AnalyticsRepository for MockStore {
+        fn list_metrics(
+            &self,
+            _t: &str,
+        ) -> impl Future<Output = Result<Vec<axpoint_domain::analytics::MetricDef>, AppError>>
+        {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn get_metric_by_name(
+            &self,
+            _t: &str,
+            _n: &str,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::analytics::MetricDef>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn create_metric(
+            &self,
+            _t: &str,
+            _o: Option<Uuid>,
+            _sv: i32,
+            _r: axpoint_domain::analytics::CreateMetricRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::analytics::MetricDef, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn update_metric(
+            &self,
+            _t: &str,
+            _n: &str,
+            _sv: i32,
+            _r: axpoint_domain::analytics::UpdateMetricRequest,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::analytics::MetricDef>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn delete_metric(
+            &self,
+            _t: &str,
+            _n: &str,
+        ) -> impl Future<Output = Result<bool, AppError>> {
+            std::future::ready(Ok(false))
+        }
+        fn list_saved_queries(
+            &self,
+            _t: &str,
+            _v: Uuid,
+            _all: bool,
+        ) -> impl Future<Output = Result<Vec<axpoint_domain::analytics::SavedQuery>, AppError>>
+        {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn get_saved_query(
+            &self,
+            _t: &str,
+            _id: Uuid,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::analytics::SavedQuery>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn create_saved_query(
+            &self,
+            _t: &str,
+            _o: Option<Uuid>,
+            _r: axpoint_domain::analytics::CreateSavedQueryRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::analytics::SavedQuery, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn update_saved_query(
+            &self,
+            _t: &str,
+            _id: Uuid,
+            _r: axpoint_domain::analytics::UpdateSavedQueryRequest,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::analytics::SavedQuery>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn delete_saved_query(
+            &self,
+            _t: &str,
+            _id: Uuid,
+        ) -> impl Future<Output = Result<bool, AppError>> {
+            std::future::ready(Ok(false))
+        }
+        fn record_query_history(
+            &self,
+            _t: &str,
+            _e: axpoint_domain::analytics::NewQueryHistoryEntry,
+        ) -> impl Future<Output = Result<i64, AppError>> {
+            std::future::ready(Ok(1))
+        }
+        fn list_query_history(
+            &self,
+            _t: &str,
+            _u: Option<Uuid>,
+            _q: axpoint_domain::analytics::QueryHistoryListQuery,
+        ) -> impl Future<
+            Output = Result<PaginatedList<axpoint_domain::analytics::QueryHistoryEntry>, AppError>,
+        > {
+            std::future::ready(Ok(PaginatedList {
+                items: Vec::new(),
+                next_cursor: None,
+            }))
+        }
+        fn insert_ask_turn(
+            &self,
+            _t: &str,
+            _tr: axpoint_domain::analytics::NewAskTurnInput,
+        ) -> impl Future<Output = Result<axpoint_domain::analytics::AskTurnRecord, AppError>>
+        {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn get_ask_turn(
+            &self,
+            _t: &str,
+            _id: Uuid,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::analytics::AskTurnRecord>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn update_ask_feedback(
+            &self,
+            _t: &str,
+            _id: Uuid,
+            _fb: axpoint_domain::analytics::AskFeedbackKind,
+            _sql: Option<&str>,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::analytics::AskTurnRecord>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn list_session_turns(
+            &self,
+            _t: &str,
+            _s: Uuid,
+        ) -> impl Future<Output = Result<Vec<axpoint_domain::analytics::AskTurnRecord>, AppError>>
+        {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn search_few_shot_turns(
+            &self,
+            _t: &str,
+            _q: &str,
+            _l: u32,
+        ) -> impl Future<Output = Result<Vec<axpoint_domain::analytics::FewShotTurn>, AppError>>
+        {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn recall_schema_candidates(
+            &self,
+            _t: &str,
+            _q: &str,
+            _e: Option<&[f32]>,
+            _ds: &[Uuid],
+        ) -> impl Future<Output = Result<axpoint_domain::analytics::SchemaRecallBundle, AppError>>
+        {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn list_unembedded_analytics_items(
+            &self,
+            _t: &str,
+            _m: &str,
+            _l: u32,
+        ) -> impl Future<Output = Result<Vec<(String, Uuid, String)>, AppError>> {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn upsert_analytics_embeddings(
+            &self,
+            _t: &str,
+            _m: &str,
+            _dim: usize,
+            _items: &[(String, Uuid, Vec<f32>)],
+        ) -> impl Future<Output = Result<usize, AppError>> {
+            std::future::ready(Ok(0))
+        }
+        fn create_transform_draft(
+            &self,
+            _t: &str,
+            _i: axpoint_domain::analytics::NewTransformDraftInput,
+        ) -> impl Future<Output = Result<axpoint_domain::analytics::TransformDraft, AppError>>
+        {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn get_transform_draft(
+            &self,
+            _t: &str,
+            _id: Uuid,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::analytics::TransformDraft>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn update_transform_draft(
+            &self,
+            _t: &str,
+            _id: Uuid,
+            _sql: &str,
+            _pv: &axpoint_domain::analytics::TransformPreview,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::analytics::TransformDraft>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn mark_transform_applied(
+            &self,
+            _t: &str,
+            _id: Uuid,
+            _ds: Uuid,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::analytics::TransformDraft>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn mark_transform_discarded(
+            &self,
+            _t: &str,
+            _id: Uuid,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::analytics::TransformDraft>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn list_dependent_derived_datasets(
+            &self,
+            _t: &str,
+            _up: Uuid,
+        ) -> impl Future<Output = Result<Vec<Dataset>, AppError>> {
+            std::future::ready(Ok(Vec::new()))
+        }
+        async fn list_score_models(
+            &self,
+            _t: &str,
+            query: axpoint_domain::analytics::ScoreModelListQuery,
+        ) -> Result<PaginatedList<axpoint_domain::analytics::ScoreModelRecord>, AppError> {
+            let guard = self.inner.lock().await;
+            let items = guard
+                .score_models
+                .values()
+                .filter(|m| {
+                    query.model_key.as_deref().is_none_or(|k| m.model_key == k)
+                        && query.maturity.is_none_or(|mat| m.maturity == mat)
+                })
+                .cloned()
+                .collect();
+            Ok(PaginatedList {
+                items,
+                next_cursor: None,
+            })
+        }
+        async fn get_score_model(
+            &self,
+            _t: &str,
+            id: Uuid,
+        ) -> Result<Option<axpoint_domain::analytics::ScoreModelRecord>, AppError> {
+            let guard = self.inner.lock().await;
+            Ok(guard.score_models.get(&id).cloned())
+        }
+        async fn get_confirmed_score_model(
+            &self,
+            _t: &str,
+            model_key: &str,
+        ) -> Result<Option<axpoint_domain::analytics::ScoreModelRecord>, AppError> {
+            let guard = self.inner.lock().await;
+            Ok(guard
+                .score_models
+                .values()
+                .find(|m| {
+                    m.model_key == model_key
+                        && m.maturity == axpoint_domain::enums::DesignMaturity::Confirmed
+                })
+                .cloned())
+        }
+        async fn register_score_model(
+            &self,
+            _t: &str,
+            input: axpoint_domain::analytics::NewScoreModelInput,
+        ) -> Result<axpoint_domain::analytics::ScoreModelRecord, AppError> {
+            let mut guard = self.inner.lock().await;
+            let id = Uuid::new_v4();
+            let now = Utc::now();
+            let rec = axpoint_domain::analytics::ScoreModelRecord {
+                id,
+                model_key: input.model_key,
+                display_name: input.display_name,
+                maturity: input.maturity,
+                horizon_steps: input.horizon_steps,
+                embargo_steps: input.embargo_steps,
+                spec_json: input.spec_json,
+                metrics_json: input.metrics_json,
+                artifact_relpath: input.artifact_relpath,
+                created_by: input.created_by,
+                created_at: now,
+                promoted_at: (input.maturity == axpoint_domain::enums::DesignMaturity::Confirmed)
+                    .then_some(now),
+            };
+            guard.score_models.insert(id, rec.clone());
+            Ok(rec)
+        }
+    }
+
+    impl axpoint_domain::ports::SimRepository for MockStore {
+        fn list_sandboxes(
+            &self,
+            _t: &str,
+        ) -> impl Future<Output = Result<Vec<AxSandboxRecord>, AppError>> {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn get_sandbox(
+            &self,
+            _t: &str,
+            _id: Uuid,
+        ) -> impl Future<Output = Result<Option<AxSandboxRecord>, AppError>> {
+            std::future::ready(Ok(None))
+        }
+        fn create_sandbox(
+            &self,
+            _t: &str,
+            _c: Option<Uuid>,
+            _r: CreateAxSandboxRequest,
+        ) -> impl Future<Output = Result<AxSandboxRecord, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn delete_sandbox(
+            &self,
+            _t: &str,
+            _id: Uuid,
+        ) -> impl Future<Output = Result<bool, AppError>> {
+            std::future::ready(Ok(false))
+        }
+        fn load_graph(
+            &self,
+            _t: &str,
+            _id: Uuid,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::SimGraph, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn get_sandbox_graph(
+            &self,
+            _t: &str,
+            _id: Uuid,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::SandboxGraphResponse, AppError>>
+        {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn compute_overlay_hash(
+            &self,
+            _t: &str,
+            _id: Uuid,
+        ) -> impl Future<Output = Result<String, AppError>> {
+            std::future::ready(Ok(String::new()))
+        }
+        fn patch_overlay_node(
+            &self,
+            _t: &str,
+            _sb: Uuid,
+            _n: Uuid,
+            _r: axpoint_domain::sim::PatchOverlayNodeRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::SandboxGraphNode, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn create_overlay_node(
+            &self,
+            _t: &str,
+            _sb: Uuid,
+            _r: axpoint_domain::sim::CreateOverlayNodeRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::SandboxGraphNode, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn delete_overlay_node(
+            &self,
+            _t: &str,
+            _sb: Uuid,
+            _n: Uuid,
+        ) -> impl Future<Output = Result<bool, AppError>> {
+            std::future::ready(Ok(false))
+        }
+        fn create_overlay_link(
+            &self,
+            _t: &str,
+            _sb: Uuid,
+            _r: axpoint_domain::sim::CreateOverlayLinkRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::SandboxGraphLink, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn patch_overlay_link(
+            &self,
+            _t: &str,
+            _sb: Uuid,
+            _l: Uuid,
+            _r: axpoint_domain::sim::PatchOverlayLinkRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::SandboxGraphLink, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn delete_overlay_link(
+            &self,
+            _t: &str,
+            _sb: Uuid,
+            _l: Uuid,
+        ) -> impl Future<Output = Result<bool, AppError>> {
+            std::future::ready(Ok(false))
+        }
+        fn reset_overlay(&self, _t: &str, _sb: Uuid) -> impl Future<Output = Result<(), AppError>> {
+            std::future::ready(Ok(()))
+        }
+        fn refresh_sandbox_base(
+            &self,
+            _t: &str,
+            _sb: Uuid,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::RefreshBaseResponse, AppError>>
+        {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn quick_simulate_sandbox(
+            &self,
+            _t: &str,
+            _sb: Uuid,
+            _r: axpoint_domain::topology::SimulateAxSandboxRequest,
+        ) -> impl Future<Output = Result<AxSimResult, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn list_scenarios(
+            &self,
+            _t: &str,
+            _sb: Uuid,
+        ) -> impl Future<Output = Result<Vec<axpoint_domain::sim::ScenarioRecord>, AppError>>
+        {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn get_scenario(
+            &self,
+            _t: &str,
+            _sc: Uuid,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::sim::ScenarioRecord>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn create_scenario_record(
+            &self,
+            _t: &str,
+            _sb: Uuid,
+            _c: Option<Uuid>,
+            _oh: &str,
+            _r: axpoint_domain::sim::CreateScenarioRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::ScenarioRecord, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn mark_scenario_running(
+            &self,
+            _t: &str,
+            _sc: Uuid,
+            _oh: &str,
+        ) -> impl Future<Output = Result<(), AppError>> {
+            std::future::ready(Ok(()))
+        }
+        fn save_scenario_success(
+            &self,
+            _t: &str,
+            _sc: Uuid,
+            _oh: &str,
+            _res: &axpoint_domain::sim::SimResult,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::ScenarioRecord, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn save_scenario_failure(
+            &self,
+            _t: &str,
+            _sc: Uuid,
+            _err: &str,
+        ) -> impl Future<Output = Result<(), AppError>> {
+            std::future::ready(Ok(()))
+        }
+        fn delete_scenario(
+            &self,
+            _t: &str,
+            _sc: Uuid,
+        ) -> impl Future<Output = Result<bool, AppError>> {
+            std::future::ready(Ok(false))
+        }
+        fn list_scenario_impacts(
+            &self,
+            _t: &str,
+            _sc: Uuid,
+            _q: axpoint_domain::sim::ImpactListQuery,
+        ) -> impl Future<Output = Result<PaginatedList<axpoint_domain::sim::ImpactRow>, AppError>>
+        {
+            std::future::ready(Ok(PaginatedList {
+                items: Vec::new(),
+                next_cursor: None,
+            }))
+        }
+        fn list_all_scenario_impacts(
+            &self,
+            _t: &str,
+            _sc: Uuid,
+        ) -> impl Future<Output = Result<Vec<axpoint_domain::sim::ImpactRow>, AppError>> {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn list_scenario_checkpoints(
+            &self,
+            _t: &str,
+            _sc: Uuid,
+        ) -> impl Future<Output = Result<Vec<axpoint_domain::sim::Checkpoint>, AppError>> {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn create_decision(
+            &self,
+            _t: &str,
+            _sc: Uuid,
+            _c: Option<Uuid>,
+            _r: axpoint_domain::sim::CreateDecisionRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::DecisionRecord, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn get_decision(
+            &self,
+            _t: &str,
+            _d: Uuid,
+        ) -> impl Future<Output = Result<Option<axpoint_domain::sim::DecisionRecord>, AppError>>
+        {
+            std::future::ready(Ok(None))
+        }
+        fn apply_or_reject_decision(
+            &self,
+            _t: &str,
+            _d: Uuid,
+            _by: Option<Uuid>,
+            _app: bool,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::DecisionRecord, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        fn rebase_decision(
+            &self,
+            _t: &str,
+            _d: Uuid,
+            _by: Option<Uuid>,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::DecisionRecord, AppError>> {
+            std::future::ready(Err(AppError::NotFound("MOCK")))
+        }
+        async fn create_sim_replay(
+            &self,
+            _t: &str,
+            created_by: Option<Uuid>,
+            req: &axpoint_domain::sim::CreateSimReplayRequest,
+            series_lake_table: &str,
+        ) -> Result<axpoint_domain::sim::SimReplayRecord, AppError> {
+            let mut guard = self.inner.lock().await;
+            let id = Uuid::new_v4();
+            let rec = axpoint_domain::sim::SimReplayRecord {
+                id,
+                subgraph_slug: req.subgraph_slug.clone(),
+                name: req.name.clone(),
+                spec: req.spec.clone(),
+                status: axpoint_domain::sim::ScenarioStatus::Running,
+                summary_json: serde_json::json!({}),
+                series_lake_table: String::from(series_lake_table),
+                error_message: None,
+                created_by,
+                created_at: Utc::now(),
+                finished_at: None,
+            };
+            guard.sim_replays.insert(id, rec.clone());
+            Ok(rec)
+        }
+        async fn get_sim_replay(
+            &self,
+            _t: &str,
+            replay_id: Uuid,
+        ) -> Result<Option<axpoint_domain::sim::SimReplayRecord>, AppError> {
+            let guard = self.inner.lock().await;
+            Ok(guard.sim_replays.get(&replay_id).cloned())
+        }
+        async fn complete_sim_replay(
+            &self,
+            _t: &str,
+            replay_id: Uuid,
+            summary_json: serde_json::Value,
+            series_lake_table: &str,
+        ) -> Result<axpoint_domain::sim::SimReplayRecord, AppError> {
+            let mut guard = self.inner.lock().await;
+            let rec = guard
+                .sim_replays
+                .get_mut(&replay_id)
+                .ok_or(AppError::NotFound("SIM_REPLAY_NOT_FOUND"))?;
+            rec.status = axpoint_domain::sim::ScenarioStatus::Succeeded;
+            rec.summary_json = summary_json;
+            rec.series_lake_table = String::from(series_lake_table);
+            rec.finished_at = Some(Utc::now());
+            Ok(rec.clone())
+        }
+    }
+
     struct MockLake;
     impl LakeInternalQueryPort for MockLake {
         fn query_internal(
@@ -4048,6 +4794,222 @@ mod step10_causal_sim_tests {
         };
         assert_eq!(out.get("sandbox_id"), Some(&serde_json::json!(sb_id)));
         assert_eq!(sim_port.calls.lock().await.len(), 1);
+        assert_eq!(crate::default_operator_specs().len(), 12);
+        Ok(())
+    }
+
+    async fn seed_mock_feature_dataset(store: &MockStore) -> Result<Dataset, AppError> {
+        store
+            .create_dataset(
+                "default",
+                None,
+                CreateDatasetRequest {
+                    connection_id: None,
+                    name: String::from("grid_panel_features"),
+                    display_name: String::from("Grid Panel Features"),
+                    description: String::new(),
+                    source_kind: axpoint_domain::enums::SourceKind::FileTable,
+                    source_ref: serde_json::json!({}),
+                    sync_mode: axpoint_domain::enums::SyncMode::Snapshot,
+                    primary_key: Vec::new(),
+                    cursor_column: None,
+                    delete_column: None,
+                    schema_policy: axpoint_domain::axhub::SchemaPolicy::Evolve,
+                    schedule_cron: None,
+                    continuous_stream: false,
+                    cdc_slot_meta: serde_json::json!({}),
+                    tags: Vec::new(),
+                },
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn tabular_score_train_proposed_enforces_embargo_and_registers_draft()
+    -> Result<(), AppError> {
+        let store = Arc::new(MockStore::default());
+        let _in_ds = seed_mock_feature_dataset(&store).await?;
+        let op = crate::TabularScoreOperator::new(Arc::clone(&store), Arc::new(MockAnalytics));
+
+        let bad_train_ctx = make_ctx(
+            Uuid::new_v4(),
+            Environment::Test,
+            serde_json::json!({
+                "model_key": "dispatch_ranker",
+                "input_dataset": "grid_panel_features",
+                "mode": "TRAIN_PROPOSED",
+                "train_spec": {
+                    "feature_cols": ["load_ratio", "thermal_margin"],
+                    "label_col": "fwd_efficiency",
+                    "horizon_steps": 5,
+                    "embargo_steps": 2,
+                    "train_end_step": "2026-02-28",
+                    "validation_windows": [["2026-03-01", "2026-03-15"]]
+                }
+            }),
+        );
+        assert!(op.execute(&bad_train_ctx).await.is_err());
+
+        let train_ctx = make_ctx(
+            Uuid::new_v4(),
+            Environment::Prod,
+            serde_json::json!({
+                "model_key": "dispatch_ranker",
+                "input_dataset": "grid_panel_features",
+                "mode": "TRAIN_PROPOSED",
+                "train_spec": {
+                    "feature_cols": ["load_ratio", "thermal_margin"],
+                    "label_col": "fwd_efficiency",
+                    "horizon_steps": 5,
+                    "embargo_steps": 5,
+                    "train_end_step": "2026-02-28",
+                    "validation_windows": [["2026-03-01", "2026-03-15"]]
+                }
+            }),
+        );
+        let OperatorOutcome::Completed(train_out) = op.execute(&train_ctx).await? else {
+            return Err(AppError::Config(String::from("expected Completed")));
+        };
+        assert_eq!(
+            train_out.get("maturity"),
+            Some(&serde_json::json!("PROPOSED"))
+        );
+        assert_eq!(
+            train_out.get("purged_train_rows"),
+            Some(&serde_json::json!(240))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tabular_score_evaluate_runs_confirmed_model_and_commits_dataset()
+    -> Result<(), AppError> {
+        use axpoint_domain::ports::AnalyticsRepository as _;
+        let store = Arc::new(MockStore::default());
+        let _in_ds = seed_mock_feature_dataset(&store).await?;
+        let op = crate::TabularScoreOperator::new(Arc::clone(&store), Arc::new(MockAnalytics));
+
+        let _proposed = store
+            .register_score_model(
+                "default",
+                axpoint_domain::analytics::NewScoreModelInput {
+                    model_key: String::from("dispatch_ranker"),
+                    display_name: String::from("Dispatch Ranker Draft"),
+                    maturity: axpoint_domain::enums::DesignMaturity::Proposed,
+                    horizon_steps: 5,
+                    embargo_steps: 5,
+                    spec_json: serde_json::json!({ "rules": [] }),
+                    metrics_json: serde_json::json!({}),
+                    artifact_relpath: String::new(),
+                    created_by: None,
+                },
+            )
+            .await?;
+
+        let prod_eval_ctx = make_ctx(
+            Uuid::new_v4(),
+            Environment::Prod,
+            serde_json::json!({
+                "model_key": "dispatch_ranker",
+                "input_dataset": "grid_panel_features",
+                "output_dataset": "grid_scored_units",
+                "regime_output_dataset": "grid_regime_series"
+            }),
+        );
+        assert!(matches!(
+            op.execute(&prod_eval_ctx).await,
+            Err(AppError::NotFound("SCORE_MODEL_NOT_FOUND"))
+        ));
+
+        let confirmed = store
+            .register_score_model(
+                "default",
+                axpoint_domain::analytics::NewScoreModelInput {
+                    model_key: String::from("dispatch_ranker"),
+                    display_name: String::from("Dispatch Ranker v1"),
+                    maturity: axpoint_domain::enums::DesignMaturity::Confirmed,
+                    horizon_steps: 5,
+                    embargo_steps: 5,
+                    spec_json: serde_json::json!({ "rules": [] }),
+                    metrics_json: serde_json::json!({}),
+                    artifact_relpath: String::new(),
+                    created_by: None,
+                },
+            )
+            .await?;
+        let OperatorOutcome::Completed(eval_out) = op.execute(&prod_eval_ctx).await? else {
+            return Err(AppError::Config(String::from("expected Completed")));
+        };
+        assert_eq!(eval_out.get("scored_rows"), Some(&serde_json::json!(48)));
+        assert_eq!(
+            eval_out.get("regime_code"),
+            Some(&serde_json::json!("REGIME_STEADY"))
+        );
+        assert_eq!(
+            eval_out.get("model_id"),
+            Some(&serde_json::json!(confirmed.id))
+        );
+        let out_ds = store
+            .get_dataset_by_name("default", "grid_scored_units")
+            .await?
+            .ok_or(AppError::NotFound("OUT_DS"))?;
+        assert_eq!(out_ds.row_count, 48);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn panel_replay_operator_persists_summary_and_validates_schema() -> Result<(), AppError> {
+        use axpoint_domain::ports::SimRepository as _;
+        let store = Arc::new(MockStore::default());
+        let op = crate::PanelReplayOperator::new(Arc::clone(&store), Arc::new(MockAnalytics));
+
+        let cfg = serde_json::json!({
+            "replay_name": "grid_slot_dispatch_replay",
+            "subgraph_slug": "main",
+            "output_series_dataset": "grid_replay_series",
+            "spec": {
+                "panel_dataset": "grid_scored_units",
+                "slot_count": 2,
+                "rebalance_interval_steps": 1,
+                "tenure_steps": 2,
+                "initial_budget": 10000.0,
+                "unit_quantum": 10.0,
+                "group_capacity_limit": 1,
+                "retain_top_k": 2
+            }
+        });
+        let valid_graph = FlowGraph {
+            nodes: vec![make_node(
+                "replay_node",
+                FlowOperator::PanelReplay,
+                cfg.clone(),
+            )],
+            edges: Vec::new(),
+        };
+        let validation = validate_flow_default(&valid_graph, &TriggerCfg::default(), None);
+        assert!(validation.valid, "issues: {:?}", validation.issues);
+
+        let ctx = make_ctx(Uuid::new_v4(), Environment::Prod, cfg);
+        let OperatorOutcome::Completed(out) = op.execute(&ctx).await? else {
+            return Err(AppError::Config(String::from("expected Completed")));
+        };
+        let replay_id_str = out
+            .get("replay_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(AppError::NotFound("REPLAY_ID"))?;
+        let replay_id =
+            Uuid::parse_str(replay_id_str).map_err(|err| AppError::Config(err.to_string()))?;
+        let saved = store
+            .get_sim_replay("default", replay_id)
+            .await?
+            .ok_or(AppError::NotFound("SAVED_REPLAY"))?;
+        assert_eq!(saved.status, axpoint_domain::sim::ScenarioStatus::Succeeded);
+        assert_eq!(saved.series_lake_table, "ds_grid_replay_series");
+        assert!(
+            out.get("terminal_multiple")
+                .and_then(serde_json::Value::as_f64)
+                .is_some_and(|m| m > 1.0)
+        );
         Ok(())
     }
 }

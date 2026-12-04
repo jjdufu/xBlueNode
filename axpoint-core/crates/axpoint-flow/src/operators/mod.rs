@@ -7,8 +7,10 @@ pub mod causal_sim;
 pub mod http_call;
 pub mod human_approval;
 pub mod llm_extract;
+pub mod panel_replay;
 pub mod source_ingest;
 pub mod sql_transform;
+pub mod tabular_score;
 pub mod xblue_map;
 
 use std::sync::Arc;
@@ -20,10 +22,10 @@ use axpoint_domain::flow::{
 };
 use axpoint_domain::platform::BoxFuture;
 use axpoint_domain::ports::{
-    AgentTaskPort, AiPort, AnalyticsQueryPort, DatasetRepository, FlowCredentialUnsealPort,
-    FlowRepository, FlowSqlMaterializePort, GraphStorePort, JobQueuePort, LakeInternalQueryPort,
-    MetricStorePort, OutboundUrlGuardPort, StudioExecutionPort, StudioRepository,
-    TopologyRepository,
+    AgentTaskPort, AiPort, AnalyticsQueryPort, AnalyticsRepository, DatasetRepository,
+    FlowCredentialUnsealPort, FlowRepository, FlowSqlMaterializePort, GraphStorePort, JobQueuePort,
+    LakeInternalQueryPort, MetricStorePort, OutboundUrlGuardPort, SimRepository,
+    StudioExecutionPort, StudioRepository, TopologyRepository,
 };
 use uuid::Uuid;
 
@@ -34,8 +36,10 @@ pub use causal_sim::CausalSimOperator;
 pub use http_call::HttpCallOperator;
 pub use human_approval::HumanApprovalOperator;
 pub use llm_extract::LlmExtractOperator;
+pub use panel_replay::PanelReplayOperator;
 pub use source_ingest::SourceIngestOperator;
 pub use sql_transform::SqlTransformOperator;
+pub use tabular_score::TabularScoreOperator;
 pub use xblue_map::XblueMapOperator;
 
 const TEMPLATE_EXPR_PATTERN: &str = "^\\s*\\{\\{.+\\}\\}\\s*$";
@@ -275,8 +279,8 @@ where
     reg
 }
 
-/// Builds an [`OperatorRegistry`] populated with all 10 executable Step 10 operators
-/// (wiring [`axpoint_domain::ports::SimExecutionPort`] into `CAUSAL_SIM`).
+/// Builds an [`OperatorRegistry`] populated with all 12 executable operators
+/// (`9` Step 07 + `AGENT_TASK` + `CAUSAL_SIM` with `SimExecutionPort` + `TABULAR_SCORE` + `PANEL_REPLAY`).
 #[must_use]
 pub fn build_step10_operator_registry<R, Q, M, A, L, U, C>(
     deps: Step10OperatorDeps<R, Q, M, A, L, U, C>,
@@ -284,6 +288,8 @@ pub fn build_step10_operator_registry<R, Q, M, A, L, U, C>(
 where
     R: FlowRepository
         + DatasetRepository
+        + AnalyticsRepository
+        + SimRepository
         + JobQueuePort
         + StudioRepository
         + StudioExecutionPort
@@ -299,16 +305,28 @@ where
     C: FlowCredentialUnsealPort + 'static,
 {
     let store_for_sim = Arc::clone(&deps.step09.step07.store);
+    let store_for_score = Arc::clone(&deps.step09.step07.store);
+    let analytics_for_score = Arc::clone(&deps.step09.step07.analytics);
+    let store_for_replay = Arc::clone(&deps.step09.step07.store);
+    let analytics_for_replay = Arc::clone(&deps.step09.step07.analytics);
     let mut reg = build_step09_operator_registry(deps.step09);
     reg.register(Arc::new(CausalSimOperator::with_sim_port(
         store_for_sim,
         deps.sim_port,
     )));
+    reg.register(Arc::new(TabularScoreOperator::new(
+        store_for_score,
+        analytics_for_score,
+    )));
+    reg.register(Arc::new(PanelReplayOperator::new(
+        store_for_replay,
+        analytics_for_replay,
+    )));
     reg
 }
 
-/// Builds a lightweight [`OperatorRegistry`] exposing all 10 Step 09 operator metadata & JSON Schemas
-/// (`9` Step 07 + `AGENT_TASK`) for static validation and `GET /api/axflow/operators`.
+/// Builds a lightweight [`OperatorRegistry`] exposing all 12 operator metadata & JSON Schemas
+/// (`9` Step 07 + `AGENT_TASK` + `TABULAR_SCORE` + `PANEL_REPLAY`) for static validation and `GET /api/axflow/operators`.
 #[must_use]
 pub fn step09_schema_only_registry() -> OperatorRegistry {
     let mut reg = step07_schema_only_registry();
@@ -318,11 +336,23 @@ pub fn step09_schema_only_registry() -> OperatorRegistry {
         description: AgentTaskOperator::DESCRIPTION,
         schema_fn: AgentTaskOperator::config_schema,
     }));
+    reg.register(Arc::new(SchemaOnlyOperator {
+        kind: FlowOperator::TabularScore,
+        display_name: tabular_score::DISPLAY_NAME,
+        description: tabular_score::DESCRIPTION,
+        schema_fn: tabular_score::config_schema,
+    }));
+    reg.register(Arc::new(SchemaOnlyOperator {
+        kind: FlowOperator::PanelReplay,
+        display_name: panel_replay::DISPLAY_NAME,
+        description: panel_replay::DESCRIPTION,
+        schema_fn: panel_replay::config_schema,
+    }));
     reg
 }
 
-/// Returns the canonical 10 Step 09 [`OperatorSpecDto`] descriptors (including `AGENT_TASK`)
-/// for `GET /api/axflow/operators`.
+/// Returns the canonical 12 [`OperatorSpecDto`] descriptors (including `AGENT_TASK`, `TABULAR_SCORE`,
+/// and `PANEL_REPLAY`) for `GET /api/axflow/operators`.
 #[must_use]
 pub fn default_operator_specs() -> Vec<OperatorSpecDto> {
     step09_schema_only_registry().specs()

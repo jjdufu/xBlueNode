@@ -20,6 +20,7 @@ use axpoint_domain::ports::{
 use axpoint_security::AuthPrincipal;
 use axpoint_server::ops::backup::BackupAuditContext;
 use axpoint_server::ops::demo::ShowcaseLoadContext;
+use axpoint_server::ops::packs::PackStateAuditContext;
 use axpoint_server::ops::templates::TemplateAuditContext;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -661,27 +662,38 @@ async fn add_work_item_comment_handler(
 }
 
 async fn list_extension_packs_handler(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> Result<Json<PaginatedList<ExtensionPackSummary>>, HttpError> {
     principal.require(Permission::DataRead)?;
-    Ok(Json(PaginatedList {
-        items: Vec::new(),
-        next_cursor: None,
-    }))
+    let page = state.ops.list_extension_packs(&principal.tenant_id).await?;
+    Ok(Json(page))
 }
 
 async fn put_extension_pack_state_handler(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
     principal: AuthPrincipal,
     ApiPath(pack_id): ApiPath<String>,
-    ApiJson(_req): ApiJson<PutExtensionPackStateRequest>,
+    ApiJson(req): ApiJson<PutExtensionPackStateRequest>,
 ) -> Result<Json<ExtensionPackSummary>, HttpError> {
+    principal.enforce_no_prod_mutation()?;
     principal.require(Permission::OpsAdmin)?;
-    let _ = pack_id;
-    Err(HttpError(AppError::Unsupported(
-        "PACK_GOVERNANCE_UNSUPPORTED",
-    )))
+    let client_ip = extract_client_ip(&headers);
+    let trace_id = current_trace_id();
+    let updated = state
+        .ops
+        .put_extension_pack_state(
+            &principal,
+            PackStateAuditContext {
+                client_ip: &client_ip,
+                trace_id: &trace_id,
+            },
+            &pack_id,
+            req,
+        )
+        .await?;
+    Ok(Json(updated))
 }
 
 #[cfg(test)]

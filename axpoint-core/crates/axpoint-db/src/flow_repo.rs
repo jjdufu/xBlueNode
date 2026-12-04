@@ -1297,7 +1297,7 @@ impl FlowRepository for PgStore {
         .map_err(|err| AppError::Database(format!("list ax_flow_versions failed: {err}")))?;
 
         let dep_rows = sqlx::query(
-            "SELECT flow_id, environment, version, deployed_by, deployed_at
+            "SELECT flow_id, environment, version, suspended, deployed_by, deployed_at
                FROM ax_flow_deployments
               WHERE flow_id = $1
               ORDER BY environment ASC",
@@ -1372,7 +1372,7 @@ impl FlowRepository for PgStore {
                  version = EXCLUDED.version,
                  deployed_by = EXCLUDED.deployed_by,
                  deployed_at = NOW()
-             RETURNING flow_id, environment, version, deployed_by, deployed_at",
+             RETURNING flow_id, environment, version, suspended, deployed_by, deployed_at",
         )
         .bind(tenant_id)
         .bind(flow_id)
@@ -1398,7 +1398,7 @@ impl FlowRepository for PgStore {
     ) -> Result<Option<FlowDeploymentRecord>, AppError> {
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
         let maybe_row = sqlx::query(
-            "SELECT flow_id, environment, version, deployed_by, deployed_at
+            "SELECT flow_id, environment, version, suspended, deployed_by, deployed_at
                FROM ax_flow_deployments
               WHERE flow_id = $1 AND environment = $2",
         )
