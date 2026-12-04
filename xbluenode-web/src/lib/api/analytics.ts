@@ -1,9 +1,11 @@
+import { z } from "zod";
 import type { ColumnMeta, Dataset, PaginatedList } from "./axhub";
 import { requestJson } from "./client.ts";
 import type {
   AggFn,
   ConnectorType,
   DataType,
+  DesignMaturity,
   GroundingMode,
   PiiCategory,
   RollupGrain,
@@ -625,7 +627,152 @@ export const analyticsApi = {
 
   runAxql: (payload: AxqlQueryRequest) =>
     jsonPost<AxqlQueryResponse>("/api/analytics/axql/run", payload),
+
+  listScoreModels: async (params?: {
+    model_key?: string;
+    maturity?: DesignMaturity;
+    limit?: number;
+    cursor?: string;
+  }): Promise<PaginatedList<ScoreModelRecord>> => {
+    const qs = new URLSearchParams();
+    if (params?.model_key) qs.set("model_key", params.model_key);
+    if (params?.maturity) qs.set("maturity", params.maturity);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const raw = await requestJson<unknown>(
+      `/api/analytics/score-models${suffix}`
+    );
+    if (Array.isArray(raw)) {
+      return {
+        items: z.array(ScoreModelRecordSchema).parse(raw),
+        next_cursor: null,
+      };
+    }
+    return ScoreModelListResponseSchema.parse(raw);
+  },
+
+  getScoreModel: async (id: string): Promise<ScoreModelRecord> => {
+    const raw = await requestJson<unknown>(
+      `/api/analytics/score-models/${encodeURIComponent(id)}`
+    );
+    return ScoreModelRecordSchema.parse(raw);
+  },
+
+  registerScoreModel: async (
+    req: RegisterScoreModelRequest
+  ): Promise<ScoreModelRecord> => {
+    const raw = await jsonPost<unknown>("/api/analytics/score-models", req);
+    return ScoreModelRecordSchema.parse(raw);
+  },
+
+  promoteScoreModel: async (
+    id: string
+  ): Promise<PromoteScoreModelResponse> => {
+    const raw = await jsonPost<unknown>(
+      `/api/analytics/score-models/${encodeURIComponent(id)}/promote`,
+      {}
+    );
+    return PromoteScoreModelResponseSchema.parse(raw);
+  },
 };
+
+export const ScoreModelRecordSchema = z.object({
+  id: z.string(),
+  model_key: z.string(),
+  display_name: z.string(),
+  maturity: z.enum(["PROPOSED", "CONFIRMED"]),
+  horizon_steps: z.number(),
+  embargo_steps: z.number(),
+  spec_json: z
+    .unknown()
+    .optional()
+    .transform((v) =>
+      typeof v === "object" && v !== null && !Array.isArray(v)
+        ? (v as Record<string, unknown>)
+        : {}
+    ),
+  metrics_json: z
+    .unknown()
+    .optional()
+    .transform((v) =>
+      typeof v === "object" && v !== null && !Array.isArray(v)
+        ? (v as Record<string, unknown>)
+        : {}
+    ),
+  artifact_relpath: z.string().optional().default(""),
+  created_by: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  created_at: z.string(),
+  promoted_at: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+});
+
+export type ScoreModelRecord = z.infer<typeof ScoreModelRecordSchema>;
+
+export const ScoreModelListResponseSchema = z.object({
+  items: z.array(ScoreModelRecordSchema),
+  next_cursor: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+});
+
+export interface RegisterScoreModelRequest {
+  model_key: string;
+  display_name: string;
+  maturity?: DesignMaturity;
+  horizon_steps: number;
+  embargo_steps: number;
+  spec_json: Record<string, unknown>;
+  metrics_json?: Record<string, unknown>;
+  artifact_relpath?: string;
+}
+
+export const PromoteScoreModelResponseSchema = z.object({
+  model: ScoreModelRecordSchema,
+  demoted_model_id: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+});
+
+export type PromoteScoreModelResponse = z.infer<
+  typeof PromoteScoreModelResponseSchema
+>;
+
+export function listScoreModels(params?: {
+  model_key?: string;
+  maturity?: DesignMaturity;
+  limit?: number;
+  cursor?: string;
+}): Promise<PaginatedList<ScoreModelRecord>> {
+  return analyticsApi.listScoreModels(params);
+}
+
+export function getScoreModel(id: string): Promise<ScoreModelRecord> {
+  return analyticsApi.getScoreModel(id);
+}
+
+export function registerScoreModel(
+  req: RegisterScoreModelRequest
+): Promise<ScoreModelRecord> {
+  return analyticsApi.registerScoreModel(req);
+}
+
+export function promoteScoreModel(
+  id: string
+): Promise<PromoteScoreModelResponse> {
+  return analyticsApi.promoteScoreModel(id);
+}
 
 export interface AxqlQueryRequest {
   axql: string;

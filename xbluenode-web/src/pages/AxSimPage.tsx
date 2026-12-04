@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
+  Activity,
   ExternalLink,
   GitBranch,
   GitCompare,
@@ -31,6 +32,7 @@ import { GoalDeadlineBanner } from "@/components/axsim/GoalDeadlineBanner";
 import { ImpactGraph } from "@/components/axsim/ImpactGraph";
 import { ImpactTable } from "@/components/axsim/ImpactTable";
 import { OverlayEditor } from "@/components/axsim/OverlayEditor";
+import { PanelReplayPanel } from "@/components/axsim/PanelReplayPanel";
 import { ReplayTimeline } from "@/components/axsim/ReplayTimeline";
 import { SandboxWizard } from "@/components/axsim/SandboxWizard";
 import { ScenarioCompare } from "@/components/axsim/ScenarioCompare";
@@ -51,7 +53,12 @@ import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
 import { MODULE_META } from "@/modules/meta";
 
-type WorkbenchTab = "topology" | "simulate" | "compare" | "decisions";
+type WorkbenchTab =
+  | "topology"
+  | "simulate"
+  | "compare"
+  | "decisions"
+  | "replays";
 
 interface TrackedSimDecision {
   readonly id: string;
@@ -76,6 +83,9 @@ function resolveSimTab(raw: string | null): WorkbenchTab {
   if (val === "topology" || val === "overlay") return "topology";
   if (val === "compare" || val === "ask") return "compare";
   if (val === "decisions") return "decisions";
+  if (val === "replays" || val === "replay" || val === "panel-replay") {
+    return "replays";
+  }
   return "simulate";
 }
 
@@ -523,6 +533,12 @@ export function AxSimPage() {
       icon: <ShieldCheck className="h-3.5 w-3.5" />,
       testId: "axsim-tab-decisions",
     },
+    {
+      key: "replays",
+      label: tx("面板回放", "Panel Replay"),
+      icon: <Activity className="h-3.5 w-3.5" />,
+      testId: "axsim-tab-replays",
+    },
   ];
 
   return (
@@ -669,7 +685,9 @@ export function AxSimPage() {
       <Tabs items={tabItems} value={activeTab} onChange={handleChangeTab} />
 
       {/* Tab Content */}
-      {!selectedSandboxId ? (
+      {activeTab === "replays" ? (
+        <PanelReplayPanel />
+      ) : !selectedSandboxId ? (
         <EmptyState
           title={tx("暂无推演沙盘", "No simulation sandboxes")}
           action={

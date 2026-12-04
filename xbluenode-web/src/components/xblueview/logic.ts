@@ -604,6 +604,7 @@ export interface BuildEChartsOptionParams {
   options?: Record<string, unknown>;
   data: LogicTabularData;
   isDark?: boolean;
+  locale?: string;
   nodeLabelMap?: Readonly<Record<string, string>>;
 }
 
@@ -790,8 +791,10 @@ export function buildEChartsOption(
     options,
     data,
     isDark = false,
+    locale = "zh",
     nodeLabelMap,
   } = params;
+  const isZhLocale = locale.toLowerCase().startsWith("zh");
   const palette = [...(isDark ? chartSpec.palette.dark : chartSpec.palette.light)];
   const tokens = isDark ? chartSpec.tokens.dark : chartSpec.tokens.light;
   const fontFamily = chartSpec.fontFamily;
@@ -1658,6 +1661,765 @@ export function buildEChartsOption(
     };
   }
 
+  if (kind === "RANGE_CANDLESTICK") {
+    const xField =
+      readLogicStr(encoding, "x") ??
+      readLogicStr(options, "time_field") ??
+      matchCandidateColumn(data, colMap, [
+        "step_key",
+        ...chartSpec.encodingFallbacks.timeCandidates,
+        ...chartSpec.encodingFallbacks.categoryCandidates,
+      ]) ??
+      data.columns[0]?.name ??
+      "step_key";
+    const xIdx = colMap.get(xField) ?? colMap.get(xField.toLowerCase()) ?? 0;
+
+    const openField =
+      readLogicStr(encoding, "open") ??
+      readLogicStr(options, "open_field") ??
+      matchCandidateColumn(
+        data,
+        colMap,
+        ["open", "open_val", "q25", "lower_quartile", "entry_price"],
+        new Set([xIdx])
+      ) ??
+      data.columns[1]?.name ??
+      "open";
+    const highField =
+      readLogicStr(encoding, "high") ??
+      readLogicStr(options, "high_field") ??
+      matchCandidateColumn(
+        data,
+        colMap,
+        ["high", "high_val", "max_val", "upper_envelope", "max"],
+        new Set([xIdx])
+      ) ??
+      data.columns[2]?.name ??
+      "high";
+    const lowField =
+      readLogicStr(encoding, "low") ??
+      readLogicStr(options, "low_field") ??
+      matchCandidateColumn(
+        data,
+        colMap,
+        ["low", "low_val", "min_val", "lower_envelope", "min"],
+        new Set([xIdx])
+      ) ??
+      data.columns[3]?.name ??
+      "low";
+    const closeField =
+      readLogicStr(encoding, "close") ??
+      readLogicStr(options, "close_field") ??
+      matchCandidateColumn(
+        data,
+        colMap,
+        [
+          "close",
+          "close_val",
+          "q75",
+          "upper_quartile",
+          "central_val",
+          "mark_price",
+          "value",
+        ],
+        new Set([xIdx])
+      ) ??
+      data.columns[4]?.name ??
+      data.columns[1]?.name ??
+      "close";
+    const volumeField =
+      readLogicStr(encoding, "volume") ??
+      readLogicStr(options, "volume_field") ??
+      matchCandidateColumn(
+        data,
+        colMap,
+        ["volume", "activity", "intensity", "count", "flow_volume", "turnover"],
+        new Set([xIdx])
+      );
+
+    const upColor = isDark ? "#2dd4bf" : "#0d9488";
+    const downColor = isDark ? "#fb923c" : "#d97706";
+    const upBarColor = isDark
+      ? "rgba(45, 212, 191, 0.52)"
+      : "rgba(13, 148, 136, 0.48)";
+    const downBarColor = isDark
+      ? "rgba(251, 146, 60, 0.52)"
+      : "rgba(217, 119, 6, 0.48)";
+
+    const rawCategories = rows.map((r) =>
+      String(readCellByName(r, colMap, xField, 0) ?? "")
+    );
+    const categories = rawCategories.map(formatAxisTimestampLabel);
+
+    const candleTuples: [number, number, number, number][] = [];
+    const closeSeries: number[] = [];
+    const highSeries: number[] = [];
+    const volBars: Array<{ value: number; itemStyle: { color: string } }> = [];
+
+    for (const r of rows) {
+      const oVal = toFiniteNumber(readCellByName(r, colMap, openField, 1)) ?? 0;
+      const hRaw = toFiniteNumber(readCellByName(r, colMap, highField, 2)) ?? oVal;
+      const lRaw = toFiniteNumber(readCellByName(r, colMap, lowField, 3)) ?? oVal;
+      const cVal = toFiniteNumber(readCellByName(r, colMap, closeField, 4)) ?? oVal;
+      const lo = Math.min(oVal, cVal, hRaw, lRaw);
+      const hi = Math.max(oVal, cVal, hRaw, lRaw);
+      candleTuples.push([oVal, cVal, lo, hi]);
+      closeSeries.push(cVal);
+      highSeries.push(hi);
+      const vVal = volumeField
+        ? (toFiniteNumber(readCellByName(r, colMap, volumeField)) ?? 0)
+        : Number(Math.abs(hi - lo).toFixed(4));
+      volBars.push({
+        value: Math.max(0, vVal),
+        itemStyle: { color: cVal >= oVal ? upBarColor : downBarColor },
+      });
+    }
+
+    const reservedNames = new Set(
+      [xField, openField, highField, lowField, closeField, volumeField ?? ""]
+        .filter(Boolean)
+        .map((s) => s.toLowerCase())
+    );
+
+    const explicitOverlays = Array.from(
+      new Set([
+        ...readLogicStrArray(encoding, "ma_fields"),
+        ...readLogicStrArray(options, "ma_fields"),
+        ...readLogicStrArray(options, "overlay_fields"),
+      ])
+    ).slice(0, 3);
+
+    const autoOverlayCols =
+      explicitOverlays.length > 0
+        ? explicitOverlays
+        : data.columns
+            .map((c) => c.name)
+            .filter(
+              (name) =>
+                !reservedNames.has(name.toLowerCase()) &&
+                /^(ma_?\d+|ema_?\d+|env_|band_|ref_)/i.test(name)
+            )
+            .slice(0, 3);
+
+    const overlaySeries: Record<string, unknown>[] = [];
+    const overlayColors = isDark
+      ? ["#60a5fa", "#c084fc", "#facc15"]
+      : ["#2563eb", "#7c3aed", "#0284c7"];
+
+    if (autoOverlayCols.length > 0) {
+      autoOverlayCols.forEach((colName, idx) => {
+        const lineColor = overlayColors[idx % overlayColors.length] ?? "#2563eb";
+        overlaySeries.push({
+          name: colName,
+          type: "line",
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          smooth: 0.25,
+          showSymbol: false,
+          itemStyle: { color: lineColor },
+          lineStyle: { color: lineColor, width: 1.5 },
+          data: rows.map((r) => {
+            const v = toFiniteNumber(readCellByName(r, colMap, colName));
+            return v;
+          }),
+        });
+      });
+    } else if (options?.show_ma !== false && closeSeries.length > 0) {
+      const rawPeriods = Array.isArray(options?.ma_periods)
+        ? options.ma_periods
+            .map((p) => toFiniteNumber(p))
+            .filter((p): p is number => p !== null && p >= 2)
+            .map((p) => Math.round(p))
+            .slice(0, 3)
+        : [5, 20];
+      rawPeriods.forEach((period, idx) => {
+        const lineColor = overlayColors[idx % overlayColors.length] ?? "#2563eb";
+        const maVals = closeSeries.map((_, rIdx) => {
+          const start = Math.max(0, rIdx - period + 1);
+          const slice = closeSeries.slice(start, rIdx + 1);
+          const sum = slice.reduce((acc, v) => acc + v, 0);
+          return Number((sum / Math.max(1, slice.length)).toFixed(4));
+        });
+        overlaySeries.push({
+          name: `MA${period}`,
+          type: "line",
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          smooth: 0.25,
+          showSymbol: false,
+          itemStyle: { color: lineColor },
+          lineStyle: { color: lineColor, width: 1.5 },
+          data: maVals,
+        });
+      });
+    }
+
+    const signalField =
+      readLogicStr(options, "signal_flag_field") ??
+      readLogicStr(encoding, "signal_field") ??
+      matchCandidateColumn(
+        data,
+        colMap,
+        ["signal_flag", "marker", "event_pin", "anchor_flag"],
+        new Set([xIdx])
+      );
+    const markPoints: Record<string, unknown>[] = [];
+    const markLines: Record<string, unknown>[] = [];
+
+    if (signalField) {
+      rows.forEach((r, rIdx) => {
+        const sigRaw = readCellByName(r, colMap, signalField);
+        const isHit =
+          sigRaw === true ||
+          sigRaw === 1 ||
+          (typeof sigRaw === "string" &&
+            sigRaw.trim().length > 0 &&
+            sigRaw.trim().toLowerCase() !== "false" &&
+            sigRaw.trim() !== "0");
+        if (isHit) {
+          const labelStr =
+            typeof sigRaw === "string" &&
+            sigRaw.trim().toLowerCase() !== "true" &&
+            sigRaw.trim() !== "1"
+              ? sigRaw.trim()
+              : isZhLocale
+                ? "锚点"
+                : "Pin";
+          markPoints.push({
+            name: labelStr,
+            coord: [categories[rIdx] ?? "", highSeries[rIdx] ?? 0],
+            value: labelStr,
+            symbol: "pin",
+            symbolSize: 26,
+            itemStyle: { color: "#2563eb" },
+          });
+        }
+      });
+    }
+
+    if (Array.isArray(options?.markers)) {
+      for (const rawMarker of options.markers) {
+        if (
+          typeof rawMarker !== "object" ||
+          rawMarker === null ||
+          Array.isArray(rawMarker)
+        ) {
+          continue;
+        }
+        const mRec = rawMarker as Record<string, unknown>;
+        const mLabel =
+          readLogicStr(mRec, "label") ?? (isZhLocale ? "标记" : "Marker");
+        const mKind = (readLogicStr(mRec, "kind") ?? "pin").toLowerCase();
+        const mX = readLogicStr(mRec, "x");
+        const mY = toFiniteNumber(mRec.y);
+        if (mKind === "line" && mY !== null) {
+          markLines.push({ yAxis: mY, name: mLabel });
+        } else if (mX) {
+          const fmtX = formatAxisTimestampLabel(mX);
+          const matchedIdx = categories.indexOf(fmtX);
+          const yCoord =
+            mY ?? (matchedIdx >= 0 ? (highSeries[matchedIdx] ?? 0) : 0);
+          markPoints.push({
+            name: mLabel,
+            coord: [fmtX, yCoord],
+            value: mLabel,
+            symbol: "pin",
+            symbolSize: 26,
+            itemStyle: { color: "#2563eb" },
+          });
+        }
+      }
+    }
+
+    const rangeLabel =
+      readLogicStr(options, "range_label") ??
+      (isZhLocale ? "四值区间" : "Range");
+    const volLabel =
+      readLogicStr(options, "volume_label") ??
+      volumeField ??
+      (isZhLocale ? "活跃强度" : "Intensity");
+
+    const candleSeriesObj: Record<string, unknown> = {
+      name: rangeLabel,
+      type: "candlestick",
+      xAxisIndex: 0,
+      yAxisIndex: 0,
+      itemStyle: {
+        color: upColor,
+        color0: downColor,
+        borderColor: upColor,
+        borderColor0: downColor,
+      },
+      data: candleTuples,
+    };
+    if (markPoints.length > 0) {
+      candleSeriesObj.markPoint = {
+        data: markPoints,
+        label: { fontSize: 9, fontFamily, color: "#ffffff" },
+      };
+    }
+    if (markLines.length > 0) {
+      candleSeriesObj.markLine = {
+        silent: true,
+        symbol: ["none", "none"],
+        lineStyle: {
+          color: isDark ? "#fb7185" : "#e11d48",
+          type: "dashed",
+          width: 1.25,
+        },
+        data: markLines,
+      };
+    }
+
+    return {
+      clickField: xField,
+      option: {
+        animation: false,
+        color: palette,
+        textStyle: rootTextStyle,
+        tooltip: {
+          ...baseTooltip,
+          trigger: "axis",
+        },
+        axisPointer: {
+          link: [{ xAxisIndex: [0, 1] }],
+        },
+        legend: {
+          top: 0,
+          type: "scroll",
+          textStyle: { color: tokens.subtext, fontFamily, fontSize: 11 },
+        },
+        grid: [
+          { left: 50, right: 16, top: 28, height: "52%" },
+          { left: 50, right: 16, top: "68%", height: "19%" },
+        ],
+        dataZoom: [
+          { type: "inside", xAxisIndex: [0, 1], start: 0, end: 100 },
+          {
+            type: "slider",
+            xAxisIndex: [0, 1],
+            bottom: 2,
+            height: 12,
+            start: 0,
+            end: 100,
+            borderColor: "transparent",
+          },
+        ],
+        xAxis: [
+          {
+            type: "category",
+            gridIndex: 0,
+            data: categories,
+            axisLabel: { show: false },
+            axisTick: { show: false },
+            axisLine: { lineStyle: { color: tokens.axisLine } },
+          },
+          {
+            type: "category",
+            gridIndex: 1,
+            data: categories,
+            axisLabel: {
+              color: tokens.subtext,
+              fontFamily,
+              fontSize: 10,
+              hideOverlap: true,
+            },
+            axisLine: { lineStyle: { color: tokens.axisLine } },
+          },
+        ],
+        yAxis: [
+          {
+            type: "value",
+            gridIndex: 0,
+            scale: true,
+            splitNumber: 4,
+            axisLabel: {
+              color: tokens.subtext,
+              fontFamily,
+              fontSize: 10,
+              hideOverlap: true,
+            },
+            splitLine: { lineStyle: { color: tokens.splitLine, type: "dashed" } },
+          },
+          {
+            type: "value",
+            gridIndex: 1,
+            splitNumber: 2,
+            axisLabel: {
+              color: tokens.subtext,
+              fontFamily,
+              fontSize: 9,
+              hideOverlap: true,
+            },
+            splitLine: { show: false },
+          },
+        ],
+        series: [
+          candleSeriesObj,
+          ...overlaySeries,
+          {
+            name: volLabel,
+            type: "bar",
+            xAxisIndex: 1,
+            yAxisIndex: 1,
+            data: volBars,
+          },
+        ],
+      },
+    };
+  }
+
+  if (kind === "TRAJECTORY_DRAWDOWN") {
+    const xField =
+      readLogicStr(encoding, "x") ??
+      readLogicStr(options, "time_field") ??
+      matchCandidateColumn(data, colMap, [
+        "step_key",
+        ...chartSpec.encodingFallbacks.timeCandidates,
+        "step",
+        ...chartSpec.encodingFallbacks.categoryCandidates,
+      ]) ??
+      data.columns[0]?.name ??
+      "step_key";
+    const xIdx = colMap.get(xField) ?? colMap.get(xField.toLowerCase()) ?? 0;
+
+    const yEnc = readLogicStrArray(encoding, "y");
+    const primaryField =
+      yEnc[0] ??
+      readLogicStr(options, "primary_field") ??
+      matchCandidateColumn(
+        data,
+        colMap,
+        [
+          "nav_multiple",
+          "nav",
+          "equity",
+          "cumulative_value",
+          "trajectory",
+          "primary",
+          "value",
+        ],
+        new Set([xIdx])
+      ) ??
+      data.columns[findFirstNumericColIdx(data, new Set([xIdx]))]?.name ??
+      "nav";
+    const primaryIdx =
+      colMap.get(primaryField) ?? colMap.get(primaryField.toLowerCase()) ?? 1;
+
+    const ddField =
+      readLogicStr(encoding, "drawdown") ??
+      readLogicStr(options, "drawdown_field") ??
+      matchCandidateColumn(
+        data,
+        colMap,
+        ["drawdown", "underwater", "dd", "drawdown_pct"],
+        new Set([xIdx, primaryIdx])
+      );
+    const ddIdx = ddField
+      ? (colMap.get(ddField) ?? colMap.get(ddField.toLowerCase()))
+      : undefined;
+
+    const explicitBenchmarks = Array.from(
+      new Set([
+        ...readLogicStrArray(encoding, "benchmarks"),
+        ...readLogicStrArray(options, "benchmark_fields"),
+        ...yEnc.slice(1),
+      ])
+    )
+      .filter((b) => b !== primaryField && b !== ddField)
+      .slice(0, 3);
+
+    const benchmarkFields =
+      explicitBenchmarks.length > 0
+        ? explicitBenchmarks
+        : data.columns
+            .map((c, idx) => ({ name: c.name, idx }))
+            .filter(
+              ({ name, idx }) =>
+                idx !== xIdx &&
+                idx !== primaryIdx &&
+                idx !== ddIdx &&
+                /^(bench_|benchmark_|ref_|baseline_)/i.test(name)
+            )
+            .map((it) => it.name)
+            .slice(0, 3);
+
+    const rawCategories = rows.map((r) =>
+      String(readCellByName(r, colMap, xField, 0) ?? "")
+    );
+    const categories = rawCategories.map(formatAxisTimestampLabel);
+
+    const primaryData = rows.map(
+      (r) => toFiniteNumber(readCellByName(r, colMap, primaryField, 1)) ?? 0
+    );
+
+    let ddData: number[];
+    if (ddField && ddIdx !== undefined) {
+      const rawDd = rows.map(
+        (r) => toFiniteNumber(readCellByName(r, colMap, ddField)) ?? 0
+      );
+      const hasNegative = rawDd.some((v) => v < 0);
+      const hasPositive = rawDd.some((v) => v > 0);
+      ddData = rawDd.map((v) => {
+        if (!hasNegative && hasPositive) {
+          return -Math.abs(v);
+        }
+        return Math.min(0, v);
+      });
+    } else {
+      let runningPeak = -Infinity;
+      ddData = primaryData.map((v) => {
+        if (v > runningPeak) runningPeak = v;
+        if (runningPeak > 0) {
+          return Number(((v - runningPeak) / runningPeak).toFixed(6));
+        }
+        return 0;
+      });
+    }
+
+    let troughIdx = -1;
+    let troughVal = 0;
+    ddData.forEach((v, idx) => {
+      if (v < troughVal) {
+        troughVal = v;
+        troughIdx = idx;
+      }
+    });
+
+    const haltField =
+      readLogicStr(options, "halt_field") ??
+      matchCandidateColumn(
+        data,
+        colMap,
+        ["is_halted", "halted", "paused"],
+        new Set([xIdx])
+      );
+    const regimeField =
+      readLogicStr(options, "regime_field") ??
+      matchCandidateColumn(
+        data,
+        colMap,
+        ["regime_code", "regime", "state"],
+        new Set([xIdx])
+      );
+    const haltRegimes = new Set(
+      [
+        ...readLogicStrArray(options, "halt_regimes"),
+        "HALT",
+        "PAUSED",
+        "SUSPENDED",
+      ].map((s) => s.toUpperCase())
+    );
+
+    const haltBands: Array<[Record<string, unknown>, Record<string, unknown>]> =
+      [];
+    let bandStart: number | null = null;
+    rows.forEach((r, idx) => {
+      const haltedByBool = haltField
+        ? Boolean(
+            readCellByName(r, colMap, haltField) === true ||
+              readCellByName(r, colMap, haltField) === 1 ||
+              String(readCellByName(r, colMap, haltField) ?? "").toLowerCase() ===
+                "true"
+          )
+        : false;
+      const regimeStr = regimeField
+        ? String(readCellByName(r, colMap, regimeField) ?? "")
+            .trim()
+            .toUpperCase()
+        : "";
+      const isHaltedRow =
+        haltedByBool || (regimeStr.length > 0 && haltRegimes.has(regimeStr));
+      if (isHaltedRow && bandStart === null) {
+        bandStart = idx;
+      } else if (!isHaltedRow && bandStart !== null) {
+        haltBands.push([
+          { xAxis: categories[bandStart] ?? "" },
+          { xAxis: categories[idx - 1] ?? "" },
+        ]);
+        bandStart = null;
+      }
+    });
+    if (bandStart !== null && categories.length > 0) {
+      haltBands.push([
+        { xAxis: categories[bandStart] ?? "" },
+        { xAxis: categories[categories.length - 1] ?? "" },
+      ]);
+    }
+
+    const primaryColor = palette[0] ?? "#2563eb";
+    const benchColors = isDark
+      ? ["#38bdf8", "#c084fc", "#facc15"]
+      : ["#0d9488", "#7c3aed", "#d97706"];
+    const ddColor = isDark ? "#fb7185" : "#e11d48";
+
+    const primaryLabel =
+      readLogicStr(options, "primary_label") ??
+      (primaryField === "nav_multiple" || primaryField === "nav"
+        ? isZhLocale
+          ? "主轨迹"
+          : "Trajectory"
+        : primaryField);
+
+    const primarySeriesObj: Record<string, unknown> = {
+      name: primaryLabel,
+      type: "line",
+      xAxisIndex: 0,
+      yAxisIndex: 0,
+      smooth: 0.2,
+      showSymbol: false,
+      itemStyle: { color: primaryColor },
+      lineStyle: { color: primaryColor, width: 2.25 },
+      data: primaryData,
+    };
+    if (haltBands.length > 0) {
+      primarySeriesObj.markArea = {
+        silent: true,
+        itemStyle: {
+          color: isDark
+            ? "rgba(250, 204, 21, 0.11)"
+            : "rgba(217, 119, 6, 0.10)",
+        },
+        data: haltBands,
+      };
+    }
+
+    const benchSeriesObjs: Record<string, unknown>[] = benchmarkFields.map(
+      (bf, idx) => {
+        const bColor = benchColors[idx % benchColors.length] ?? "#0d9488";
+        return {
+          name: bf,
+          type: "line",
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          smooth: 0.2,
+          showSymbol: false,
+          itemStyle: { color: bColor },
+          lineStyle: { color: bColor, width: 1.5, type: "dashed" },
+          data: rows.map(
+            (r) => toFiniteNumber(readCellByName(r, colMap, bf)) ?? 0
+          ),
+        };
+      }
+    );
+
+    const ddSeriesObj: Record<string, unknown> = {
+      name: isZhLocale ? "水下回撤" : "Drawdown",
+      type: "line",
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      smooth: 0.15,
+      showSymbol: false,
+      itemStyle: { color: ddColor },
+      lineStyle: { color: ddColor, width: 1.5 },
+      areaStyle: { origin: "end", opacity: 0.24 },
+      data: ddData,
+    };
+    if (troughIdx >= 0 && troughVal < 0) {
+      ddSeriesObj.markPoint = {
+        data: [
+          {
+            name: isZhLocale ? "最大回撤" : "Max DD",
+            coord: [categories[troughIdx] ?? "", troughVal],
+            value: Number(troughVal.toFixed(4)),
+            symbol: "pin",
+            symbolSize: 26,
+            itemStyle: { color: ddColor },
+          },
+        ],
+        label: { fontSize: 9, fontFamily, color: "#ffffff" },
+      };
+    }
+
+    return {
+      clickField: xField,
+      option: {
+        animation: false,
+        color: palette,
+        textStyle: rootTextStyle,
+        tooltip: {
+          ...baseTooltip,
+          trigger: "axis",
+        },
+        axisPointer: {
+          link: [{ xAxisIndex: [0, 1] }],
+        },
+        legend: {
+          top: 0,
+          type: "scroll",
+          textStyle: { color: tokens.subtext, fontFamily, fontSize: 11 },
+        },
+        grid: [
+          { left: 52, right: 16, top: 28, height: "49%" },
+          { left: 52, right: 16, top: "65%", height: "23%" },
+        ],
+        dataZoom: [
+          { type: "inside", xAxisIndex: [0, 1], start: 0, end: 100 },
+          {
+            type: "slider",
+            xAxisIndex: [0, 1],
+            bottom: 2,
+            height: 12,
+            start: 0,
+            end: 100,
+            borderColor: "transparent",
+          },
+        ],
+        xAxis: [
+          {
+            type: "category",
+            gridIndex: 0,
+            data: categories,
+            axisLabel: { show: false },
+            axisTick: { show: false },
+            axisLine: { lineStyle: { color: tokens.axisLine } },
+          },
+          {
+            type: "category",
+            gridIndex: 1,
+            data: categories,
+            axisLabel: {
+              color: tokens.subtext,
+              fontFamily,
+              fontSize: 10,
+              hideOverlap: true,
+            },
+            axisLine: { lineStyle: { color: tokens.axisLine } },
+          },
+        ],
+        yAxis: [
+          {
+            type: "value",
+            gridIndex: 0,
+            scale: true,
+            splitNumber: 4,
+            axisLabel: {
+              color: tokens.subtext,
+              fontFamily,
+              fontSize: 10,
+              hideOverlap: true,
+            },
+            splitLine: { lineStyle: { color: tokens.splitLine, type: "dashed" } },
+          },
+          {
+            type: "value",
+            gridIndex: 1,
+            max: 0,
+            splitNumber: 2,
+            axisLabel: {
+              color: tokens.subtext,
+              fontFamily,
+              fontSize: 9,
+              hideOverlap: true,
+            },
+            splitLine: { lineStyle: { color: tokens.splitLine, type: "dashed" } },
+          },
+        ],
+        series: [primarySeriesObj, ...benchSeriesObjs, ddSeriesObj],
+      },
+    };
+  }
+
   // GRAPH_TOPOLOGY ECharts graph renderer (10-column record_kind NODE/LINK + 3-column preview)
   const parsedGraph = parseGraphTopologyData(data);
   const catList = parsedGraph.categories;
@@ -2041,5 +2803,604 @@ export function computeMagneticSnapGuides(
   return {
     verticalCols: Array.from(vSet).sort((a, b) => a - b),
     horizontalRows: Array.from(hSet).sort((a, b) => a - b),
+  };
+}
+
+// =========================================================================
+// Step 39: Declarative Row Inspector, Attribution Identity & Multi-Tab View
+// =========================================================================
+
+export interface NormalizedQuickActionSpec {
+  readonly node_type: string;
+  readonly action_name: string;
+  readonly label_zh: string;
+  readonly label_en: string;
+  readonly subgraph_slug?: string;
+  readonly input_schema?: Record<string, unknown>;
+}
+
+export interface NormalizedRowInspectorSpec {
+  readonly entityKeyColumn: string;
+  readonly titleColumn?: string;
+  readonly scoreColumn?: string;
+  readonly baselineColumn?: string;
+  readonly attributionColumn: string;
+  readonly riskBadgesColumn?: string;
+  readonly leftGroupTitle: { readonly key: string; readonly zh: string; readonly en: string };
+  readonly rightGroupTitle: { readonly key: string; readonly zh: string; readonly en: string };
+  readonly detailSeriesSql?: string;
+  readonly detailSeriesWidgetKind: string;
+  readonly seriesEncoding?: Record<string, unknown>;
+  readonly seriesOptions?: Record<string, unknown>;
+  readonly quickActions: NormalizedQuickActionSpec[];
+}
+
+function isPlainObj(val: unknown): val is Record<string, unknown> {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
+
+export function normalizeRowInspectorSpec(
+  options: Record<string, unknown> | undefined
+): NormalizedRowInspectorSpec | null {
+  if (!options || !isPlainObj(options.row_inspector)) {
+    return null;
+  }
+  const raw = options.row_inspector;
+  if (raw.enabled === false) {
+    return null;
+  }
+
+  const entityKeyColumn =
+    readLogicStr(raw, "entity_key_column") ??
+    readLogicStr(raw, "entity_key_field") ??
+    "entity_key";
+  const attributionColumn =
+    readLogicStr(raw, "attribution_column") ??
+    readLogicStr(raw, "breakdown_json_field") ??
+    "attribution_json";
+
+  const leftRaw = isPlainObj(raw.left_group) ? raw.left_group : undefined;
+  const rightRaw = isPlainObj(raw.right_group) ? raw.right_group : undefined;
+
+  const seriesBinding = isPlainObj(raw.series_binding)
+    ? raw.series_binding
+    : undefined;
+  const detailSeriesSql =
+    readLogicStr(raw, "detail_series_sql") ??
+    readLogicStr(seriesBinding, "sql_template");
+  const detailSeriesWidgetKind =
+    readLogicStr(raw, "detail_series_widget_kind") ?? "RANGE_CANDLESTICK";
+
+  const seriesEncoding: Record<string, unknown> = {};
+  const seriesOptions: Record<string, unknown> = {};
+  if (seriesBinding) {
+    const tf = readLogicStr(seriesBinding, "time_field");
+    const of = readLogicStr(seriesBinding, "open_field");
+    const hf = readLogicStr(seriesBinding, "high_field");
+    const lf = readLogicStr(seriesBinding, "low_field");
+    const cf = readLogicStr(seriesBinding, "close_field");
+    const vf = readLogicStr(seriesBinding, "volume_field");
+    const sf = readLogicStr(seriesBinding, "signal_flag_field");
+    if (tf) seriesEncoding.x = tf;
+    if (of) seriesEncoding.open = of;
+    if (hf) seriesEncoding.high = hf;
+    if (lf) seriesEncoding.low = lf;
+    if (cf) seriesEncoding.close = cf;
+    if (vf) seriesEncoding.volume = vf;
+    if (sf) seriesOptions.signal_flag_field = sf;
+  }
+
+  const quickActions: NormalizedQuickActionSpec[] = [];
+  const rawActionsList = Array.isArray(raw.quick_actions)
+    ? raw.quick_actions
+    : isPlainObj(raw.quick_action)
+      ? [raw.quick_action]
+      : [];
+
+  for (const item of rawActionsList) {
+    if (!isPlainObj(item)) continue;
+    const nodeType = readLogicStr(item, "node_type");
+    const actionName = readLogicStr(item, "action_name");
+    if (!nodeType || !actionName) continue;
+    const zh =
+      readLogicStr(item, "label_zh") ??
+      readLogicStr(item, "button_zh") ??
+      "记入台账";
+    const en =
+      readLogicStr(item, "label_en") ??
+      readLogicStr(item, "button_en") ??
+      "Log Entry";
+    quickActions.push({
+      node_type: nodeType,
+      action_name: actionName,
+      label_zh: zh,
+      label_en: en,
+      subgraph_slug: readLogicStr(item, "subgraph_slug"),
+      input_schema: isPlainObj(item.input_schema)
+        ? item.input_schema
+        : undefined,
+    });
+  }
+
+  return {
+    entityKeyColumn,
+    titleColumn: readLogicStr(raw, "title_column"),
+    scoreColumn:
+      readLogicStr(raw, "score_column") ??
+      readLogicStr(raw, "total_score_field"),
+    baselineColumn: readLogicStr(raw, "baseline_field"),
+    attributionColumn,
+    riskBadgesColumn: readLogicStr(raw, "risk_badges_field"),
+    leftGroupTitle: {
+      key: readLogicStr(leftRaw, "group_key") ?? "positive",
+      zh: readLogicStr(leftRaw, "title_zh") ?? "正向指标归因",
+      en: readLogicStr(leftRaw, "title_en") ?? "Positive Drivers",
+    },
+    rightGroupTitle: {
+      key: readLogicStr(rightRaw, "group_key") ?? "risk",
+      zh: readLogicStr(rightRaw, "title_zh") ?? "风险与约束归因",
+      en: readLogicStr(rightRaw, "title_en") ?? "Risk & Penalties",
+    },
+    detailSeriesSql,
+    detailSeriesWidgetKind,
+    seriesEncoding,
+    seriesOptions,
+    quickActions,
+  };
+}
+
+export interface ParsedAttributionItem {
+  readonly key: string;
+  readonly labelZh: string;
+  readonly labelEn: string;
+  readonly rawDisplay: string;
+  readonly effectivePoints: number;
+  readonly isMuted: boolean;
+}
+
+export interface ParsedAttributionGroup {
+  readonly groupKey: string;
+  readonly titleZh: string;
+  readonly titleEn: string;
+  readonly subtotal: number;
+  readonly items: ParsedAttributionItem[];
+}
+
+export interface ParsedShapFeature {
+  readonly key: string;
+  readonly labelZh: string;
+  readonly labelEn: string;
+  readonly contribution: number;
+  readonly rawDisplay?: string;
+}
+
+export interface ParsedAttributionBreakdown {
+  readonly baseline: number;
+  readonly minScore: number;
+  readonly maxScore: number;
+  readonly positiveDelta: number;
+  readonly negativeDelta: number;
+  readonly computedTotal: number;
+  readonly totalScore: number;
+  readonly identityVerified: boolean;
+  readonly formulaText: string;
+  readonly leftGroup: ParsedAttributionGroup;
+  readonly rightGroup: ParsedAttributionGroup;
+  readonly shapFeatures: ParsedShapFeature[];
+  readonly riskBadges: string[];
+}
+
+function parseSingleAttributionItem(
+  rawItem: Record<string, unknown>,
+  fallbackIdx: number
+): ParsedAttributionItem {
+  const key =
+    readLogicStr(rawItem, "key") ??
+    readLogicStr(rawItem, "item_key") ??
+    readLogicStr(rawItem, "feature") ??
+    `item_${fallbackIdx}`;
+  const labelZh =
+    readLogicStr(rawItem, "label_zh") ??
+    readLogicStr(rawItem, "title_zh") ??
+    readLogicStr(rawItem, "label") ??
+    key;
+  const labelEn =
+    readLogicStr(rawItem, "label_en") ??
+    readLogicStr(rawItem, "title_en") ??
+    readLogicStr(rawItem, "label") ??
+    key;
+  const statusUpper = (readLogicStr(rawItem, "status") ?? "").toUpperCase();
+  const hasRawField =
+    "raw_value" in rawItem || "value" in rawItem || "display_value" in rawItem;
+  const rawVal =
+    "display_value" in rawItem && rawItem.display_value !== undefined
+      ? rawItem.display_value
+      : "raw_value" in rawItem && rawItem.raw_value !== undefined
+        ? rawItem.raw_value
+        : rawItem.value;
+  const isMuted =
+    statusUpper === "MUTED" || (hasRawField && rawVal === null);
+  const rawPoints =
+    toFiniteNumber(rawItem.points ?? rawItem.score ?? rawItem.delta) ?? 0;
+  const effectivePoints = isMuted ? 0 : rawPoints;
+  const rawDisplay = isMuted
+    ? "-"
+    : rawVal === undefined || rawVal === null
+      ? "-"
+      : typeof rawVal === "number"
+        ? String(Number(rawVal.toFixed(4)))
+        : String(rawVal);
+
+  return {
+    key,
+    labelZh,
+    labelEn,
+    rawDisplay,
+    effectivePoints,
+    isMuted,
+  };
+}
+
+function formatSignedFixed(val: number): string {
+  const rounded = Number(val.toFixed(2));
+  return `${rounded}`;
+}
+
+export function parseAttributionBreakdown(
+  rawJson: unknown,
+  rowObj: Record<string, unknown>,
+  spec: NormalizedRowInspectorSpec
+): ParsedAttributionBreakdown {
+  let parsedObj: Record<string, unknown> = {};
+  if (typeof rawJson === "string" && rawJson.trim().length > 0) {
+    try {
+      const candidate: unknown = JSON.parse(rawJson);
+      if (isPlainObj(candidate)) {
+        parsedObj = candidate;
+      }
+    } catch {
+      parsedObj = {};
+    }
+  } else if (isPlainObj(rawJson)) {
+    parsedObj = rawJson;
+  }
+
+  const baseline =
+    toFiniteNumber(parsedObj.baseline) ??
+    (spec.baselineColumn
+      ? toFiniteNumber(rowObj[spec.baselineColumn])
+      : null) ??
+    100;
+  const minScore =
+    toFiniteNumber(parsedObj.min_score ?? parsedObj.min) ?? 0;
+  const maxScore =
+    toFiniteNumber(parsedObj.max_score ?? parsedObj.max) ?? 200;
+
+  let leftItems: ParsedAttributionItem[] = [];
+  let rightItems: ParsedAttributionItem[] = [];
+  let leftTitle = spec.leftGroupTitle;
+  let rightTitle = spec.rightGroupTitle;
+
+  if (Array.isArray(parsedObj.groups) && parsedObj.groups.length > 0) {
+    const validGroups = parsedObj.groups.filter(isPlainObj);
+    const g0 = validGroups[0];
+    const g1 = validGroups[1];
+    if (g0) {
+      leftTitle = {
+        key: readLogicStr(g0, "group_key") ?? leftTitle.key,
+        zh: readLogicStr(g0, "title_zh") ?? leftTitle.zh,
+        en: readLogicStr(g0, "title_en") ?? leftTitle.en,
+      };
+      const g0Items = Array.isArray(g0.items) ? g0.items.filter(isPlainObj) : [];
+      leftItems = g0Items.map((it, idx) => parseSingleAttributionItem(it, idx));
+    }
+    if (g1) {
+      rightTitle = {
+        key: readLogicStr(g1, "group_key") ?? rightTitle.key,
+        zh: readLogicStr(g1, "title_zh") ?? rightTitle.zh,
+        en: readLogicStr(g1, "title_en") ?? rightTitle.en,
+      };
+      const g1Items = Array.isArray(g1.items) ? g1.items.filter(isPlainObj) : [];
+      rightItems = g1Items.map((it, idx) =>
+        parseSingleAttributionItem(it, idx + 100)
+      );
+    }
+    for (let gIdx = 2; gIdx < validGroups.length; gIdx += 1) {
+      const extra = validGroups[gIdx];
+      const extraItems = Array.isArray(extra?.items)
+        ? extra.items.filter(isPlainObj)
+        : [];
+      const mapped = extraItems.map((it, idx) =>
+        parseSingleAttributionItem(it, gIdx * 100 + idx)
+      );
+      if (gIdx % 2 === 0) {
+        leftItems.push(...mapped);
+      } else {
+        rightItems.push(...mapped);
+      }
+    }
+  } else if (Array.isArray(parsedObj.items)) {
+    const allItems = parsedObj.items.filter(isPlainObj);
+    allItems.forEach((rawIt, idx) => {
+      const parsedIt = parseSingleAttributionItem(rawIt, idx);
+      const grp = (readLogicStr(rawIt, "group") ?? "").toLowerCase();
+      if (
+        grp === rightTitle.key.toLowerCase() ||
+        grp === "negative" ||
+        grp === "risk" ||
+        grp === "penalty" ||
+        (!parsedIt.isMuted && parsedIt.effectivePoints < 0)
+      ) {
+        rightItems.push(parsedIt);
+      } else {
+        leftItems.push(parsedIt);
+      }
+    });
+  }
+
+  const allItems = [...leftItems, ...rightItems];
+  const hasItemBreakdown = allItems.length > 0;
+
+  const positiveDelta = hasItemBreakdown
+    ? Number(
+        allItems
+          .filter((it) => !it.isMuted && it.effectivePoints > 0)
+          .reduce((acc, it) => acc + it.effectivePoints, 0)
+          .toFixed(6)
+      )
+    : (toFiniteNumber(parsedObj.positive_delta) ?? 0);
+
+  const negativeDelta = hasItemBreakdown
+    ? Number(
+        allItems
+          .filter((it) => !it.isMuted && it.effectivePoints < 0)
+          .reduce((acc, it) => acc + it.effectivePoints, 0)
+          .toFixed(6)
+      )
+    : (toFiniteNumber(parsedObj.negative_delta) ?? 0);
+
+  const leftSubtotal = Number(
+    leftItems
+      .reduce((acc, it) => acc + it.effectivePoints, 0)
+      .toFixed(6)
+  );
+  const rightSubtotal = Number(
+    rightItems
+      .reduce((acc, it) => acc + it.effectivePoints, 0)
+      .toFixed(6)
+  );
+
+  const unclipped = baseline + positiveDelta + negativeDelta;
+  const computedTotal = Number(
+    Math.min(maxScore, Math.max(minScore, unclipped)).toFixed(6)
+  );
+  const reportedScore =
+    toFiniteNumber(parsedObj.total_score) ??
+    (spec.scoreColumn ? toFiniteNumber(rowObj[spec.scoreColumn]) : null);
+  const totalScore = reportedScore ?? computedTotal;
+  const identityVerified = Math.abs(computedTotal - totalScore) <= 1e-4;
+
+  const negAbsStr = formatSignedFixed(Math.abs(negativeDelta));
+  const formulaText = `clip(${formatSignedFixed(baseline)} + ${formatSignedFixed(positiveDelta)} - ${negAbsStr}, ${formatSignedFixed(minScore)}, ${formatSignedFixed(maxScore)}) = ${formatSignedFixed(totalScore)}`;
+
+  const shapFeatures: ParsedShapFeature[] = [];
+  if (Array.isArray(parsedObj.shap_top_features)) {
+    for (const rawShap of parsedObj.shap_top_features) {
+      if (!isPlainObj(rawShap)) continue;
+      const fKey =
+        readLogicStr(rawShap, "feature") ??
+        readLogicStr(rawShap, "key") ??
+        readLogicStr(rawShap, "name");
+      const contrib = toFiniteNumber(
+        rawShap.contribution ?? rawShap.shap_value ?? rawShap.value
+      );
+      if (!fKey || contrib === null) continue;
+      shapFeatures.push({
+        key: fKey,
+        labelZh: readLogicStr(rawShap, "label_zh") ?? fKey,
+        labelEn: readLogicStr(rawShap, "label_en") ?? fKey,
+        contribution: contrib,
+        rawDisplay:
+          rawShap.raw_value !== undefined && rawShap.raw_value !== null
+            ? String(rawShap.raw_value)
+            : undefined,
+      });
+    }
+  }
+
+  const riskBadges: string[] = [];
+  const rawBadgesSource =
+    (spec.riskBadgesColumn ? rowObj[spec.riskBadgesColumn] : undefined) ??
+    parsedObj.risk_badges;
+  if (Array.isArray(rawBadgesSource)) {
+    for (const b of rawBadgesSource) {
+      if (typeof b === "string" && b.trim().length > 0) {
+        riskBadges.push(b.trim());
+      }
+    }
+  } else if (typeof rawBadgesSource === "string" && rawBadgesSource.trim().length > 0) {
+    try {
+      const parsedArr: unknown = JSON.parse(rawBadgesSource);
+      if (Array.isArray(parsedArr)) {
+        for (const b of parsedArr) {
+          if (typeof b === "string" && b.trim().length > 0) {
+            riskBadges.push(b.trim());
+          }
+        }
+      } else {
+        riskBadges.push(rawBadgesSource.trim());
+      }
+    } catch {
+      riskBadges.push(rawBadgesSource.trim());
+    }
+  }
+
+  return {
+    baseline,
+    minScore,
+    maxScore,
+    positiveDelta,
+    negativeDelta,
+    computedTotal,
+    totalScore,
+    identityVerified,
+    formulaText,
+    leftGroup: {
+      groupKey: leftTitle.key,
+      titleZh: leftTitle.zh,
+      titleEn: leftTitle.en,
+      subtotal: leftSubtotal,
+      items: leftItems,
+    },
+    rightGroup: {
+      groupKey: rightTitle.key,
+      titleZh: rightTitle.zh,
+      titleEn: rightTitle.en,
+      subtotal: rightSubtotal,
+      items: rightItems,
+    },
+    shapFeatures,
+    riskBadges,
+  };
+}
+
+export interface LogicViewTab {
+  readonly key: string;
+  readonly label_zh: string;
+  readonly label_en: string;
+  readonly widget_ids: readonly string[];
+}
+
+export function filterWidgetsByViewTab<
+  T extends {
+    id: string;
+    title?: string;
+    options?: Record<string, unknown>;
+  },
+>(
+  widgets: readonly T[],
+  viewTabs: readonly LogicViewTab[] | undefined,
+  activeTabKey: string | null | undefined
+): T[] {
+  if (!viewTabs || viewTabs.length === 0) {
+    return [...widgets];
+  }
+  const activeTab =
+    viewTabs.find((t) => t.key === activeTabKey) ?? viewTabs[0];
+  if (!activeTab || activeTab.widget_ids.length === 0) {
+    return [...widgets];
+  }
+  const allowed = new Set(activeTab.widget_ids);
+  return widgets.filter((w) => {
+    if (allowed.has(w.id)) return true;
+    if (w.title && allowed.has(w.title)) return true;
+    const logicalKey = readLogicStr(w.options, "widget_key");
+    return Boolean(logicalKey && allowed.has(logicalKey));
+  });
+}
+
+export function queryResultToWidgetData(res: {
+  columns: ReadonlyArray<{ name: string; data_type: string }>;
+  rows: readonly unknown[];
+  row_count?: number;
+  truncated?: boolean;
+}): {
+  columns: Array<{ name: string; data_type: string }>;
+  rows: unknown[][];
+  row_count: number;
+  truncated: boolean;
+  generated_at: string;
+  data_version: string;
+  drill_level: number;
+} {
+  const columns = res.columns.map((c) => ({
+    name: c.name,
+    data_type: String(c.data_type),
+  }));
+  const rows: unknown[][] = res.rows.map((r) => {
+    if (Array.isArray(r)) {
+      return r as unknown[];
+    }
+    if (isPlainObj(r)) {
+      return columns.map((c) => r[c.name] ?? null);
+    }
+    return [];
+  });
+  return {
+    columns,
+    rows,
+    row_count: res.row_count ?? rows.length,
+    truncated: Boolean(res.truncated),
+    generated_at: new Date().toISOString(),
+    data_version: "sql-inline",
+    drill_level: 0,
+  };
+}
+
+export interface ExtractedReplayMetrics {
+  readonly terminalMultiple: number | null;
+  readonly maxDrawdown: number | null;
+  readonly medianMultiple: number | null;
+  readonly p10Multiple: number | null;
+  readonly p90Multiple: number | null;
+  readonly positiveOriginRatio: number | null;
+  readonly originCount: number | null;
+  readonly retentionRate: number | null;
+}
+
+export function extractReplaySummaryMetrics(record: {
+  summary_json?: Record<string, unknown>;
+}): ExtractedReplayMetrics {
+  const s = record.summary_json ?? {};
+  const primary = isPlainObj(s.primary) ? s.primary : s;
+  const cohort = isPlainObj(s.cohort) ? s.cohort : undefined;
+
+  const terminalMultiple =
+    toFiniteNumber(s.terminal_multiple) ??
+    toFiniteNumber(primary.terminal_multiple) ??
+    toFiniteNumber(cohort?.terminal_multiple_mean);
+  const maxDrawdown =
+    toFiniteNumber(s.max_drawdown) ??
+    toFiniteNumber(primary.max_drawdown) ??
+    toFiniteNumber(cohort?.max_drawdown_p50);
+  const medianMultiple =
+    toFiniteNumber(s.median_multiple) ??
+    toFiniteNumber(cohort?.terminal_multiple_p50) ??
+    terminalMultiple;
+  const p10Multiple =
+    toFiniteNumber(s.p10_multiple) ??
+    toFiniteNumber(cohort?.terminal_multiple_p10);
+  const p90Multiple =
+    toFiniteNumber(s.p90_multiple) ??
+    toFiniteNumber(cohort?.terminal_multiple_p90);
+
+  let positiveOriginRatio = toFiniteNumber(s.positive_origin_ratio);
+  if (positiveOriginRatio === null && isPlainObj(cohort?.positive_excess_win_rate)) {
+    const vals = Object.values(cohort.positive_excess_win_rate)
+      .map((v) => toFiniteNumber(v))
+      .filter((v): v is number => v !== null);
+    if (vals.length > 0) {
+      positiveOriginRatio = vals[0] ?? null;
+    }
+  }
+
+  const originCount =
+    toFiniteNumber(s.origin_count) ??
+    toFiniteNumber(cohort?.origin_count) ??
+    (primary.origin_step !== undefined ? 1 : null);
+  const retentionRate =
+    toFiniteNumber(s.retention_rate) ??
+    toFiniteNumber(cohort?.retention_rate) ??
+    toFiniteNumber(primary.retention_rate);
+
+  return {
+    terminalMultiple,
+    maxDrawdown,
+    medianMultiple,
+    p10Multiple,
+    p90Multiple,
+    positiveOriginRatio,
+    originCount,
+    retentionRate,
   };
 }

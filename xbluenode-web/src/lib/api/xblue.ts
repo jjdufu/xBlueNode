@@ -3684,16 +3684,22 @@ export const xblueApi = {
     typeName: string,
     nodeKey: string,
     actionName: string,
-    body: InvokeObjectActionRequest
-  ): Promise<InvokeObjectActionResponse> =>
-    requestJson<InvokeObjectActionResponse>(
-      `/api/xblue/objects/${encodeURIComponent(typeName)}/${encodeURIComponent(nodeKey)}/actions/${encodeURIComponent(actionName)}`,
+    body: InvokeObjectActionRequest,
+    subgraphSlug?: string
+  ): Promise<InvokeObjectActionResponse> => {
+    const qs =
+      subgraphSlug && subgraphSlug.trim().length > 0
+        ? `?subgraph=${encodeURIComponent(subgraphSlug.trim())}`
+        : "";
+    return requestJson<InvokeObjectActionResponse>(
+      `/api/xblue/objects/${encodeURIComponent(typeName)}/${encodeURIComponent(nodeKey)}/actions/${encodeURIComponent(actionName)}${qs}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       }
-    ),
+    );
+  },
   certifySubgraph: (
     subgraphSlug: string,
     body?: { draft_id?: string; sample_limit?: number }

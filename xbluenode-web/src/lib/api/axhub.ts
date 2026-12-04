@@ -47,6 +47,7 @@ export interface Connection {
   name: string;
   connector_type: ConnectorType;
   config: Record<string, unknown>;
+  credential_id?: string | null;
   secret_fields_set: string[];
   allow_private_network: boolean;
   status: ConnectionStatus;
@@ -287,6 +288,14 @@ export interface LineageEdge {
   created_at: string;
 }
 
+export interface CredentialSummary {
+  id: string;
+  name: string;
+  connector_type?: string;
+  secret_fields_set?: string[];
+  updated_at?: string | null;
+}
+
 export const axhubApi = {
   listConnectorTypes: () =>
     requestJson<ConnectorSpec[]>("/api/axhub/connector-types"),
@@ -364,6 +373,33 @@ export const axhubApi = {
     requestJson<{ job_id: string }>("/api/axhub/credentials/rotate", {
       method: "POST",
     }),
+
+  listCredentials: async (): Promise<CredentialSummary[]> => {
+    try {
+      const connPage = await requestJson<PaginatedList<Connection>>(
+        "/api/axhub/connections"
+      );
+      const list = Array.isArray(connPage?.items) ? connPage.items : [];
+      const seen = new Set<string>();
+      const out: CredentialSummary[] = [];
+      for (const c of list) {
+        if (typeof c.credential_id === "string" && c.credential_id.length > 0) {
+          if (seen.has(c.credential_id)) continue;
+          seen.add(c.credential_id);
+          out.push({
+            id: c.credential_id,
+            name: c.name,
+            connector_type: c.connector_type,
+            secret_fields_set: c.secret_fields_set,
+            updated_at: c.updated_at,
+          });
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  },
 
   listDatasets: (params?: {
     q?: string;

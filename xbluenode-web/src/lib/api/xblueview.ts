@@ -28,6 +28,65 @@ export type WidgetActionType = "RUN_FLOW" | "WRITE_NODE";
 export type WriteNodeTargetKind = "PROPERTY" | "METRIC";
 export type InvokeWidgetActionMode = "FLOW" | "WRITE_NODE";
 
+export interface ViewTabSpec {
+  key: string;
+  label_zh: string;
+  label_en: string;
+  widget_ids: string[];
+}
+
+export type DashboardViewTab = ViewTabSpec;
+
+export interface RowInspectorFactorGroupSchema {
+  group_key: string;
+  title_zh: string;
+  title_en: string;
+}
+
+export interface RowInspectorSeriesBinding {
+  sql_template: string;
+  time_field: string;
+  open_field: string;
+  high_field: string;
+  low_field: string;
+  close_field: string;
+  volume_field?: string;
+  signal_flag_field?: string;
+}
+
+export interface RowInspectorQuickAction {
+  node_type: string;
+  action_name: string;
+  button_zh?: string;
+  button_en?: string;
+  label_zh?: string;
+  label_en?: string;
+  subgraph_slug?: string;
+  input_schema?: Record<string, unknown>;
+}
+
+export interface RowInspectorSpec {
+  enabled?: boolean;
+  entity_key_field?: string;
+  entity_key_column?: string;
+  title_column?: string;
+  total_score_field?: string;
+  score_column?: string;
+  baseline_field?: string;
+  breakdown_json_field?: string;
+  attribution_column?: string;
+  risk_badges_field?: string;
+  left_group?: RowInspectorFactorGroupSchema;
+  right_group?: RowInspectorFactorGroupSchema;
+  series_binding?: RowInspectorSeriesBinding;
+  detail_series_sql?: string;
+  detail_series_widget_kind?: WidgetKind;
+  quick_action?: RowInspectorQuickAction;
+  quick_actions?: RowInspectorQuickAction[];
+}
+
+export type RowInspectorConfig = RowInspectorSpec;
+
 export interface CanvasConfig {
   cols: number;
   row_height: number;
@@ -35,6 +94,7 @@ export interface CanvasConfig {
   screen_height: number;
   zone_layout?: CockpitZoneLayout;
   compact_mode?: GridCompactMode;
+  view_tabs?: ViewTabSpec[];
 }
 
 export interface WidgetPosition {
@@ -152,6 +212,7 @@ export interface DashboardRecord {
   filters: FilterDef[];
   theme: DashboardTheme;
   canvas: CanvasConfig;
+  canvas_config?: CanvasConfig;
   status: DashboardStatus;
   version: number;
   created_by: string | null;

@@ -94,6 +94,9 @@ export function WidgetRenderer({
         <TableWidget
           widget={widget}
           data={data}
+          isDark={isDark}
+          readOnly={readOnly}
+          onActionSuccess={onActionSuccess}
           onRowClick={(rowObj) => {
             const nodeIdVal = rowObj.node_id ?? rowObj.id;
             const nodeTypeVal = rowObj.type_name;

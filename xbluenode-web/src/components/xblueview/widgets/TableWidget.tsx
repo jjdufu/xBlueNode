@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight } from "lucide-react";
 import { useI18n } from "@/i18n";
 import type { WidgetDataResponse, WidgetRecord } from "@/lib/api/xblueview";
+import { normalizeRowInspectorSpec } from "../logic";
 import {
   formatDisplayValue,
   isRecord,
@@ -9,11 +10,15 @@ import {
   readString,
   toNumericValue,
 } from "../utils";
+import { RowInspectorDrawer } from "./RowInspectorDrawer";
 
 export interface TableWidgetProps {
   widget: WidgetRecord;
   data: WidgetDataResponse | null;
+  isDark?: boolean;
+  readOnly?: boolean;
   onRowClick?: (rowObj: Record<string, unknown>) => void;
+  onActionSuccess?: () => void;
 }
 
 interface ColumnFormatOption {
@@ -26,13 +31,32 @@ interface ColumnFormatOption {
 const VIRTUAL_ROW_HEIGHT = 32;
 const VIRTUAL_OVERSCAN = 10;
 
-export function TableWidget({ widget, data, onRowClick }: TableWidgetProps) {
+export function TableWidget({
+  widget,
+  data,
+  isDark = false,
+  readOnly = false,
+  onRowClick,
+  onActionSuccess,
+}: TableWidgetProps) {
   const { tx, fmtNum } = useI18n();
   const [sortColIdx, setSortColIdx] = useState<number | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(400);
+  const [inspectedRowIndex, setInspectedRowIndex] = useState<number | null>(
+    null
+  );
+  const [inspectedRowObj, setInspectedRowObj] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
+
+  const inspectorSpec = useMemo(
+    () => normalizeRowInspectorSpec(widget.options),
+    [widget.options]
+  );
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -166,6 +190,12 @@ export function TableWidget({ widget, data, onRowClick }: TableWidgetProps) {
         <table className="w-full border-collapse text-xs">
           <thead className="sticky top-0 bg-muted/90 backdrop-blur-xs z-10 border-b border-border">
             <tr>
+              {inspectorSpec && (
+                <th
+                  aria-label={tx("归因展开", "Inspect")}
+                  className="w-6 px-1.5 py-1.5 text-center text-muted-foreground"
+                />
+              )}
               {data.columns.map((col, idx) => {
                 const fmt = columnFormats.get(col.name);
                 const isSorted = sortColIdx === idx;
@@ -195,7 +225,7 @@ export function TableWidget({ widget, data, onRowClick }: TableWidgetProps) {
             {totalRows === 0 ? (
               <tr>
                 <td
-                  colSpan={data.columns.length}
+                  colSpan={data.columns.length + (inspectorSpec ? 1 : 0)}
                   className="px-3 py-6 text-center text-muted-foreground"
                 >
                   {tx("暂无行数据", "0 rows")}
@@ -206,7 +236,7 @@ export function TableWidget({ widget, data, onRowClick }: TableWidgetProps) {
                 {topSpacerHeight > 0 && (
                   <tr aria-hidden="true">
                     <td
-                      colSpan={data.columns.length}
+                      colSpan={data.columns.length + (inspectorSpec ? 1 : 0)}
                       style={{
                         height: `${topSpacerHeight}px`,
                         padding: 0,
@@ -217,24 +247,44 @@ export function TableWidget({ widget, data, onRowClick }: TableWidgetProps) {
                 )}
                 {visibleRows.map((row, offset) => {
                   const rIdx = startIndex + offset;
+                  const isRowInspected =
+                    inspectorSpec !== null && inspectedRowIndex === rIdx;
+                  const isInteractive = Boolean(inspectorSpec || onRowClick);
                   return (
                     <tr
                       key={rIdx}
+                      data-testid={`table-row-${rIdx}`}
                       style={{ height: `${VIRTUAL_ROW_HEIGHT}px` }}
                       onClick={() => {
-                        if (!onRowClick) return;
+                        if (!isInteractive) return;
                         const obj: Record<string, unknown> = {};
                         data.columns.forEach((c, cIdx) => {
                           obj[c.name] = row[cIdx];
                         });
-                        onRowClick(obj);
+                        if (inspectorSpec) {
+                          setInspectedRowIndex(rIdx);
+                          setInspectedRowObj(obj);
+                          return;
+                        }
+                        onRowClick?.(obj);
                       }}
                       className={
-                        onRowClick
-                          ? "hover:bg-hover-bg cursor-pointer transition-colors"
-                          : "hover:bg-hover-bg"
+                        isRowInspected
+                          ? "bg-xblue-soft/45 hover:bg-xblue-soft/65 cursor-pointer transition-colors"
+                          : isInteractive
+                            ? "hover:bg-hover-bg cursor-pointer transition-colors"
+                            : "hover:bg-hover-bg"
                       }
                     >
+                      {inspectorSpec && (
+                        <td className="w-6 px-1.5 py-1 text-center text-muted-foreground">
+                          {isRowInspected ? (
+                            <ChevronDown className="h-3.5 w-3.5 text-xblue inline-block" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 inline-block" />
+                          )}
+                        </td>
+                      )}
                       {data.columns.map((col, cIdx) => {
                         const fmt = columnFormats.get(col.name);
                         const val = row[cIdx];
@@ -276,7 +326,7 @@ export function TableWidget({ widget, data, onRowClick }: TableWidgetProps) {
                 {bottomSpacerHeight > 0 && (
                   <tr aria-hidden="true">
                     <td
-                      colSpan={data.columns.length}
+                      colSpan={data.columns.length + (inspectorSpec ? 1 : 0)}
                       style={{
                         height: `${bottomSpacerHeight}px`,
                         padding: 0,
@@ -297,6 +347,22 @@ export function TableWidget({ widget, data, onRowClick }: TableWidgetProps) {
             `Showing first ${fmtNum(data.row_count, 0)} rows`
           )}
         </div>
+      )}
+
+      {inspectorSpec && (
+        <RowInspectorDrawer
+          open={Boolean(inspectedRowObj)}
+          rowObj={inspectedRowObj}
+          inspectorSpec={inspectorSpec}
+          widgetId={widget.id}
+          isDark={isDark}
+          readOnly={readOnly}
+          onClose={() => {
+            setInspectedRowIndex(null);
+            setInspectedRowObj(null);
+          }}
+          onActionSuccess={onActionSuccess}
+        />
       )}
     </div>
   );

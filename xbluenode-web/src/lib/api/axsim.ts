@@ -3,6 +3,7 @@ import { requestJson } from "./client";
 import type {
   DeadlineWindowStatus,
   InterventionMode,
+  ReplayOriginMode,
   SimEventTriggerKind,
   SimThresholdOp,
 } from "./enums";
@@ -525,6 +526,152 @@ export const ScopePreflightReportSchema = z.object({
   reason_codes: z.array(z.string()).default([]),
 });
 
+export interface PanelColumnMapping {
+  time_col?: string;
+  entity_col?: string;
+  group_col?: string | null;
+  rank_score_col?: string;
+  entry_price_col?: string;
+  mark_price_col?: string;
+  regime_col?: string | null;
+  entry_blocked_col?: string | null;
+  exit_blocked_col?: string | null;
+}
+
+export interface PanelReplaySpec {
+  panel_dataset: string;
+  benchmark_dataset?: string | null;
+  benchmark_keys?: string[];
+  columns?: PanelColumnMapping;
+  origin_mode?: ReplayOriginMode;
+  origin_step?: string | null;
+  eval_window_steps?: number | null;
+  slot_count?: number;
+  rebalance_interval_steps?: number;
+  tenure_steps?: number;
+  initial_budget?: number;
+  unit_quantum?: number;
+  group_capacity_limit?: number;
+  retain_top_k?: number;
+  halt_regimes?: string[];
+  min_backfill_remaining_steps?: number;
+  entry_fee_bps?: number;
+  exit_fee_bps?: number;
+  slippage_bps?: number;
+  min_fixed_cost?: number;
+  steps_per_year?: number;
+}
+
+export interface CreateSimReplayRequest {
+  name: string;
+  subgraph_slug?: string;
+  spec: PanelReplaySpec;
+  output_series_dataset?: string | null;
+}
+
+export const ReplaySlotSnapshotSchema = z.object({
+  slot_index: z.number(),
+  entity_key: z.string(),
+  group_key: z.string().optional().default(""),
+  units: z.number(),
+  cost_price: z.number(),
+  mark_price: z.number(),
+  held_steps: z.number(),
+  retained_cycles: z.number().optional().default(0),
+  pending_exit: z.boolean().optional().default(false),
+});
+
+export type ReplaySlotSnapshot = z.infer<typeof ReplaySlotSnapshotSchema>;
+
+export const ReplayStepPointSchema = z.object({
+  step_index: z.number(),
+  step_key: z.string(),
+  regime_code: z.string().optional().default(""),
+  is_halted: z.boolean().optional().default(false),
+  active_slots: z.number().optional().default(0),
+  cash: z.number().optional().default(0),
+  equity: z.number().optional().default(0),
+  nav_multiple: z.number(),
+  drawdown: z.number(),
+  benchmark_multiples: z.record(z.string(), z.number()).optional().default({}),
+  excess_multiples: z.record(z.string(), z.number()).optional().default({}),
+});
+
+export type ReplayStepPoint = z.infer<typeof ReplayStepPointSchema>;
+
+export interface MultiOriginSummary {
+  terminal_multiple: number | null;
+  max_drawdown: number | null;
+  median_multiple: number | null;
+  p10_multiple: number | null;
+  p90_multiple: number | null;
+  positive_origin_ratio: number | null;
+  origin_count: number | null;
+  retention_rate: number | null;
+}
+
+export const SimReplayRecordSchema = z.object({
+  id: z.string(),
+  subgraph_slug: z.string().optional().default("main"),
+  name: z.string(),
+  spec: z
+    .unknown()
+    .transform((v) =>
+      typeof v === "object" && v !== null && !Array.isArray(v)
+        ? (v as PanelReplaySpec)
+        : { panel_dataset: "" }
+    ),
+  status: z.enum(["PENDING", "RUNNING", "SUCCEEDED", "FAILED"]),
+  summary_json: z
+    .unknown()
+    .optional()
+    .transform((v) =>
+      typeof v === "object" && v !== null && !Array.isArray(v)
+        ? (v as Record<string, unknown>)
+        : {}
+    ),
+  series_lake_table: z.string().optional().default(""),
+  error_message: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  created_by: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  created_at: z.string(),
+  finished_at: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+});
+
+export type SimReplayRecord = z.infer<typeof SimReplayRecordSchema>;
+
+export const SimReplayListResponseSchema = z.object({
+  items: z.array(SimReplayRecordSchema),
+  next_cursor: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+});
+
+export type SimReplayListResponse = z.infer<typeof SimReplayListResponseSchema>;
+
+export const SimReplaySeriesResponseSchema = z.object({
+  replay_id: z.string(),
+  series: z.array(ReplayStepPointSchema),
+  final_slots: z.array(ReplaySlotSnapshotSchema).optional().default([]),
+});
+
+export type SimReplaySeriesResponse = z.infer<
+  typeof SimReplaySeriesResponseSchema
+>;
+
 export const axsimApi = {
   listSandboxes: () => requestJson<AxSandboxRecord[]>("/api/axsim/sandboxes"),
 
@@ -736,4 +883,84 @@ export const axsimApi = {
     requestJson<DecisionRecord>(`/api/axsim/decisions/${decisionId}/rebase`, {
       method: "POST",
     }),
+
+  listPanelReplays: async (params?: {
+    subgraph_slug?: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<SimReplayListResponse> => {
+    const qs = new URLSearchParams();
+    if (params?.subgraph_slug) qs.set("subgraph_slug", params.subgraph_slug);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const raw = await requestJson<unknown>(`/api/axsim/replays${suffix}`);
+    if (Array.isArray(raw)) {
+      return {
+        items: z.array(SimReplayRecordSchema).parse(raw),
+        next_cursor: null,
+      };
+    }
+    return SimReplayListResponseSchema.parse(raw);
+  },
+
+  createPanelReplay: async (
+    req: CreateSimReplayRequest
+  ): Promise<SimReplayRecord> => {
+    const raw = await requestJson<unknown>("/api/axsim/replays", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+    return SimReplayRecordSchema.parse(raw);
+  },
+
+  getPanelReplay: async (id: string): Promise<SimReplayRecord> => {
+    const raw = await requestJson<unknown>(
+      `/api/axsim/replays/${encodeURIComponent(id)}`
+    );
+    return SimReplayRecordSchema.parse(raw);
+  },
+
+  deletePanelReplay: (id: string) =>
+    requestJson<{ deleted: boolean }>(
+      `/api/axsim/replays/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    ),
+
+  getPanelReplaySeries: async (
+    id: string
+  ): Promise<SimReplaySeriesResponse> => {
+    const raw = await requestJson<unknown>(
+      `/api/axsim/replays/${encodeURIComponent(id)}/series`
+    );
+    return SimReplaySeriesResponseSchema.parse(raw);
+  },
 };
+
+export function listPanelReplays(params?: {
+  subgraph_slug?: string;
+  limit?: number;
+  cursor?: string;
+}): Promise<SimReplayListResponse> {
+  return axsimApi.listPanelReplays(params);
+}
+
+export function createPanelReplay(
+  req: CreateSimReplayRequest
+): Promise<SimReplayRecord> {
+  return axsimApi.createPanelReplay(req);
+}
+
+export function getPanelReplay(id: string): Promise<SimReplayRecord> {
+  return axsimApi.getPanelReplay(id);
+}
+
+export function deletePanelReplay(id: string): Promise<{ deleted: boolean }> {
+  return axsimApi.deletePanelReplay(id);
+}
+
+export function getPanelReplaySeries(
+  id: string
+): Promise<SimReplaySeriesResponse> {
+  return axsimApi.getPanelReplaySeries(id);
+}
