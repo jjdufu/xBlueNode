@@ -2803,10 +2803,20 @@ test.describe("Step 22 Phase 2 Grounded AI & Builder UX Full Journey", () => {
         page.getByTestId("canvas-node-proposed-Warehouse")
       ).toBeVisible();
 
+      const closeFloatingBtn = page.getByTestId("floating-ai-close-btn");
+      if (await closeFloatingBtn.isVisible()) {
+        await closeFloatingBtn.click();
+      }
+
       await page.getByTestId("inspector-tab-properties").click();
       await expect(
         page.getByTestId("prop-proposed-badge-safety_stock")
       ).toBeVisible();
+
+      // Re-open Floating Copilot Studio mode for Rollback + Re-apply
+      await page.getByTestId("floating-ai-trigger").click();
+      await page.getByTestId("floating-ai-mode-studio").click();
+      await expect(copilotPanel).toBeVisible();
 
       // Rollback snapshot #1 -> verify safety_stock proposal disappears cleanly
       await page.getByTestId("copilot-rollback-latest-btn").click();
@@ -2818,6 +2828,7 @@ test.describe("Step 22 Phase 2 Grounded AI & Builder UX Full Journey", () => {
       ).toHaveCount(0);
 
       // Re-apply patch and confirm into CONFIRMED state
+      await page.getByTestId("copilot-mode-patch").click();
       await page
         .getByTestId("copilot-prompt-input")
         .fill("为 Warehouse 增加安全库存指标 safety_stock（单位：件）");
@@ -2825,6 +2836,10 @@ test.describe("Step 22 Phase 2 Grounded AI & Builder UX Full Journey", () => {
       await expect(
         page.getByTestId("prop-proposed-badge-safety_stock")
       ).toBeVisible();
+
+      if (await closeFloatingBtn.isVisible()) {
+        await closeFloatingBtn.click();
+      }
 
       const dockConfirmAllBtn = page.getByTestId("dock-confirm-all-btn");
       if (await dockConfirmAllBtn.isVisible()) {
@@ -2838,11 +2853,6 @@ test.describe("Step 22 Phase 2 Grounded AI & Builder UX Full Journey", () => {
       await expect(page.getByTestId("property-table-editor")).toContainText(
         "安全库存"
       );
-
-      const closeFloatingBtn = page.getByTestId("floating-ai-close-btn");
-      if (await closeFloatingBtn.isVisible()) {
-        await closeFloatingBtn.click();
-      }
 
       // 2.3 Single-node horizontal 5-stage lineage (`Warehouse`)
       await page.getByTestId("canvas-node-Warehouse").dblclick();
