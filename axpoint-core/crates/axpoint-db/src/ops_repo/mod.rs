@@ -4,6 +4,7 @@
 mod backups_templates;
 mod health_retention;
 mod onboarding;
+mod packs;
 mod pulse;
 mod work_items;
 
@@ -18,9 +19,9 @@ use axpoint_domain::enums::RetentionTarget;
 use axpoint_domain::ops::{
     BackupKind, BackupRecord, CreateWorkItemRequest, DatabaseHealth, JobsHealthStats,
     MigrationsHealth, NewTemplateInstallInput, OnboardingStatusResponse, OutboxStats,
-    PatchWorkItemRequest, PlatformPulseResponse, RetentionPolicyRecord, TemplateCreatedObject,
-    TemplateInstallRecord, TemplateInstallStatus, WorkItem, WorkItemDetail, WorkItemEvent,
-    WorkItemEventKind, WorkItemListQuery,
+    PackStateRecord, PatchWorkItemRequest, PlatformPulseResponse, PutExtensionPackStateRequest,
+    RetentionPolicyRecord, TemplateCreatedObject, TemplateInstallRecord, TemplateInstallStatus,
+    WorkItem, WorkItemDetail, WorkItemEvent, WorkItemEventKind, WorkItemListQuery,
 };
 use axpoint_domain::ports::{OnboardingAndPackagingPort, OpsRepository};
 use axpoint_domain::studio::SubgraphConsumptionResponse;
@@ -206,6 +207,28 @@ impl OpsRepository for PgStore {
         tenant_id: &str,
     ) -> Result<PlatformPulseResponse, AppError> {
         pulse::fetch_platform_pulse_impl(self, tenant_id).await
+    }
+
+    async fn get_pack_state(
+        &self,
+        tenant_id: &str,
+        pack_id: &str,
+    ) -> Result<Option<PackStateRecord>, AppError> {
+        packs::get_pack_state_impl(self, tenant_id, pack_id).await
+    }
+
+    async fn list_pack_states(&self, tenant_id: &str) -> Result<Vec<PackStateRecord>, AppError> {
+        packs::list_pack_states_impl(self, tenant_id).await
+    }
+
+    async fn upsert_pack_state_and_freeze(
+        &self,
+        tenant_id: &str,
+        pack_id: &str,
+        actor: Option<Uuid>,
+        req: &PutExtensionPackStateRequest,
+    ) -> Result<(PackStateRecord, i64), AppError> {
+        packs::upsert_pack_state_and_freeze_impl(self, tenant_id, pack_id, actor, req).await
     }
 }
 

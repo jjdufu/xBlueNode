@@ -11,19 +11,20 @@ use axpoint_domain::platform::NewOutboxEvent;
 use axpoint_domain::ports::{SimPreflightPort, SimRepository};
 use axpoint_domain::sim::{
     Checkpoint, CreateDecisionRequest, CreateOverlayLinkRequest, CreateOverlayNodeRequest,
-    CreateScenarioRequest, DEFAULT_SANDBOX_MAX_NODES, DecisionChangeInput, DecisionChangeItem,
-    DecisionConflictItem, DecisionRecord, DecisionStatus, ImpactListQuery, ImpactRow,
-    MAX_SANDBOX_SCOPE_DEPTH, PatchOverlayLinkRequest, PatchOverlayNodeRequest, PropagationSpec,
-    RefreshBaseResponse, SandboxGraphLink, SandboxGraphNode, SandboxGraphResponse, SandboxScope,
-    SandboxStatus, ScenarioRecord, ScenarioStatus, ScenarioSummary, ScopeBoundaryEdgeGroup,
-    ScopeInducedEdgeGroup, ScopePreflightSlice, SimGraph, SimLink, SimNode, SimResult,
+    CreateScenarioRequest, CreateSimReplayRequest, DEFAULT_SANDBOX_MAX_NODES, DecisionChangeInput,
+    DecisionChangeItem, DecisionConflictItem, DecisionRecord, DecisionStatus, ImpactListQuery,
+    ImpactRow, MAX_SANDBOX_SCOPE_DEPTH, PanelReplaySpec, PatchOverlayLinkRequest,
+    PatchOverlayNodeRequest, PropagationSpec, RefreshBaseResponse, SandboxGraphLink,
+    SandboxGraphNode, SandboxGraphResponse, SandboxScope, SandboxStatus, ScenarioRecord,
+    ScenarioStatus, ScenarioSummary, ScopeBoundaryEdgeGroup, ScopeInducedEdgeGroup,
+    ScopePreflightSlice, SimGraph, SimLink, SimNode, SimReplayRecord, SimResult,
 };
 use axpoint_domain::studio::{LinkDirection, SchemaDoc};
 use axpoint_domain::topology::{
     AxSandboxRecord, AxSimAction, AxSimImpactRow, AxSimResult, CreateAxSandboxRequest,
     SimulateAxSandboxRequest,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -1707,7 +1708,7 @@ async fn update_prod_nodes_for_decision_tx(
     tenant_id: &str,
     decision: &DecisionRecord,
     mut locked_nodes: HashMap<Uuid, LockedProdNode>,
-) -> Result<(Vec<Uuid>, chrono::DateTime<Utc>), AppError> {
+) -> Result<(Vec<Uuid>, DateTime<Utc>), AppError> {
     let now = Utc::now();
     let now_rfc3339 = now.to_rfc3339();
     let mut touched_ids = BTreeSet::new();
@@ -1766,7 +1767,7 @@ async fn append_decision_series_and_actions_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
     decision: &DecisionRecord,
-    ts: chrono::DateTime<Utc>,
+    ts: DateTime<Utc>,
 ) -> Result<(), AppError> {
     for (idx, ch) in decision.changes.iter().enumerate() {
         sqlx::query(
@@ -3565,6 +3566,309 @@ impl SimRepository for PgStore {
         })?;
         decode_decision_row(&updated_row)
     }
+
+    async fn create_sim_replay(
+        &self,
+        tenant_id: &str,
+        created_by: Option<Uuid>,
+        req: &CreateSimReplayRequest,
+        series_lake_table: &str,
+    ) -> Result<SimReplayRecord, AppError> {
+        create_sim_replay_impl(self, tenant_id, created_by, req, series_lake_table).await
+    }
+
+    async fn list_sim_replays(
+        &self,
+        tenant_id: &str,
+        subgraph_slug: Option<&str>,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<PaginatedList<SimReplayRecord>, AppError> {
+        list_sim_replays_impl(self, tenant_id, subgraph_slug, limit, cursor).await
+    }
+
+    async fn get_sim_replay(
+        &self,
+        tenant_id: &str,
+        replay_id: Uuid,
+    ) -> Result<Option<SimReplayRecord>, AppError> {
+        get_sim_replay_impl(self, tenant_id, replay_id).await
+    }
+
+    async fn complete_sim_replay(
+        &self,
+        tenant_id: &str,
+        replay_id: Uuid,
+        summary_json: serde_json::Value,
+        series_lake_table: &str,
+    ) -> Result<SimReplayRecord, AppError> {
+        complete_sim_replay_impl(self, tenant_id, replay_id, &summary_json, series_lake_table).await
+    }
+
+    async fn fail_sim_replay(
+        &self,
+        tenant_id: &str,
+        replay_id: Uuid,
+        error_message: &str,
+    ) -> Result<(), AppError> {
+        fail_sim_replay_impl(self, tenant_id, replay_id, error_message).await
+    }
+
+    async fn delete_sim_replay(&self, tenant_id: &str, replay_id: Uuid) -> Result<bool, AppError> {
+        delete_sim_replay_impl(self, tenant_id, replay_id).await
+    }
+}
+
+fn decode_sim_replay_row(row: &sqlx::postgres::PgRow) -> Result<SimReplayRecord, AppError> {
+    let status_raw: String = row.get("status");
+    let status = parse_scenario_status(&status_raw)?;
+    let spec: PanelReplaySpec = serde_json::from_value(row.get("spec_json")).map_err(|err| {
+        AppError::Database(format!("decode ax_sim_replays.spec_json failed: {err}"))
+    })?;
+    Ok(SimReplayRecord {
+        id: row.get("id"),
+        subgraph_slug: row.get("subgraph_slug"),
+        name: row.get("name"),
+        spec,
+        status,
+        summary_json: row.get("summary_json"),
+        series_lake_table: row.get("series_lake_table"),
+        error_message: row.get("error_message"),
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+        finished_at: row.get("finished_at"),
+    })
+}
+
+fn parse_replay_cursor(raw_cursor: &str) -> Result<(DateTime<Utc>, Uuid), AppError> {
+    let Some((ts_part, id_part)) = raw_cursor.split_once('|') else {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "cursor must have format <rfc3339>|<uuid>",
+        ));
+    };
+    let parsed_ts = DateTime::parse_from_rfc3339(ts_part)
+        .map_err(|err| AppError::bad("INVALID_ARGUMENT", format!("invalid cursor ts: {err}")))?
+        .with_timezone(&Utc);
+    let parsed_id = Uuid::parse_str(id_part)
+        .map_err(|err| AppError::bad("INVALID_ARGUMENT", format!("invalid cursor id: {err}")))?;
+    Ok((parsed_ts, parsed_id))
+}
+
+async fn create_sim_replay_impl(
+    store: &PgStore,
+    tenant_id: &str,
+    created_by: Option<Uuid>,
+    req: &CreateSimReplayRequest,
+    series_lake_table: &str,
+) -> Result<SimReplayRecord, AppError> {
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "replay name cannot be empty",
+        ));
+    }
+    req.spec.validate()?;
+    let subgraph_slug = {
+        let trimmed = req.subgraph_slug.trim();
+        if trimmed.is_empty() { "main" } else { trimmed }
+    };
+    let spec_json = serde_json::to_value(&req.spec)
+        .map_err(|err| AppError::bad("INVALID_ARGUMENT", format!("serialize spec: {err}")))?;
+
+    let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
+    let row = sqlx::query(
+        "INSERT INTO ax_sim_replays (
+             tenant_id, subgraph_slug, name, spec_json, status, summary_json,
+             series_lake_table, created_by
+         )
+         VALUES ($1, $2, $3, $4, 'RUNNING', '{}'::jsonb, $5, $6)
+         RETURNING id, subgraph_slug, name, spec_json, status, summary_json,
+                   series_lake_table, error_message, created_by, created_at, finished_at",
+    )
+    .bind(tenant_id)
+    .bind(subgraph_slug)
+    .bind(name)
+    .bind(spec_json)
+    .bind(series_lake_table.trim())
+    .bind(created_by)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|err| AppError::Database(format!("insert ax_sim_replays failed: {err}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|err| AppError::Database(format!("commit create_sim_replay tx failed: {err}")))?;
+    decode_sim_replay_row(&row)
+}
+
+async fn list_sim_replays_impl(
+    store: &PgStore,
+    tenant_id: &str,
+    subgraph_slug: Option<&str>,
+    limit: u32,
+    cursor: Option<&str>,
+) -> Result<PaginatedList<SimReplayRecord>, AppError> {
+    if !(1..=500).contains(&limit) {
+        return Err(AppError::bad(
+            "LIMIT_OUT_OF_RANGE",
+            format!("limit must be in 1..=500, got {limit}"),
+        ));
+    }
+    let limit_usize = usize::try_from(limit).unwrap_or(50);
+    let fetch_limit = i64::from(limit).saturating_add(1);
+    let slug_filter = subgraph_slug.map(str::trim).filter(|s| !s.is_empty());
+    let (cursor_ts, cursor_id) = match cursor.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let (ts, cid) = parse_replay_cursor(raw)?;
+            (Some(ts), Some(cid))
+        }
+        None => (None, None),
+    };
+
+    let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
+    let rows = sqlx::query(
+        "SELECT id, subgraph_slug, name, spec_json, status, summary_json,
+                series_lake_table, error_message, created_by, created_at, finished_at
+           FROM ax_sim_replays
+          WHERE tenant_id = $1
+            AND ($2::text IS NULL OR subgraph_slug = $2)
+            AND ($3::timestamptz IS NULL OR (created_at, id) < ($3, $4::uuid))
+          ORDER BY created_at DESC, id DESC
+          LIMIT $5",
+    )
+    .bind(tenant_id)
+    .bind(slug_filter)
+    .bind(cursor_ts)
+    .bind(cursor_id)
+    .bind(fetch_limit)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|err| AppError::Database(format!("list ax_sim_replays failed: {err}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|err| AppError::Database(format!("commit list_sim_replays tx failed: {err}")))?;
+
+    let mut items = Vec::with_capacity(rows.len());
+    for row in &rows {
+        items.push(decode_sim_replay_row(row)?);
+    }
+    let next_cursor = if items.len() > limit_usize {
+        items.truncate(limit_usize);
+        items
+            .last()
+            .map(|last| format!("{}|{}", last.created_at.to_rfc3339(), last.id))
+    } else {
+        None
+    };
+
+    Ok(PaginatedList { items, next_cursor })
+}
+
+async fn get_sim_replay_impl(
+    store: &PgStore,
+    tenant_id: &str,
+    replay_id: Uuid,
+) -> Result<Option<SimReplayRecord>, AppError> {
+    let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
+    let maybe_row = sqlx::query(
+        "SELECT id, subgraph_slug, name, spec_json, status, summary_json,
+                series_lake_table, error_message, created_by, created_at, finished_at
+           FROM ax_sim_replays
+          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(replay_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|err| AppError::Database(format!("get ax_sim_replays failed: {err}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|err| AppError::Database(format!("commit get_sim_replay tx failed: {err}")))?;
+    maybe_row.as_ref().map(decode_sim_replay_row).transpose()
+}
+
+async fn complete_sim_replay_impl(
+    store: &PgStore,
+    tenant_id: &str,
+    replay_id: Uuid,
+    summary_json: &serde_json::Value,
+    series_lake_table: &str,
+) -> Result<SimReplayRecord, AppError> {
+    let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
+    let maybe_row = sqlx::query(
+        "UPDATE ax_sim_replays
+            SET status = 'SUCCEEDED',
+                summary_json = $3,
+                series_lake_table = $4,
+                error_message = NULL,
+                finished_at = NOW()
+          WHERE tenant_id = $1 AND id = $2
+      RETURNING id, subgraph_slug, name, spec_json, status, summary_json,
+                series_lake_table, error_message, created_by, created_at, finished_at",
+    )
+    .bind(tenant_id)
+    .bind(replay_id)
+    .bind(summary_json)
+    .bind(series_lake_table.trim())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|err| AppError::Database(format!("complete ax_sim_replays failed: {err}")))?
+    .ok_or(AppError::NotFound("SIM_REPLAY_NOT_FOUND"))?;
+
+    tx.commit().await.map_err(|err| {
+        AppError::Database(format!("commit complete_sim_replay tx failed: {err}"))
+    })?;
+    decode_sim_replay_row(&maybe_row)
+}
+
+async fn fail_sim_replay_impl(
+    store: &PgStore,
+    tenant_id: &str,
+    replay_id: Uuid,
+    error_message: &str,
+) -> Result<(), AppError> {
+    let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
+    sqlx::query(
+        "UPDATE ax_sim_replays
+            SET status = 'FAILED',
+                error_message = $3,
+                finished_at = NOW()
+          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(replay_id)
+    .bind(error_message)
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| AppError::Database(format!("fail ax_sim_replays failed: {err}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|err| AppError::Database(format!("commit fail_sim_replay tx failed: {err}")))?;
+    Ok(())
+}
+
+async fn delete_sim_replay_impl(
+    store: &PgStore,
+    tenant_id: &str,
+    replay_id: Uuid,
+) -> Result<bool, AppError> {
+    let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
+    let res = sqlx::query("DELETE FROM ax_sim_replays WHERE tenant_id = $1 AND id = $2")
+        .bind(tenant_id)
+        .bind(replay_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("delete ax_sim_replays failed: {err}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|err| AppError::Database(format!("commit delete_sim_replay tx failed: {err}")))?;
+    Ok(res.rows_affected() > 0)
 }
 
 fn validate_preflight_scope(scope: &SandboxScope) -> Result<(), AppError> {

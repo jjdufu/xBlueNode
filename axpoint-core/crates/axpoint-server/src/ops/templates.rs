@@ -6,12 +6,19 @@ use std::path::{Component, Path, PathBuf};
 
 use axpoint_domain::AppError;
 use axpoint_domain::agent::{AgentRecord, CreateAgentRequest};
-use axpoint_domain::analytics::{CreateMetricRequest, MetricDef};
+use axpoint_domain::analytics::{
+    CreateMetricRequest, MetricDef, NewScoreModelInput, ScoreModelListQuery, ScoreModelRecord,
+};
 use axpoint_domain::axhub::{
     CommitStagingItem, CommitStagingRequest, CreateDatasetRequest, Dataset, DatasetListQuery,
     PaginatedList, SchemaPolicy,
 };
-use axpoint_domain::enums::{AuditAction, Environment, ExportFormat, SourceKind};
+use axpoint_domain::builder::{
+    CompetencyQuestionSpec, CompetencySuiteRecord, UpsertCompetencySuiteRequest,
+};
+use axpoint_domain::enums::{
+    AuditAction, DesignMaturity, Environment, ExportFormat, SourceKind, TemplatePackKind,
+};
 use axpoint_domain::export::{CreateExportTemplateParams, ExportTemplateRecord};
 use axpoint_domain::flow::{DeployFlowRequest, FlowListQuery, PublishFlowVersionRequest};
 use axpoint_domain::ops::{
@@ -19,18 +26,20 @@ use axpoint_domain::ops::{
     TemplateCreatedObject, TemplateDatasetEntry, TemplateInstallPlan, TemplateInstallRecord,
     TemplateInstallStatus, TemplateManifest, TemplatePackDetail, TemplatePlannedObject,
     TemplatePreviewResponse, TemplateUninstallResponse, WorkItem, WorkItemKind, WorkItemPriority,
-    WorkItemSourceKind, WorkItemStatus,
+    WorkItemSourceKind, WorkItemStatus, is_pack_allowed_by_env,
 };
 use axpoint_domain::platform::{AuditRecord, BoxFuture};
 use axpoint_domain::ports::{
     AgentRepository, AnalyticsRepository, DatasetRepository, FlowRepository, OpsRepository,
-    RulesRepository, SidecarPort, StudioExecutionPort, StudioRepository, ViewRepository,
+    RulesRepository, SidecarPort, SimRepository, StudioExecutionPort, StudioRepository,
+    ViewRepository,
 };
 use axpoint_domain::rollup::{GraphAggregateJobPayload, MapMaterializeJobPayload};
 use axpoint_domain::rules::{CreateRuleRequest, RuleDef, RuleListQuery, SimplePageQuery};
+use axpoint_domain::sim::{CreateSimReplayRequest, SimReplayRecord};
 use axpoint_domain::studio::{
-    CreateDraftRequest, DraftSource, MappingMode, MappingSpec, NodeTypeSpec, PublishDraftRequest,
-    SaveSchemaDirectRequest, SchemaDoc,
+    CreateDraftRequest, CreateSubgraphRequest, DraftSource, MappingMode, MappingSpec, NodeTypeSpec,
+    PublishDraftRequest, SaveSchemaDirectRequest, SchemaDoc,
 };
 use axpoint_domain::topology::{AxFlowDef, CreateAxFlowRequest};
 use axpoint_domain::view::{
@@ -273,7 +282,8 @@ pub fn compute_renamed_target(category: &str, source_name: &str, pack_id: &str) 
             let clean = kebab_pack.trim_matches('-');
             truncate_chars(&format!("{source_name}-{clean}"), 62)
         }
-        "dataset" | "mapping" | "metric" | "agent" | "rule" | "export_template" => {
+        "dataset" | "mapping" | "metric" | "agent" | "rule" | "export_template" | "score_model"
+        | "replay" => {
             let snake_pack = pack_id
                 .chars()
                 .map(|c| {
@@ -344,6 +354,13 @@ fn select_ref_value(
         Some(
             "dataset"
                 | "dataset_names"
+                | "input_dataset"
+                | "output_dataset"
+                | "regime_output_dataset"
+                | "panel_dataset"
+                | "benchmark_dataset"
+                | "output_series_dataset"
+                | "model_key"
                 | "metric"
                 | "metric_name"
                 | "metric_names"
@@ -358,6 +375,7 @@ fn select_ref_value(
     if wants_name
         || category == "node_type"
         || (category == "metric" && parent_field != Some("target_id"))
+        || (category == "score_model" && parent_field != Some("model_id"))
     {
         target.target_name.clone()
     } else {
@@ -415,6 +433,10 @@ pub struct ExistingTenantNames {
     pub agents: BTreeSet<String>,
     /// Existing export template `name`s.
     pub export_templates: BTreeSet<String>,
+    /// Existing tabular score model `model_key`s.
+    pub score_models: BTreeSet<String>,
+    /// Existing `AxSim` panel replay `name`s.
+    pub replays: BTreeSet<String>,
 }
 
 /// Builds a [`TemplateInstallPlan`] for `manifest` inside `pack_dir` against `existing` tenant names.
@@ -498,6 +520,22 @@ fn plan_pack_domain_items(
     )?;
     plan_file_list_items(
         pack_dir,
+        &c.score_models,
+        "score_model",
+        &["model_key", "name"],
+        &existing.score_models,
+        collector,
+    )?;
+    plan_file_list_items(
+        pack_dir,
+        &c.replays,
+        "replay",
+        &["name"],
+        &existing.replays,
+        collector,
+    )?;
+    plan_file_list_items(
+        pack_dir,
         &c.flows,
         "flow",
         &["slug", "name"],
@@ -527,12 +565,59 @@ fn plan_pack_domain_items(
         &existing.agents,
         collector,
     )?;
+    plan_competency_item(pack_dir, manifest, collector)?;
     plan_export_template_items(
         pack_dir,
         &c.export_templates,
         &existing.export_templates,
         collector,
     )
+}
+
+fn plan_competency_item(
+    pack_dir: &Path,
+    manifest: &TemplateManifest,
+    collector: &mut PlanCollector<'_>,
+) -> Result<(), AppError> {
+    let Some(rel_path) = manifest
+        .contents
+        .competency
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    let _parsed = read_pack_json(pack_dir, rel_path)?;
+    let target_sub = effective_pack_subgraph(manifest);
+    collector.objects.push(TemplatePlannedObject {
+        category: String::from("competency"),
+        key: String::from("suite"),
+        source_name: String::from(target_sub),
+        target_name: String::from(target_sub),
+        conflict: false,
+        action: String::from("CREATE"),
+    });
+    Ok(())
+}
+
+fn effective_pack_subgraph(manifest: &TemplateManifest) -> &str {
+    manifest
+        .subgraph_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main")
+}
+
+fn ensure_pack_allowed_by_process(manifest: &TemplateManifest) -> Result<(), AppError> {
+    if manifest.pack_kind == TemplatePackKind::Extension {
+        let allowed = std::env::var("AXPOINT_ALLOWED_PACKS").ok();
+        if !is_pack_allowed_by_env(&manifest.id, allowed.as_deref()) {
+            return Err(AppError::Forbidden("PACK_DISABLED"));
+        }
+    }
+    Ok(())
 }
 
 fn plan_optional_json_items(
@@ -633,7 +718,14 @@ impl<S, P> OpsServices<S, P> {
                 next_cursor: None,
             });
         };
-        let items = list_templates_in_dir(&dir)?;
+        let allowed = std::env::var("AXPOINT_ALLOWED_PACKS").ok();
+        let items = list_templates_in_dir(&dir)?
+            .into_iter()
+            .filter(|m| {
+                m.pack_kind != TemplatePackKind::Extension
+                    || is_pack_allowed_by_env(&m.id, allowed.as_deref())
+            })
+            .collect();
         Ok(PaginatedList {
             items,
             next_cursor: None,
@@ -643,20 +735,26 @@ impl<S, P> OpsServices<S, P> {
     /// Returns [`TemplatePackDetail`] (`manifest.json` + `README.md`) for `pack_id`.
     ///
     /// # Errors
-    /// Returns [`AppError::NotFound`] (`TEMPLATE_NOT_FOUND`) when `pack_id` does not exist.
+    /// Returns [`AppError::NotFound`] (`TEMPLATE_NOT_FOUND`) when `pack_id` does not exist, or
+    /// [`AppError::Forbidden`] (`PACK_DISABLED`) if an `EXTENSION` pack is disallowed by process env.
     pub fn get_template(&self, pack_id: &str) -> Result<TemplatePackDetail, AppError> {
         let dir = resolve_templates_dir().ok_or(AppError::NotFound("TEMPLATE_NOT_FOUND"))?;
-        get_template_detail_in_dir(&dir, pack_id)
+        let detail = get_template_detail_in_dir(&dir, pack_id)?;
+        ensure_pack_allowed_by_process(&detail.manifest)?;
+        Ok(detail)
     }
 
     /// Returns a read-only [`TemplatePreviewResponse`] (`GET /api/axops/templates/{pack_id}/preview`, `05-STEP19` §19.2.2).
     ///
     /// # Errors
-    /// Returns [`AppError::NotFound`] (`TEMPLATE_NOT_FOUND`) when `pack_id` is absent, or
+    /// Returns [`AppError::NotFound`] (`TEMPLATE_NOT_FOUND`) when `pack_id` is absent,
+    /// [`AppError::Forbidden`] (`PACK_DISABLED`) if disallowed by `AXPOINT_ALLOWED_PACKS`, or
     /// [`AppError::Unprocessable`] on `CHECKSUM_MISMATCH` / invalid pack JSON.
     pub fn preview_template(&self, pack_id: &str) -> Result<TemplatePreviewResponse, AppError> {
         let dir = resolve_templates_dir().ok_or(AppError::NotFound("TEMPLATE_NOT_FOUND"))?;
-        super::trial::preview_template_in_dir(&dir, pack_id)
+        let preview = super::trial::preview_template_in_dir(&dir, pack_id)?;
+        ensure_pack_allowed_by_process(&preview.manifest)?;
+        Ok(preview)
     }
 }
 
@@ -671,6 +769,7 @@ where
         + RulesRepository
         + ViewRepository
         + AgentRepository
+        + SimRepository
         + Sync,
     P: SidecarPort + Sync,
 {
@@ -702,7 +801,12 @@ where
                 resolve_templates_dir().ok_or(AppError::NotFound("TEMPLATE_NOT_FOUND"))?;
             let pack_dir = resolve_pack_dir(&catalog_dir, pack_id)?;
             let manifest = read_manifest(&pack_dir)?;
-            let existing = self.collect_existing_tenant_names(tenant_id).await?;
+            self.ensure_extension_pack_ready(tenant_id, &manifest)
+                .await?;
+            let target_subgraph = effective_pack_subgraph(&manifest);
+            let existing = self
+                .collect_existing_tenant_names(tenant_id, target_subgraph)
+                .await?;
             let strategy = on_conflict.unwrap_or(TemplateConflictStrategy::Rename);
             let plan = build_install_plan_from_dir(&pack_dir, &manifest, strategy, &existing)?;
 
@@ -745,6 +849,8 @@ where
                 resolve_templates_dir().ok_or(AppError::NotFound("TEMPLATE_NOT_FOUND"))?;
             let pack_dir = resolve_pack_dir(&catalog_dir, &record.pack_id)?;
             let manifest = read_manifest(&pack_dir)?;
+            self.ensure_extension_pack_ready(tenant_id, &manifest)
+                .await?;
             verify_manifest_checksums(&pack_dir, &manifest)?;
 
             let node_type_renames = extract_node_type_renames(&record.plan);
@@ -859,7 +965,23 @@ where
             let mut deleted: Vec<String> = Vec::new();
             let mut kept: Vec<String> = Vec::new();
 
+            let target_subgraph = resolve_templates_dir()
+                .and_then(|cat| resolve_pack_dir(&cat, &record.pack_id).ok())
+                .and_then(|dir| read_manifest(&dir).ok())
+                .map_or_else(
+                    || String::from("main"),
+                    |m| String::from(effective_pack_subgraph(&m)),
+                );
+
             self.uninstall_work_items_and_exports(
+                tenant_id,
+                actor,
+                &record.object_map,
+                &mut deleted,
+                &mut kept,
+            )
+            .await?;
+            self.uninstall_replays_models_competency(
                 tenant_id,
                 actor,
                 &record.object_map,
@@ -883,6 +1005,7 @@ where
             .await?;
             self.uninstall_schema_objects(
                 tenant_id,
+                &target_subgraph,
                 actor,
                 &record.object_map,
                 &mut deleted,
@@ -912,17 +1035,52 @@ where
         })
     }
 
+    async fn ensure_extension_pack_ready(
+        &self,
+        tenant_id: &str,
+        manifest: &TemplateManifest,
+    ) -> Result<(), AppError> {
+        if manifest.pack_kind != TemplatePackKind::Extension {
+            return Ok(());
+        }
+        ensure_pack_allowed_by_process(manifest)?;
+        let state = self.store.get_pack_state(tenant_id, &manifest.id).await?;
+        if !state.is_some_and(|s| s.enabled) {
+            return Err(AppError::unprocessable(
+                "ACTION_PRECONDITION_FAILED",
+                format!(
+                    "extension pack '{}' is disabled for tenant '{tenant_id}'; enable it first via PUT /api/axops/packs/{}/state",
+                    manifest.id, manifest.id
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     async fn collect_existing_tenant_names(
         &self,
         tenant_id: &str,
+        subgraph_slug: &str,
     ) -> Result<ExistingTenantNames, AppError> {
         let mut out = ExistingTenantNames::default();
-        let published = self.store.get_published_schema(tenant_id, "main").await?;
-        for nt in published.doc.node_types {
-            out.node_types.insert(nt.name);
-        }
-        for mp in published.doc.mappings {
-            out.mappings.insert(mp.name);
+        let has_subgraph = subgraph_slug == "main"
+            || self
+                .store
+                .list_subgraphs(tenant_id)
+                .await?
+                .iter()
+                .any(|s| s.slug == subgraph_slug);
+        if has_subgraph {
+            let published = self
+                .store
+                .get_published_schema(tenant_id, subgraph_slug)
+                .await?;
+            for nt in published.doc.node_types {
+                out.node_types.insert(nt.name);
+            }
+            for mp in published.doc.mappings {
+                out.mappings.insert(mp.name);
+            }
         }
 
         let ds_page = self
@@ -1016,6 +1174,30 @@ where
         for et in tpl_page.items {
             out.export_templates.insert(et.name);
         }
+        if let Ok(sm_page) = self
+            .store
+            .list_score_models(
+                tenant_id,
+                ScoreModelListQuery {
+                    limit: Some(500),
+                    ..ScoreModelListQuery::default()
+                },
+            )
+            .await
+        {
+            for sm in sm_page.items {
+                out.score_models.insert(sm.model_key);
+            }
+        }
+        if let Ok(rp_page) = self
+            .store
+            .list_sim_replays(tenant_id, None, 200, None)
+            .await
+        {
+            for rp in rp_page.items {
+                out.replays.insert(rp.name);
+            }
+        }
         Ok(())
     }
 
@@ -1034,10 +1216,13 @@ where
     }
 
     async fn run_apply_pipeline(&self, session: &mut ApplySession) -> Result<(), AppError> {
+        self.ensure_target_subgraph(session).await?;
         self.apply_schema_step(session).await?;
         self.apply_datasets_step(session).await?;
         self.apply_mappings_step(session).await?;
         self.apply_metrics_step(session).await?;
+        self.apply_score_models_step(session).await?;
+        self.apply_replays_step(session).await?;
         if flows_reference_agents(&session.pack_dir, &session.manifest.contents.flows) {
             self.apply_agents_step(session).await?;
             self.apply_flows_step(session).await?;
@@ -1046,14 +1231,45 @@ where
             self.apply_rules_step(session).await?;
             self.apply_dashboards_step(session).await?;
             self.apply_agents_step(session).await?;
+            self.apply_competency_step(session).await?;
             self.apply_export_templates_step(session).await?;
             self.apply_work_item_step(session).await?;
             return Ok(());
         }
         self.apply_rules_step(session).await?;
         self.apply_dashboards_step(session).await?;
+        self.apply_competency_step(session).await?;
         self.apply_export_templates_step(session).await?;
         self.apply_work_item_step(session).await
+    }
+
+    async fn ensure_target_subgraph(&self, session: &ApplySession) -> Result<(), AppError> {
+        let slug = effective_pack_subgraph(&session.manifest);
+        if slug == "main" {
+            return Ok(());
+        }
+        let existing = self.store.list_subgraphs(&session.tenant_id).await?;
+        if existing.iter().any(|s| s.slug == slug) {
+            return Ok(());
+        }
+        let _created = self
+            .store
+            .create_subgraph(
+                &session.tenant_id,
+                session.actor,
+                CreateSubgraphRequest {
+                    slug: String::from(slug),
+                    display_name: session.manifest.name.clone(),
+                    description: session.manifest.description.clone(),
+                    owner_dept: session.manifest.industry.clone(),
+                    is_dev_sandbox: false,
+                    source_template_id: Some(session.manifest.id.clone()),
+                    seed_from_main: false,
+                    seed_node_types: None,
+                },
+            )
+            .await?;
+        Ok(())
     }
 
     async fn apply_schema_step(&self, session: &mut ApplySession) -> Result<(), AppError> {
@@ -1072,9 +1288,10 @@ where
             return Ok(());
         }
 
+        let subgraph_slug = effective_pack_subgraph(&session.manifest).to_owned();
         let current = self
             .store
-            .get_published_schema(&session.tenant_id, "main")
+            .get_published_schema(&session.tenant_id, &subgraph_slug)
             .await?;
         let merged_doc = merge_pack_schema(&current.doc, &pack_doc, session);
 
@@ -1082,7 +1299,7 @@ where
             .store
             .create_draft(
                 &session.tenant_id,
-                "main",
+                &subgraph_slug,
                 session.actor,
                 CreateDraftRequest {
                     title: format!("Template {} schema", session.manifest.id),
@@ -1317,9 +1534,10 @@ where
             return Ok(());
         }
 
+        let subgraph_slug = effective_pack_subgraph(&session.manifest).to_owned();
         let current = self
             .store
-            .get_published_schema(&session.tenant_id, "main")
+            .get_published_schema(&session.tenant_id, &subgraph_slug)
             .await?;
         let mut merged_doc = current.doc;
         let mut pending_specs: Vec<(String, MappingSpec)> = Vec::new();
@@ -1366,15 +1584,16 @@ where
             return Ok(());
         }
 
-        self.publish_pack_mappings_draft(session, merged_doc, current.version)
+        self.publish_pack_mappings_draft(session, &subgraph_slug, merged_doc, current.version)
             .await?;
-        self.materialize_published_mappings(session, &pending_specs)
+        self.materialize_published_mappings(session, &subgraph_slug, &pending_specs)
             .await
     }
 
     async fn publish_pack_mappings_draft(
         &self,
         session: &ApplySession,
+        subgraph_slug: &str,
         merged_doc: SchemaDoc,
         base_version: i32,
     ) -> Result<(), AppError> {
@@ -1382,7 +1601,7 @@ where
             .store
             .create_draft(
                 &session.tenant_id,
-                "main",
+                subgraph_slug,
                 session.actor,
                 CreateDraftRequest {
                     title: format!("Template {} mappings", session.manifest.id),
@@ -1413,9 +1632,13 @@ where
     async fn materialize_published_mappings(
         &self,
         session: &mut ApplySession,
+        subgraph_slug: &str,
         pending_specs: &[(String, MappingSpec)],
     ) -> Result<(), AppError> {
-        let records = self.store.list_mappings(&session.tenant_id, "main").await?;
+        let records = self
+            .store
+            .list_mappings(&session.tenant_id, subgraph_slug)
+            .await?;
         let _evicted = self
             .analytics_pool
             .invalidate_tenant(&session.tenant_id)
@@ -1453,12 +1676,13 @@ where
             self.save_checkpoint(session).await?;
         }
 
+        let subgraph_filter = (subgraph_slug != "main").then(|| String::from(subgraph_slug));
         let _agg = self
             .store
             .execute_graph_aggregate(
                 &session.tenant_id,
                 &GraphAggregateJobPayload {
-                    subgraph_slug: None,
+                    subgraph_slug: subgraph_filter,
                     full: true,
                     full_type: None,
                     node_ids: Vec::new(),
@@ -1538,6 +1762,270 @@ where
             self.save_checkpoint(session).await?;
         }
         Ok(())
+    }
+
+    async fn apply_score_models_step(&self, session: &mut ApplySession) -> Result<(), AppError> {
+        let rel_paths = session.manifest.contents.score_models.clone();
+        for rel_path in rel_paths {
+            let mut val = read_pack_json(&session.pack_dir, &rel_path)?;
+            let stem = file_stem_key(&rel_path);
+            let key = json_opt_str(&val, "key").unwrap_or(stem);
+            let map_key = format!("score_model:{key}");
+            if session.object_map.contains_key(&map_key) {
+                continue;
+            }
+            resolve_json_refs(&mut val, None, &session.object_map)?;
+            strip_key_field(&mut val);
+
+            let mut input: NewScoreModelInput = serde_json::from_value(val).map_err(|err| {
+                AppError::unprocessable(
+                    "PARSE_FAILED",
+                    format!("invalid score_model '{rel_path}': {err}"),
+                )
+            })?;
+            input.created_by = session.actor;
+
+            let planned = session.planned_for("score_model", &key);
+            if planned.is_some_and(|p| p.action == "SKIP")
+                && let Some(existing) = self
+                    .find_existing_score_model(&session.tenant_id, &input.model_key)
+                    .await?
+            {
+                session.object_map.insert(
+                    map_key,
+                    TemplateCreatedObject {
+                        id: existing.id.to_string(),
+                        category: String::from("score_model"),
+                        target_name: existing.model_key,
+                        content_hash: String::from(SKIPPED_HASH_SENTINEL),
+                    },
+                );
+                self.save_checkpoint(session).await?;
+                continue;
+            }
+            if let Some(p) = planned {
+                input.model_key = p.target_name.clone();
+            }
+
+            let created = self.register_and_promote_pack_model(session, input).await?;
+            session.object_map.insert(
+                map_key,
+                TemplateCreatedObject {
+                    id: created.id.to_string(),
+                    category: String::from("score_model"),
+                    target_name: created.model_key.clone(),
+                    content_hash: canonical_score_model_hash(&created),
+                },
+            );
+            self.save_checkpoint(session).await?;
+        }
+        Ok(())
+    }
+
+    async fn find_existing_score_model(
+        &self,
+        tenant_id: &str,
+        model_key: &str,
+    ) -> Result<Option<ScoreModelRecord>, AppError> {
+        if let Some(confirmed) = self
+            .store
+            .get_confirmed_score_model(tenant_id, model_key)
+            .await?
+        {
+            return Ok(Some(confirmed));
+        }
+        let page = self
+            .store
+            .list_score_models(
+                tenant_id,
+                ScoreModelListQuery {
+                    model_key: Some(String::from(model_key)),
+                    limit: Some(10),
+                    ..ScoreModelListQuery::default()
+                },
+            )
+            .await?;
+        Ok(page.items.into_iter().next())
+    }
+
+    async fn register_and_promote_pack_model(
+        &self,
+        session: &ApplySession,
+        mut input: NewScoreModelInput,
+    ) -> Result<ScoreModelRecord, AppError> {
+        let wants_confirmed = input.maturity == DesignMaturity::Confirmed;
+        if wants_confirmed {
+            input.maturity = DesignMaturity::Proposed;
+        }
+        let created = self
+            .store
+            .register_score_model(&session.tenant_id, input)
+            .await?;
+        if wants_confirmed
+            && created.maturity != DesignMaturity::Confirmed
+            && let Some(promoted) = self
+                .store
+                .promote_score_model(&session.tenant_id, created.id)
+                .await?
+        {
+            return Ok(promoted.model);
+        }
+        Ok(created)
+    }
+
+    async fn apply_replays_step(&self, session: &mut ApplySession) -> Result<(), AppError> {
+        let rel_paths = session.manifest.contents.replays.clone();
+        let default_subgraph = effective_pack_subgraph(&session.manifest).to_owned();
+        for rel_path in rel_paths {
+            let mut val = read_pack_json(&session.pack_dir, &rel_path)?;
+            let stem = file_stem_key(&rel_path);
+            let key = json_opt_str(&val, "key").unwrap_or(stem);
+            let map_key = format!("replay:{key}");
+            if session.object_map.contains_key(&map_key) {
+                continue;
+            }
+            resolve_json_refs(&mut val, None, &session.object_map)?;
+            strip_key_field(&mut val);
+
+            let preset_summary = val
+                .as_object_mut()
+                .and_then(|obj| obj.remove("summary_json"));
+            let preset_series_table = val
+                .as_object_mut()
+                .and_then(|obj| obj.remove("series_lake_table"))
+                .and_then(|v| v.as_str().map(String::from));
+
+            let mut req: CreateSimReplayRequest = serde_json::from_value(val).map_err(|err| {
+                AppError::unprocessable(
+                    "PARSE_FAILED",
+                    format!("invalid replay preset '{rel_path}': {err}"),
+                )
+            })?;
+            if req.subgraph_slug.trim().is_empty() || req.subgraph_slug == "main" {
+                req.subgraph_slug.clone_from(&default_subgraph);
+            }
+
+            let planned = session.planned_for("replay", &key);
+            if planned.is_some_and(|p| p.action == "SKIP")
+                && let Some(existing) = self
+                    .find_existing_replay(&session.tenant_id, &req.name)
+                    .await?
+            {
+                session.object_map.insert(
+                    map_key,
+                    TemplateCreatedObject {
+                        id: existing.id.to_string(),
+                        category: String::from("replay"),
+                        target_name: existing.name,
+                        content_hash: String::from(SKIPPED_HASH_SENTINEL),
+                    },
+                );
+                self.save_checkpoint(session).await?;
+                continue;
+            }
+            if let Some(p) = planned {
+                req.name = p.target_name.clone();
+            }
+
+            let created = self
+                .create_single_pack_replay(session, &req, preset_summary, preset_series_table)
+                .await?;
+            session.object_map.insert(
+                map_key,
+                TemplateCreatedObject {
+                    id: created.id.to_string(),
+                    category: String::from("replay"),
+                    target_name: created.name.clone(),
+                    content_hash: canonical_replay_hash(&created),
+                },
+            );
+            self.save_checkpoint(session).await?;
+        }
+        Ok(())
+    }
+
+    async fn find_existing_replay(
+        &self,
+        tenant_id: &str,
+        name: &str,
+    ) -> Result<Option<SimReplayRecord>, AppError> {
+        let page = self
+            .store
+            .list_sim_replays(tenant_id, None, 200, None)
+            .await?;
+        Ok(page.items.into_iter().find(|r| r.name == name))
+    }
+
+    async fn create_single_pack_replay(
+        &self,
+        session: &ApplySession,
+        req: &CreateSimReplayRequest,
+        preset_summary: Option<serde_json::Value>,
+        preset_series_table: Option<String>,
+    ) -> Result<SimReplayRecord, AppError> {
+        let series_table = preset_series_table
+            .or_else(|| req.output_series_dataset.clone())
+            .unwrap_or_default();
+        let created = self
+            .store
+            .create_sim_replay(&session.tenant_id, session.actor, req, &series_table)
+            .await?;
+        let summary = preset_summary.unwrap_or_else(|| serde_json::json!({}));
+        self.store
+            .complete_sim_replay(&session.tenant_id, created.id, summary, &series_table)
+            .await
+    }
+
+    async fn apply_competency_step(&self, session: &mut ApplySession) -> Result<(), AppError> {
+        let Some(rel_path) = session
+            .manifest
+            .contents
+            .competency
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+        else {
+            return Ok(());
+        };
+        let map_key = String::from("competency:suite");
+        if session.object_map.contains_key(&map_key) {
+            return Ok(());
+        }
+        let mut val = read_pack_json(&session.pack_dir, &rel_path)?;
+        resolve_json_refs(&mut val, None, &session.object_map)?;
+        let req: UpsertCompetencySuiteRequest = if val.is_array() {
+            let questions: Vec<CompetencyQuestionSpec> =
+                serde_json::from_value(val).map_err(|err| {
+                    AppError::unprocessable(
+                        "PARSE_FAILED",
+                        format!("invalid competency questions '{rel_path}': {err}"),
+                    )
+                })?;
+            UpsertCompetencySuiteRequest { questions }
+        } else {
+            serde_json::from_value(val).map_err(|err| {
+                AppError::unprocessable(
+                    "PARSE_FAILED",
+                    format!("invalid competency suite '{rel_path}': {err}"),
+                )
+            })?
+        };
+        let subgraph_slug = effective_pack_subgraph(&session.manifest).to_owned();
+        let saved = self
+            .store
+            .upsert_competency_suite(&session.tenant_id, &subgraph_slug, session.actor, req)
+            .await?;
+        session.object_map.insert(
+            map_key,
+            TemplateCreatedObject {
+                id: saved.subgraph_slug.clone(),
+                category: String::from("competency"),
+                target_name: saved.subgraph_slug.clone(),
+                content_hash: canonical_competency_hash(&saved),
+            },
+        );
+        self.save_checkpoint(session).await
     }
 
     async fn apply_flows_step(&self, session: &mut ApplySession) -> Result<(), AppError> {
@@ -2230,7 +2718,7 @@ where
         Ok(())
     }
 
-    async fn uninstall_schema_objects(
+    async fn uninstall_replays_models_competency(
         &self,
         tenant_id: &str,
         actor: Option<Uuid>,
@@ -2238,7 +2726,91 @@ where
         deleted: &mut Vec<String>,
         kept: &mut Vec<String>,
     ) -> Result<(), AppError> {
-        let current = self.store.get_published_schema(tenant_id, "main").await?;
+        for (map_key, obj) in object_map {
+            match obj.category.as_str() {
+                "replay" => {
+                    if obj.content_hash == SKIPPED_HASH_SENTINEL {
+                        kept.push(map_key.clone());
+                        continue;
+                    }
+                    let Ok(replay_id) = Uuid::parse_str(&obj.id) else {
+                        deleted.push(map_key.clone());
+                        continue;
+                    };
+                    match self.store.get_sim_replay(tenant_id, replay_id).await? {
+                        None => deleted.push(map_key.clone()),
+                        Some(rec) if canonical_replay_hash(&rec) == obj.content_hash => {
+                            let _removed =
+                                self.store.delete_sim_replay(tenant_id, replay_id).await?;
+                            deleted.push(map_key.clone());
+                        }
+                        Some(_) => kept.push(map_key.clone()),
+                    }
+                }
+                "score_model" => {
+                    if obj.content_hash == SKIPPED_HASH_SENTINEL {
+                        kept.push(map_key.clone());
+                        continue;
+                    }
+                    let Ok(model_id) = Uuid::parse_str(&obj.id) else {
+                        deleted.push(map_key.clone());
+                        continue;
+                    };
+                    match self.store.get_score_model(tenant_id, model_id).await? {
+                        None => deleted.push(map_key.clone()),
+                        Some(_) => kept.push(map_key.clone()),
+                    }
+                }
+                "competency" => {
+                    if obj.content_hash == SKIPPED_HASH_SENTINEL {
+                        kept.push(map_key.clone());
+                        continue;
+                    }
+                    match self
+                        .store
+                        .get_competency_suite(tenant_id, &obj.target_name)
+                        .await
+                    {
+                        Ok(suite) if canonical_competency_hash(&suite) == obj.content_hash => {
+                            let _cleared = self
+                                .store
+                                .upsert_competency_suite(
+                                    tenant_id,
+                                    &obj.target_name,
+                                    actor,
+                                    UpsertCompetencySuiteRequest {
+                                        questions: Vec::new(),
+                                    },
+                                )
+                                .await?;
+                            deleted.push(map_key.clone());
+                        }
+                        Ok(_) => kept.push(map_key.clone()),
+                        Err(AppError::NotFound(_) | AppError::Unsupported(_)) => {
+                            deleted.push(map_key.clone());
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    async fn uninstall_schema_objects(
+        &self,
+        tenant_id: &str,
+        subgraph_slug: &str,
+        actor: Option<Uuid>,
+        object_map: &BTreeMap<String, TemplateCreatedObject>,
+        deleted: &mut Vec<String>,
+        kept: &mut Vec<String>,
+    ) -> Result<(), AppError> {
+        let current = self
+            .store
+            .get_published_schema(tenant_id, subgraph_slug)
+            .await?;
         let mut next_doc = current.doc.clone();
         let mut mappings_to_drop: BTreeSet<String> = BTreeSet::new();
         let mut node_types_to_drop: BTreeSet<String> = BTreeSet::new();
@@ -2303,7 +2875,7 @@ where
             .store
             .save_schema_direct(
                 tenant_id,
-                "main",
+                subgraph_slug,
                 actor,
                 SaveSchemaDirectRequest {
                     doc: next_doc,
@@ -2711,6 +3283,41 @@ pub fn canonical_work_item_hash(wi: &WorkItem) -> String {
     }))
 }
 
+/// Computes the canonical `SHA-256` snapshot hash of a [`ScoreModelRecord`].
+#[must_use]
+pub fn canonical_score_model_hash(model: &ScoreModelRecord) -> String {
+    canonical_json_hash(&serde_json::json!({
+        "model_key": model.model_key,
+        "display_name": model.display_name,
+        "maturity": model.maturity,
+        "horizon_steps": model.horizon_steps,
+        "embargo_steps": model.embargo_steps,
+        "spec_json": model.spec_json,
+        "artifact_relpath": model.artifact_relpath,
+    }))
+}
+
+/// Computes the canonical `SHA-256` snapshot hash of a [`SimReplayRecord`].
+#[must_use]
+pub fn canonical_replay_hash(replay: &SimReplayRecord) -> String {
+    canonical_json_hash(&serde_json::json!({
+        "subgraph_slug": replay.subgraph_slug,
+        "name": replay.name,
+        "spec": replay.spec,
+        "status": replay.status,
+        "series_lake_table": replay.series_lake_table,
+    }))
+}
+
+/// Computes the canonical `SHA-256` snapshot hash of a [`CompetencySuiteRecord`].
+#[must_use]
+pub fn canonical_competency_hash(suite: &CompetencySuiteRecord) -> String {
+    canonical_json_hash(&serde_json::json!({
+        "subgraph_slug": suite.subgraph_slug,
+        "questions": suite.questions,
+    }))
+}
+
 pub(super) fn resolve_pack_dir(catalog_dir: &Path, pack_id: &str) -> Result<PathBuf, AppError> {
     let trimmed = pack_id.trim();
     if trimmed.is_empty()
@@ -3012,6 +3619,7 @@ where
         + RulesRepository
         + ViewRepository
         + AgentRepository
+        + SimRepository
         + Sync,
     P: SidecarPort + Sync,
 {
@@ -3035,6 +3643,7 @@ where
                 resolve_templates_dir().ok_or(AppError::NotFound("TEMPLATE_NOT_FOUND"))?;
             let pack_dir = resolve_pack_dir(&catalog_dir, pack_id)?;
             let manifest = read_manifest(&pack_dir)?;
+            ensure_pack_allowed_by_process(&manifest)?;
             verify_manifest_checksums(&pack_dir, &manifest)?;
 
             let ds_map = self
@@ -3065,7 +3674,7 @@ where
                 .create_subgraph(
                     tenant_id,
                     actor,
-                    axpoint_domain::studio::CreateSubgraphRequest {
+                    CreateSubgraphRequest {
                         slug,
                         display_name: disp,
                         description: manifest.description.clone(),
@@ -3224,7 +3833,7 @@ mod tests {
             version: String::from("1.0.0"),
             industry: String::from("通用"),
             description: String::from("测试模板包"),
-            pack_kind: axpoint_domain::ops::TemplatePackKind::Standard,
+            pack_kind: TemplatePackKind::Standard,
             subgraph_slug: None,
             contents: TemplateContents {
                 schema: String::from("schema.json"),
@@ -3451,7 +4060,7 @@ mod tests {
                 source_metric: String::from("order_amount"),
                 filter: None,
                 weight_by_link: false,
-                maturity: axpoint_domain::enums::DesignMaturity::Confirmed,
+                maturity: DesignMaturity::Confirmed,
             });
         }
 
