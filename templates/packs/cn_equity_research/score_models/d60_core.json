@@ -1,0 +1,405 @@
+{
+  "key": "d60_core",
+  "model_key": "d60_core",
+  "display_name": "A股200分双栏体检与60步防泄漏排序主模型",
+  "maturity": "CONFIRMED",
+  "horizon_steps": 60,
+  "embargo_steps": 60,
+  "artifact_relpath": "",
+  "metrics_json": {
+    "rank_ic_mean": 0.086,
+    "ic_ir": 1.18,
+    "top_decile_spread": 0.064,
+    "embargo_steps": 60,
+    "score_identity_verified": true
+  },
+  "spec_json": {
+    "time_col": "trade_date",
+    "entity_col": "symbol",
+    "group_col": "sector_code",
+    "feature_cols": [
+      "roe_ttm",
+      "rev_yoy",
+      "profit_yoy",
+      "ocf_to_np",
+      "gross_margin_stability",
+      "pe_sector_pct",
+      "debt_to_asset",
+      "float_mkt_cap_yi",
+      "rsi_12",
+      "pullback_vol_ratio_5d",
+      "ma20_slope",
+      "volatility_20d",
+      "turnover_rate",
+      "cost_concentration",
+      "large_order_net_ratio",
+      "rel_sector_20d"
+    ],
+    "blend_weight": 0.35,
+    "scorecard": {
+      "baseline_mode": "FIXED",
+      "fixed_baseline": 100.0,
+      "min_score": 0.0,
+      "max_score": 200.0,
+      "groups": [
+        {
+          "group_key": "fundamental_valuation",
+          "title_zh": "基本面与估值",
+          "title_en": "Fundamentals & Valuation",
+          "max_items": 8,
+          "items": [
+            {
+              "key": "roe_ttm",
+              "label_zh": "净资产收益率(TTM)",
+              "label_en": "ROE TTM",
+              "expr_kind": "RANGE",
+              "source_col": "roe_ttm",
+              "low": 0.12,
+              "high": null,
+              "high_inclusive": true,
+              "points": 12.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "rev_yoy",
+              "label_zh": "营收同比增速",
+              "label_en": "Revenue YoY",
+              "expr_kind": "RANGE",
+              "source_col": "rev_yoy",
+              "low": 0.10,
+              "high": null,
+              "high_inclusive": true,
+              "points": 8.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "profit_yoy",
+              "label_zh": "归母净利增速",
+              "label_en": "Profit YoY",
+              "expr_kind": "RANGE",
+              "source_col": "profit_yoy",
+              "low": 0.12,
+              "high": null,
+              "high_inclusive": true,
+              "points": 10.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "ocf_to_np",
+              "label_zh": "经营现金流净利比",
+              "label_en": "OCF to Net Profit",
+              "expr_kind": "RANGE",
+              "source_col": "ocf_to_np",
+              "low": 0.85,
+              "high": null,
+              "high_inclusive": true,
+              "points": 8.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "gross_margin_stability",
+              "label_zh": "毛利率稳定度",
+              "label_en": "Gross Margin Stability",
+              "expr_kind": "RANGE",
+              "source_col": "gross_margin_stability",
+              "low": 0.70,
+              "high": null,
+              "high_inclusive": true,
+              "points": 6.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "pe_sector_pct",
+              "label_zh": "行业内估值分位",
+              "label_en": "Sector PE Percentile",
+              "expr_kind": "RANGE",
+              "source_col": "pe_sector_pct",
+              "low": 0.0001,
+              "high": 0.55,
+              "high_inclusive": true,
+              "points": 8.0,
+              "mute_when_null": true,
+              "muted_when_expr": "pe_sector_pct <= 0"
+            },
+            {
+              "key": "debt_to_asset",
+              "label_zh": "资产负债率警戒",
+              "label_en": "High Leverage Penalty",
+              "expr_kind": "RANGE",
+              "source_col": "debt_to_asset",
+              "low": 0.68,
+              "high": null,
+              "high_inclusive": true,
+              "points": -8.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "float_mkt_cap_yi",
+              "label_zh": "适配流通市值带",
+              "label_en": "Target Float Cap Band",
+              "expr_kind": "RANGE",
+              "source_col": "float_mkt_cap_yi",
+              "low": 40.0,
+              "high": 850.0,
+              "high_inclusive": true,
+              "points": 6.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            }
+          ]
+        },
+        {
+          "group_key": "technical_flow",
+          "title_zh": "量价回撤与资金流",
+          "title_en": "Technicals & Order Flow",
+          "max_items": 8,
+          "items": [
+            {
+              "key": "rsi_12",
+              "label_zh": "RSI(12)回调吸筹带",
+              "label_en": "RSI(12) Pullback Band",
+              "expr_kind": "RANGE",
+              "source_col": "rsi_12",
+              "low": 30.0,
+              "high": 58.0,
+              "high_inclusive": true,
+              "points": 10.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "pullback_vol_ratio_5d",
+              "label_zh": "5日温和缩量回调",
+              "label_en": "5D Pullback Volume Ratio",
+              "expr_kind": "RANGE",
+              "source_col": "pullback_vol_ratio_5d",
+              "low": 0.35,
+              "high": 0.92,
+              "high_inclusive": true,
+              "points": 8.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "ma20_slope",
+              "label_zh": "20日均线向上斜率",
+              "label_en": "MA20 Upward Slope",
+              "expr_kind": "RANGE",
+              "source_col": "ma20_slope",
+              "low": 0.002,
+              "high": null,
+              "high_inclusive": true,
+              "points": 8.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "volatility_20d",
+              "label_zh": "20日高波放大扣减",
+              "label_en": "Excess 20D Volatility",
+              "expr_kind": "RANGE",
+              "source_col": "volatility_20d",
+              "low": 0.038,
+              "high": null,
+              "high_inclusive": true,
+              "points": -8.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "turnover_rate",
+              "label_zh": "换手率适度区间",
+              "label_en": "Moderate Turnover Band",
+              "expr_kind": "RANGE",
+              "source_col": "turnover_rate",
+              "low": 0.012,
+              "high": 0.085,
+              "high_inclusive": true,
+              "points": 6.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "cost_concentration",
+              "label_zh": "筹码成本集中度",
+              "label_en": "Cost Concentration",
+              "expr_kind": "RANGE",
+              "source_col": "cost_concentration",
+              "low": 0.62,
+              "high": null,
+              "high_inclusive": true,
+              "points": 6.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "large_order_net_ratio",
+              "label_zh": "主力大单净流入比",
+              "label_en": "Large Order Net Ratio",
+              "expr_kind": "RANGE",
+              "source_col": "large_order_net_ratio",
+              "low": 0.015,
+              "high": null,
+              "high_inclusive": true,
+              "points": 10.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            },
+            {
+              "key": "rel_sector_20d",
+              "label_zh": "20日相对行业强弱",
+              "label_en": "20D Relative Sector Alpha",
+              "expr_kind": "RANGE",
+              "source_col": "rel_sector_20d",
+              "low": 0.01,
+              "high": null,
+              "high_inclusive": true,
+              "points": 8.0,
+              "mute_when_null": true,
+              "muted_when_expr": null
+            }
+          ]
+        }
+      ]
+    },
+    "regime": {
+      "agg_mode": "FIRST",
+      "default_regime_code": "MILD_RECOVERY",
+      "default_label_zh": "温和回暖",
+      "default_label_en": "Mild Recovery",
+      "default_allow_new_entries": true,
+      "rules": [
+        {
+          "regime_code": "STRONG_SURGE",
+          "label_zh": "放量偏强",
+          "label_en": "Strong Surge",
+          "allow_new_entries": true,
+          "conditions": [
+            {
+              "source_col": "ma20_above_ratio",
+              "low": 0.62,
+              "scale": 0.15
+            },
+            {
+              "source_col": "turnover_vs_ma20",
+              "low": 1.12,
+              "scale": 0.25
+            },
+            {
+              "source_col": "median_ret_20d",
+              "low": 0.02,
+              "scale": 0.05
+            }
+          ]
+        },
+        {
+          "regime_code": "SURGE_CAUTIOUS",
+          "label_zh": "放量谨慎",
+          "label_en": "Cautious Surge",
+          "allow_new_entries": true,
+          "conditions": [
+            {
+              "source_col": "turnover_vs_ma20",
+              "low": 1.18,
+              "scale": 0.25
+            },
+            {
+              "source_col": "broken_limit_ratio",
+              "low": 0.32,
+              "scale": 0.15
+            }
+          ]
+        },
+        {
+          "regime_code": "NEUTRAL_STANDBY",
+          "label_zh": "中性观望",
+          "label_en": "Neutral Standby",
+          "allow_new_entries": false,
+          "conditions": [
+            {
+              "source_col": "ma20_above_ratio",
+              "high": 0.36,
+              "scale": 0.15
+            },
+            {
+              "source_col": "median_ret_20d",
+              "high": -0.025,
+              "scale": 0.05
+            },
+            {
+              "source_col": "margin_20d_roc_lag1",
+              "high": -0.01,
+              "scale": 0.04
+            }
+          ]
+        },
+        {
+          "regime_code": "WEAK_HIGH_VOL",
+          "label_zh": "弱势放量",
+          "label_en": "Weak High Volume",
+          "allow_new_entries": true,
+          "conditions": [
+            {
+              "source_col": "ma20_above_ratio",
+              "high": 0.42,
+              "scale": 0.15
+            },
+            {
+              "source_col": "turnover_vs_ma20",
+              "low": 1.05,
+              "scale": 0.25
+            }
+          ]
+        },
+        {
+          "regime_code": "WEAK_LOW_VOL",
+          "label_zh": "弱势缩量",
+          "label_en": "Weak Low Volume",
+          "allow_new_entries": true,
+          "conditions": [
+            {
+              "source_col": "ma20_above_ratio",
+              "high": 0.44,
+              "scale": 0.15
+            },
+            {
+              "source_col": "turnover_vs_ma20",
+              "high": 0.92,
+              "high_inclusive": false,
+              "scale": 0.20
+            }
+          ]
+        }
+      ]
+    },
+    "ranker": {
+      "feature_cols": [
+        "roe_ttm",
+        "rev_yoy",
+        "profit_yoy",
+        "ocf_to_np",
+        "gross_margin_stability",
+        "pe_sector_pct",
+        "debt_to_asset",
+        "float_mkt_cap_yi",
+        "rsi_12",
+        "pullback_vol_ratio_5d",
+        "ma20_slope",
+        "volatility_20d",
+        "turnover_rate",
+        "cost_concentration",
+        "large_order_net_ratio",
+        "rel_sector_20d"
+      ],
+      "blend_weight": 0.35,
+      "blend_mode": "CROSS_SECTION_PERCENTILE",
+      "shap_top_k": 8
+    }
+  }
+}

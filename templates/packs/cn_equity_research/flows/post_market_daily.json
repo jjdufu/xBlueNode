@@ -1,0 +1,132 @@
+{
+  "key": "post_market_daily",
+  "name": "A股盘后时点特征评分与分槽模拟复盘",
+  "slug": "cn-equity-post-market-daily",
+  "description": "每交易日19:30自动执行防前视ASOF JOIN特征组装、200分双栏评分与6状态判定、12格×5步三重基准回放及零幻觉复盘简评",
+  "nodes": [
+    {
+      "id": "pit_feature_panel",
+      "kind": "SQL_TRANSFORM",
+      "label": "时点防前视特征对齐",
+      "pos": {
+        "x": 100.0,
+        "y": 160.0
+      },
+      "config": {
+        "materialize_to": "eq_pit_feature_panel",
+        "max_rows": 100000,
+        "sql": "SELECT b.trade_date, b.symbol, b.sector_code, b.in_core_pool, b.open_price, b.high_price, b.low_price, b.close_price, b.volume_lots, b.turnover_rate, b.ma5, b.ma20, b.ma60, b.ma20_slope, b.rsi_12, b.pullback_vol_ratio_5d, b.volatility_20d, b.cost_concentration, b.large_order_net_ratio, b.rel_sector_20d, b.vol_ratio, b.high_20d_prev, b.breakout_state, b.tradable, b.fwd_excess_60d, u.security_name, u.sector_name, u.listed_days, u.is_st, u.has_lockup_or_reduction_alert, u.risk_flags, u.is_watched, u.float_mkt_cap_yi, NOT (COALESCE(b.in_core_pool, FALSE) AND COALESCE(b.tradable, TRUE) AND COALESCE(u.listed_days, 0) >= 60 AND NOT COALESCE(u.is_st, FALSE) AND NOT COALESCE(u.has_lockup_or_reduction_alert, FALSE)) AS entry_blocked, NOT COALESCE(b.tradable, TRUE) AS exit_blocked, f.report_period, f.announce_date, f.roe_ttm, f.rev_yoy, f.profit_yoy, f.ocf_to_np, f.gross_margin_stability, f.pe_sector_pct, f.debt_to_asset, m.index_close, m.turnover_vs_ma20, m.ma20_above_ratio, m.median_ret_5d, m.median_ret_20d, m.median_ret_60d, m.broken_limit_ratio, m.margin_20d_roc_lag1, m.limit_up_count, m.limit_down_count, m.broken_limit_count FROM equity_daily_bars b LEFT JOIN security_universe u ON b.symbol = u.symbol ASOF LEFT JOIN pit_financials f ON b.symbol = f.symbol AND b.trade_date >= f.announce_date LEFT JOIN market_regime_daily m ON b.trade_date = m.trade_date ORDER BY b.trade_date ASC, b.symbol ASC"
+      }
+    },
+    {
+      "id": "score_candidates",
+      "kind": "TABULAR_SCORE",
+      "label": "200分双栏体检与6状态判定",
+      "pos": {
+        "x": 400.0,
+        "y": 160.0
+      },
+      "config": {
+        "model_key": "d60_core",
+        "input_dataset": "eq_pit_feature_panel",
+        "output_dataset": "eq_scored_candidates",
+        "regime_output_dataset": "eq_regime_series",
+        "mode": "EVALUATE"
+      }
+    },
+    {
+      "id": "slot_replay",
+      "kind": "PANEL_REPLAY",
+      "label": "12格×5步三重基准回放",
+      "pos": {
+        "x": 700.0,
+        "y": 160.0
+      },
+      "config": {
+        "replay_name": "daily_12slot_300k",
+        "subgraph_slug": "cn_equity_research",
+        "output_series_dataset": "eq_replay_series",
+        "spec": {
+          "panel_dataset": "eq_scored_candidates",
+          "benchmark_dataset": "triple_benchmarks_daily",
+          "benchmark_keys": [
+            "CSI300_TR",
+            "CSI1000",
+            "CORE21_EW"
+          ],
+          "columns": {
+            "time_col": "trade_date",
+            "entity_col": "symbol",
+            "group_col": "sector_code",
+            "rank_score_col": "rank_score",
+            "entry_price_col": "open_price",
+            "mark_price_col": "close_price",
+            "regime_col": "regime_code",
+            "entry_blocked_col": "entry_blocked",
+            "exit_blocked_col": "exit_blocked"
+          },
+          "origin_mode": "ALL_ORIGINS",
+          "slot_count": 12,
+          "rebalance_interval_steps": 5,
+          "tenure_steps": 60,
+          "initial_budget": 300000.0,
+          "unit_quantum": 100.0,
+          "group_capacity_limit": 2,
+          "retain_top_k": 12,
+          "halt_regimes": [
+            "NEUTRAL_STANDBY"
+          ],
+          "min_backfill_remaining_steps": 10,
+          "entry_fee_bps": 2.5,
+          "exit_fee_bps": 7.5,
+          "slippage_bps": 5.0,
+          "min_fixed_cost": 5.0,
+          "steps_per_year": 242
+        }
+      }
+    },
+    {
+      "id": "grounded_brief",
+      "kind": "AGENT_TASK",
+      "label": "零幻觉盘后复盘简评",
+      "pos": {
+        "x": 1000.0,
+        "y": 160.0
+      },
+      "on_failure": "CONTINUE",
+      "retry": {
+        "max_attempts": 1,
+        "backoff_s": 1,
+        "backoff": "FIXED"
+      },
+      "config": {
+        "agent_id": {
+          "$ref": "agent:post_market_reviewer"
+        },
+        "instruction": "基于最新交易日 eq_regime_series、sector_catalog 与 eq_scored_candidates 的确定性结果，总结当日市场六状态阶段与边界距离、二级行业领涨领跌与大单净流，以及合格池高分标的相对所属行业表现。",
+        "max_steps": 4
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "pit_feature_panel",
+      "to": "score_candidates"
+    },
+    {
+      "from": "score_candidates",
+      "to": "slot_replay",
+      "when": "scored_rows > 0"
+    },
+    {
+      "from": "slot_replay",
+      "to": "grounded_brief"
+    }
+  ],
+  "trigger_cfg": {
+    "type": "CRON",
+    "cron": "0 30 19 * * 1-5",
+    "timezone": "Asia/Shanghai",
+    "catch_up": false
+  }
+}

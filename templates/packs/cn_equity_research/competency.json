@@ -1,0 +1,44 @@
+{
+  "questions": [
+    {
+      "id": "cq_eq_core_sector_heat",
+      "question": "统计21个核心合格行业中景气综合热度排名前五的二级行业板块",
+      "expected_node_types": ["IndustrySector"],
+      "expected_metrics": ["sector_heat_score"],
+      "must_not_abstain": true
+    },
+    {
+      "id": "cq_eq_top_quality_securities",
+      "question": "查询200分制体检总分不低于135分且属于合格行业池的证券标的",
+      "expected_node_types": ["ListedSecurity"],
+      "expected_metrics": ["quality_score"],
+      "must_not_abstain": true
+    },
+    {
+      "id": "cq_eq_market_regime_margin",
+      "question": "查看当前市场全局状态节点的站上20日线占比与状态边界距离",
+      "expected_node_types": ["MarketRegimeNode"],
+      "expected_metrics": ["ma20_above_ratio", "boundary_margin"],
+      "must_not_abstain": true
+    },
+    {
+      "id": "cq_eq_account_concentration",
+      "question": "核查各资金账户持仓总市值与前三大集中度指标",
+      "expected_node_types": ["PortfolioAccount"],
+      "expected_metrics": ["total_market_value", "top3_weight"],
+      "must_not_abstain": true
+    },
+    {
+      "id": "cq_eq_breakout_watchlist",
+      "question": "汇总证券日线表中处于首日突破或连创新高状态的合格池标的数",
+      "expected_grounding_mode": "GUARDED_SQL",
+      "must_not_abstain": true
+    },
+    {
+      "id": "cq_eq_triple_benchmarks_compare",
+      "question": "对比沪深300全收益指数、中证1000指数与21目标行业等权指数最近交易日净值水平",
+      "expected_grounding_mode": "GUARDED_SQL",
+      "must_not_abstain": true
+    }
+  ]
+}
