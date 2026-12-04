@@ -1213,9 +1213,9 @@ test("Step 14 full-journey acceptance: login ops_admin -> upload supply_chain.xl
   // -------------------------------------------------------------------------
   // 2. Navigate to /hub, upload supply_chain.xlsx, verify dataset READY
   // -------------------------------------------------------------------------
-  await page.getByRole("link", { name: "数据与知识" }).click();
+  await page.getByRole("link", { name: "数据源接入" }).click();
   await expect(
-    page.getByRole("heading", { level: 1, name: "数据与知识" })
+    page.getByRole("heading", { level: 1, name: "数据源接入" })
   ).toBeVisible();
 
   await page.getByTestId("axhub-nav-uploads").click();
@@ -1235,11 +1235,11 @@ test("Step 14 full-journey acceptance: login ops_admin -> upload supply_chain.xl
   // -------------------------------------------------------------------------
   // 3. Navigate to /studio, publish model draft (SchemaDoc)
   // -------------------------------------------------------------------------
-  await page.getByRole("link", { name: "建模工作室" }).click();
+  await page.getByRole("link", { name: "模型设计" }).click();
   await expect(
     page.getByRole("heading", {
       level: 1,
-      name: "建模工作室",
+      name: "模型设计",
     })
   ).toBeVisible();
   await expect(page.getByTestId("xbluestudio-canvas")).toBeVisible();
@@ -1282,11 +1282,11 @@ test("Step 14 full-journey acceptance: login ops_admin -> upload supply_chain.xl
   });
 
   // -------------------------------------------------------------------------
-  // 4. Switch to 图探索 (/studio?tab=explorer), verify business nodes render
+  // 4. Switch to 图谱探索 (/graph), verify business nodes render
   // -------------------------------------------------------------------------
-  await page.getByTestId("studio-mode-explorer").click();
+  await page.getByRole("link", { name: "图谱探索" }).click();
   await expect(
-    page.getByRole("heading", { level: 1, name: "建模工作室" })
+    page.getByRole("heading", { level: 1, name: "图谱探索" })
   ).toBeVisible();
   await expect(
     page.getByTestId("xbluegraph-canvas").locator("canvas").first()
@@ -1303,11 +1303,11 @@ test("Step 14 full-journey acceptance: login ops_admin -> upload supply_chain.xl
   // -------------------------------------------------------------------------
   // 5. Navigate to /analytics, run guarded SQL query and verify result table
   // -------------------------------------------------------------------------
-  await page.getByRole("link", { name: "查询与制图" }).click();
+  await page.getByRole("link", { name: "查询制图" }).click();
   await expect(
     page.getByRole("heading", {
       level: 1,
-      name: "查询与制图",
+      name: "查询制图",
     })
   ).toBeVisible();
 
@@ -1393,7 +1393,7 @@ test("Step 14 full-journey acceptance: login ops_admin -> upload supply_chain.xl
   // -------------------------------------------------------------------------
   // 8. Navigate to /settings -> 任务与备份, verify health & work-item board render
   // -------------------------------------------------------------------------
-  await page.getByRole("link", { name: "系统设置" }).click();
+  await page.goto("/settings");
   await expect(
     page.getByRole("heading", { level: 1, name: "系统设置" })
   ).toBeVisible();

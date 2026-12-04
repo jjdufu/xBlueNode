@@ -1007,7 +1007,7 @@ test("xBlueStudio /studio renders canvas cards & edges, switches subgraph for me
   await page.goto("/studio");
 
   await expect(
-    page.getByRole("heading", { level: 1, name: "建模工作室" })
+    page.getByRole("heading", { level: 1, name: "模型设计" })
   ).toBeVisible();
 
   // 1. Assert top status bar & @xyflow/react canvas renders Warehouse, Order, and FULFILLS
@@ -1046,6 +1046,9 @@ test("xBlueStudio /studio renders canvas cards & edges, switches subgraph for me
   await expect(page.getByTestId("canvas-node-Warehouse")).toBeVisible();
 
   // 3. Open Version History panel & assert version list and structured DiffView
+  if (!(await page.getByTestId("open-version-panel-btn").isVisible())) {
+    await page.getByRole("button", { name: /治理与交付|Governance/ }).click();
+  }
   await page.getByTestId("open-version-panel-btn").click();
   const versionPanel = page.getByTestId("version-panel");
   await expect(versionPanel).toBeVisible();
@@ -1057,6 +1060,9 @@ test("xBlueStudio /studio renders canvas cards & edges, switches subgraph for me
   await page.getByTestId("close-version-panel-btn").click();
 
   // 4. Open AI Draft Wizard, generate AI draft, and assert draft loads onto canvas
+  if (!(await page.getByTestId("open-ai-wizard-btn").isVisible())) {
+    await page.getByRole("button", { name: /AI 建模|AI Assist/ }).click();
+  }
   await page.getByTestId("open-ai-wizard-btn").click();
   const aiWizard = page.getByTestId("ai-draft-wizard");
   await expect(aiWizard).toBeVisible();
@@ -1074,6 +1080,9 @@ test("xBlueStudio /studio renders canvas cards & edges, switches subgraph for me
   }
 
   // 5. Open Domain API Drawer, verify GraphQL SDL (`type Warehouse`, `fulfillsOrders`), and execute sample query
+  if (!(await page.getByTestId("open-domain-drawer-btn").isVisible())) {
+    await page.getByRole("button", { name: /治理与交付|Governance/ }).click();
+  }
   await page.getByTestId("open-domain-drawer-btn").click();
   const domainDrawer = page.getByTestId("domain-api-drawer");
   await expect(domainDrawer).toBeVisible();
@@ -1160,6 +1169,9 @@ test("xBlueStudio /studio renders canvas cards & edges, switches subgraph for me
   }
 
   // 6b. Open Knowledge Candidates panel and accept candidate entity into Warehouse node
+  if (!(await page.getByTestId("knowledge-candidates-btn").isVisible())) {
+    await page.getByRole("button", { name: /AI 建模|AI Assist/ }).click();
+  }
   await page.getByTestId("knowledge-candidates-btn").click();
   const candModal = page.getByTestId("knowledge-candidates-modal");
   await expect(candModal).toBeVisible();

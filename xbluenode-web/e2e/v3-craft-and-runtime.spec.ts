@@ -2550,22 +2550,30 @@ test.describe("Step 30 Phase 3 Craft UX & World Runtime Full Journey", () => {
       const primaryNav = page.getByTestId("primary-domain-nav");
       await expect(primaryNav).toBeVisible();
       const primaryLinks = primaryNav.locator("a");
-      await expect(primaryLinks).toHaveCount(8);
+      await expect(primaryLinks).toHaveCount(16);
       const navLabels = (await primaryLinks.allInnerTexts()).map((s) =>
         s.trim()
       );
       expect(navLabels).toEqual([
         "总控看板",
-        "数据与知识",
-        "建模工作室",
-        "查询与制图",
+        "数据源接入",
+        "知识与目录",
+        "模型设计",
+        "图谱探索",
+        "查询制图",
         "推演沙盘",
-        "编排与告警",
         "数字看板",
-        "智能体与接口",
+        "流程编排",
+        "告警中心",
+        "智能体",
+        "模型与接口",
+        "用户与权限",
+        "安全脱敏",
+        "审计日志",
+        "运维监控",
       ]);
-      await expect(page.getByTestId("sidebar-nav-settings")).toHaveText(
-        "系统设置"
+      await expect(page.getByTestId("sidebar-nav-axguard")).toHaveText(
+        "用户与权限"
       );
 
       const sidebarText = await page.getByTestId("app-sidebar").innerText();
@@ -2574,29 +2582,29 @@ test.describe("Step 30 Phase 3 Craft UX & World Runtime Full Journey", () => {
         /\b(AxHub|AxIngest|AxAnalytics|AxQuery|xBlueStudio|xBlueGraph|AxFlow|AxAlerts|AxAgent|AxSim|xBlueView|AxGuard|AxOps)\b/
       );
 
-      // Legacy redirects
+      // Legacy redirects & standalone routes
       await page.goto("/ingest");
-      await expect(page).toHaveURL(/\/hub\?tab=knowledge/);
+      await expect(page).toHaveURL(/\/knowledge/);
       await expect(
-        page.getByRole("heading", { level: 1, name: "数据与知识" })
+        page.getByRole("heading", { level: 1, name: "知识与目录" })
       ).toBeVisible();
 
       await page.goto("/graph");
-      await expect(page).toHaveURL(/\/studio\?tab=explorer/);
+      await expect(page).toHaveURL(/\/graph/);
       await expect(
-        page.getByRole("heading", { level: 1, name: "建模工作室" })
+        page.getByRole("heading", { level: 1, name: "图谱探索" })
       ).toBeVisible();
 
       // Traverse primary routes & assert zh-CN monolingual purity (0 codename prefixes, 0 raw SCREAMING_SNAKE_CASE)
       for (const route of [
         { path: "/", h1: "总控看板" },
-        { path: "/hub?tab=datasets", h1: "数据与知识" },
-        { path: "/studio", h1: "建模工作室" },
-        { path: "/analytics", h1: "查询与制图" },
+        { path: "/hub?tab=datasets", h1: "数据源接入" },
+        { path: "/studio", h1: "模型设计" },
+        { path: "/analytics", h1: "查询制图" },
         { path: "/sim", h1: "推演沙盘" },
-        { path: "/flow", h1: "编排与告警" },
+        { path: "/flow", h1: "流程编排" },
         { path: "/view", h1: "数字看板" },
-        { path: "/agents", h1: "智能体与接口" },
+        { path: "/agents", h1: "智能体" },
         { path: "/settings", h1: "系统设置" },
       ]) {
         await page.goto(route.path);
@@ -2779,6 +2787,11 @@ test.describe("Step 30 Phase 3 Craft UX & World Runtime Full Journey", () => {
       await page.getByTestId("studio-view-ONTOLOGY_TOPOLOGY").click();
 
       // ActionSpec GraphQL Mutation execution via DomainApiDrawer
+      if (!(await page.getByTestId("open-domain-drawer-btn").isVisible())) {
+        await page
+          .getByRole("button", { name: /治理与交付|Governance/ })
+          .click();
+      }
       await page.getByTestId("open-domain-drawer-btn").click();
       await expect(page.getByTestId("domain-api-drawer")).toBeVisible();
       await page.getByTestId("domain-tab-graphql").click();
@@ -3508,6 +3521,11 @@ test.describe("Step 30 Phase 3 Craft UX & World Runtime Full Journey", () => {
 
       // Open CompetencySuiteModal in /studio -> gap diagnostic -> fix metric -> PASS
       await page.goto(`/studio?subgraph=${certSubgraphSlug}`);
+      if (!(await page.getByTestId("open-competency-suite-btn").isVisible())) {
+        await page
+          .getByRole("button", { name: /治理与交付|Governance/ })
+          .click();
+      }
       await page.getByTestId("open-competency-suite-btn").click();
       const compModal = page.getByTestId("competency-suite-modal");
       await expect(compModal).toBeVisible();

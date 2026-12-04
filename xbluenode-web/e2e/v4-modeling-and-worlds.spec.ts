@@ -1875,32 +1875,40 @@ test.describe("Step 35 Phase 4 Modeling Console & Four Industry Worlds Full Jour
     const primaryNav = page.getByTestId("primary-domain-nav");
     await expect(primaryNav).toBeVisible();
     const primaryLinks = primaryNav.locator("a");
-    await expect(primaryLinks).toHaveCount(8);
+    await expect(primaryLinks).toHaveCount(16);
 
     const zhNavLabels = (await primaryLinks.allInnerTexts()).map((s) =>
       s.trim()
     );
     expect(zhNavLabels).toEqual([
       "总控看板",
-      "数据与知识",
-      "建模工作室",
-      "查询与制图",
+      "数据源接入",
+      "知识与目录",
+      "模型设计",
+      "图谱探索",
+      "查询制图",
       "推演沙盘",
-      "编排与告警",
       "数字看板",
-      "智能体与接口",
+      "流程编排",
+      "告警中心",
+      "智能体",
+      "模型与接口",
+      "用户与权限",
+      "安全脱敏",
+      "审计日志",
+      "运维监控",
     ]);
-    expect(zhNavLabels[2]).toBe("建模工作室");
-    await expect(primaryLinks.nth(2)).toHaveAttribute("href", "/studio");
+    expect(zhNavLabels[3]).toBe("模型设计");
+    await expect(primaryLinks.nth(3)).toHaveAttribute("href", "/studio");
 
     await expect(page.getByTestId("governance-section-toggle")).toHaveCount(0);
     await expect(page.getByTestId("sidebar-nav-governance")).toHaveCount(0);
-    const settingsLink = page.getByTestId("sidebar-nav-settings");
+    const settingsLink = page.getByTestId("sidebar-nav-axguard");
     await expect(settingsLink).toBeVisible();
-    await expect(settingsLink).toHaveText("系统设置");
-    await expect(settingsLink).toHaveAttribute("href", "/settings");
+    await expect(settingsLink).toHaveText("用户与权限");
+    await expect(settingsLink).toHaveAttribute("href", "/guard");
 
-    await page.goto("/governance?section=security");
+    await page.goto("/settings?section=security");
     await expect(page).toHaveURL(/\/settings\?section=security/);
     await expect(
       page.getByRole("heading", { level: 1, name: "系统设置" })
@@ -1915,8 +1923,8 @@ test.describe("Step 35 Phase 4 Modeling Console & Four Industry Worlds Full Jour
     const enNavLabels = (await primaryLinks.allInnerTexts()).map((s) =>
       s.trim()
     );
-    expect(enNavLabels[2]).toBe("Modeling Studio");
-    await expect(settingsLink).toHaveText("Settings");
+    expect(enNavLabels[3]).toBe("Model Design");
+    await expect(settingsLink).toHaveText("Users & Access");
     expect(await collectVisibleJargonLeaks(page)).toEqual([]);
 
     await page.getByTestId("locale-toggle-btn").click();

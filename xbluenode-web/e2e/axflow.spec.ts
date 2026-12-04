@@ -812,7 +812,7 @@ test("daily_supply_refresh DAG loads on canvas, pauses at HUMAN_APPROVAL, and co
   // 1) Navigate to /flow and verify heading, deployment badges, and 6 DAG nodes + conditional edge
   await page.goto("/flow");
   await expect(
-    page.getByRole("heading", { level: 1, name: "编排与告警" })
+    page.getByRole("heading", { level: 1, name: "流程编排" })
   ).toBeVisible();
 
   await expect(page.getByTestId("axflow-badge-test")).toHaveText("TEST v1");

@@ -885,25 +885,31 @@ test("Step 23 Gate: 8-domain IA sidebar, legacy route redirects, 4-quadrant bili
   const primaryNav = page.getByTestId("primary-domain-nav");
   await expect(primaryNav).toBeVisible();
   const primaryLinks = primaryNav.locator("a");
-  await expect(primaryLinks).toHaveCount(8);
+  await expect(primaryLinks).toHaveCount(16);
 
   const primaryLabels = await primaryLinks.allInnerTexts();
   expect(primaryLabels.map((s) => s.trim())).toEqual([
     "总控看板",
-    "数据与知识",
-    "建模工作室",
-    "查询与制图",
+    "数据源接入",
+    "知识与目录",
+    "模型设计",
+    "图谱探索",
+    "查询制图",
     "推演沙盘",
-    "编排与告警",
     "数字看板",
-    "智能体与接口",
+    "流程编排",
+    "告警中心",
+    "智能体",
+    "模型与接口",
+    "用户与权限",
+    "安全脱敏",
+    "审计日志",
+    "运维监控",
   ]);
 
-  const governanceSection = page.getByTestId("governance-domain-section");
-  await expect(governanceSection).toBeVisible();
-  const govLink = page.getByTestId("sidebar-nav-settings");
+  const govLink = page.getByTestId("sidebar-nav-axguard");
   await expect(govLink).toBeVisible();
-  await expect(govLink).toHaveText("系统设置");
+  await expect(govLink).toHaveText("用户与权限");
 
   const sidebarText = await page.getByTestId("app-sidebar").innerText();
   expect(sidebarText).not.toMatch(CODENAME_PREFIX_RE);
@@ -915,41 +921,41 @@ test("Step 23 Gate: 8-domain IA sidebar, legacy route redirects, 4-quadrant bili
   // 2. legacy-route-redirect & ?tab= Workbench Convergence
   // =========================================================================
   await page.goto("/ingest");
-  await expect(page).toHaveURL(/\/hub\?tab=knowledge/);
+  await expect(page).toHaveURL(/\/knowledge/);
   await expect(
-    page.getByRole("heading", { level: 1, name: "数据与知识" })
+    page.getByRole("heading", { level: 1, name: "知识与目录" })
   ).toBeVisible();
 
   await page.goto("/query?q=%E5%BA%93%E5%AD%98");
   await expect(page).toHaveURL(/\/analytics\?.*tab=ask/);
   await expect(page).toHaveURL(/q=%E5%BA%93%E5%AD%98/);
   await expect(
-    page.getByRole("heading", { level: 1, name: "查询与制图" })
+    page.getByRole("heading", { level: 1, name: "查询制图" })
   ).toBeVisible();
   await expect(page.getByTestId("axquery-input")).toBeVisible();
 
   await page.goto("/graph");
-  await expect(page).toHaveURL(/\/studio\?tab=explorer/);
+  await expect(page).toHaveURL(/\/graph/);
   await expect(
-    page.getByRole("heading", { level: 1, name: "建模工作室" })
+    page.getByRole("heading", { level: 1, name: "图谱探索" })
   ).toBeVisible();
   await expect(page.getByTestId("xbluegraph-canvas")).toBeVisible();
 
   await page.goto("/alerts");
-  await expect(page).toHaveURL(/\/flow\?tab=alerts/);
+  await expect(page).toHaveURL(/\/alerts/);
   await expect(
-    page.getByRole("heading", { level: 1, name: "编排与告警" })
+    page.getByRole("heading", { level: 1, name: "告警中心" })
   ).toBeVisible();
   await expect(page.getByTestId("axalerts-page")).toBeVisible();
 
-  await page.goto("/governance?tab=access");
-  await expect(page).toHaveURL(/\/settings\?tab=access/);
+  await page.goto("/governance");
+  await expect(page).toHaveURL(/\/guard/);
   await expect(
-    page.getByRole("heading", { level: 1, name: "系统设置" })
+    page.getByRole("heading", { level: 1, name: "用户与权限" })
   ).toBeVisible();
   await expect(page.getByTestId("axguard-tab-users")).toBeVisible();
 
-  await page.goto("/governance?tab=jobs");
+  await page.goto("/settings?tab=jobs");
   await expect(page).toHaveURL(/\/settings\?tab=jobs/);
   await expect(
     page.getByRole("heading", { level: 1, name: "系统设置" })
@@ -961,13 +967,17 @@ test("Step 23 Gate: 8-domain IA sidebar, legacy route redirects, 4-quadrant bili
   // =========================================================================
   const zhDomainRoutes: ReadonlyArray<{ path: string; h1: string }> = [
     { path: "/", h1: "总控看板" },
-    { path: "/hub?tab=datasets", h1: "数据与知识" },
-    { path: "/studio", h1: "建模工作室" },
-    { path: "/analytics?tab=semantic", h1: "查询与制图" },
+    { path: "/hub?tab=datasets", h1: "数据源接入" },
+    { path: "/knowledge", h1: "知识与目录" },
+    { path: "/studio", h1: "模型设计" },
+    { path: "/graph", h1: "图谱探索" },
+    { path: "/analytics?tab=semantic", h1: "查询制图" },
     { path: "/sim", h1: "推演沙盘" },
-    { path: "/flow", h1: "编排与告警" },
+    { path: "/flow", h1: "流程编排" },
+    { path: "/alerts", h1: "告警中心" },
     { path: "/view", h1: "数字看板" },
-    { path: "/agents", h1: "智能体与接口" },
+    { path: "/agents", h1: "智能体" },
+    { path: "/integrations", h1: "模型与接口" },
     { path: "/settings", h1: "系统设置" },
   ];
 
@@ -1019,15 +1029,23 @@ test("Step 23 Gate: 8-domain IA sidebar, legacy route redirects, 4-quadrant bili
   const enPrimaryLabels = await primaryLinks.allInnerTexts();
   expect(enPrimaryLabels.map((s) => s.trim())).toEqual([
     "Dashboard",
-    "Data Hub",
-    "Modeling Studio",
-    "Analytics & Charts",
+    "Data Ingest",
+    "Knowledge",
+    "Model Design",
+    "Graph Explorer",
+    "Query & Charts",
     "Simulation",
-    "Automation & Alerts",
     "Cockpits",
-    "Agents & APIs",
+    "Workflows",
+    "Alerts",
+    "Agents",
+    "Models & APIs",
+    "Users & Access",
+    "Security",
+    "Audit Logs",
+    "Operations",
   ]);
-  await expect(govLink).toHaveText("Settings");
+  await expect(govLink).toHaveText("Users & Access");
 
   // Restore light mode + zh-CN
   await page.getByTestId("theme-toggle-btn").click();
@@ -1130,7 +1148,7 @@ test("Step 23 Gate: 8-domain IA sidebar, legacy route redirects, 4-quadrant bili
     .toBeGreaterThan(180);
 
   // Verify ResizableWorkspace shells across the remaining multi-pane workbenches
-  await page.goto("/studio?tab=explorer");
+  await page.goto("/graph");
   await expect(
     page.getByTestId("resizable-workspace-studio-explorer")
   ).toBeVisible();

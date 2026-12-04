@@ -614,35 +614,48 @@ test("Step 31 Gate: modeling-first 8-domain nav order, flat bottom /settings wit
   const primaryNav = page.getByTestId("primary-domain-nav");
   await expect(primaryNav).toBeVisible();
   const primaryLinks = primaryNav.locator("a");
-  await expect(primaryLinks).toHaveCount(8);
+  await expect(primaryLinks).toHaveCount(16);
 
   const zhNavLabels = (await primaryLinks.allInnerTexts()).map((s) => s.trim());
   expect(zhNavLabels).toEqual([
     "总控看板",
-    "数据与知识",
-    "建模工作室",
-    "查询与制图",
+    "数据源接入",
+    "知识与目录",
+    "模型设计",
+    "图谱探索",
+    "查询制图",
     "推演沙盘",
-    "编排与告警",
     "数字看板",
-    "智能体与接口",
+    "流程编排",
+    "告警中心",
+    "智能体",
+    "模型与接口",
+    "用户与权限",
+    "安全脱敏",
+    "审计日志",
+    "运维监控",
   ]);
-  expect(zhNavLabels[2]).toBe("建模工作室");
-  await expect(primaryLinks.nth(2)).toHaveAttribute("href", "/studio");
+  expect(zhNavLabels[3]).toBe("模型设计");
+  await expect(primaryLinks.nth(3)).toHaveAttribute("href", "/studio");
 
   // =========================================================================
-  // 2. settings-flat-entry: Flat Single-Row Bottom Settings & /governance Compat
+  // 2. settings-flat-entry: Flat Governance Group & /settings + /governance Compat
   // =========================================================================
   await expect(page.getByTestId("governance-section-toggle")).toHaveCount(0);
   await expect(page.getByTestId("sidebar-nav-governance")).toHaveCount(0);
 
-  const settingsLink = page.getByTestId("sidebar-nav-settings");
+  const settingsLink = page.getByTestId("sidebar-nav-axguard");
   await expect(settingsLink).toBeVisible();
-  await expect(settingsLink).toHaveText("系统设置");
-  await expect(settingsLink).toHaveAttribute("href", "/settings");
+  await expect(settingsLink).toHaveText("用户与权限");
+  await expect(settingsLink).toHaveAttribute("href", "/guard");
 
-  // Seamless /governance redirect with query parameters
-  await page.goto("/governance?tab=access");
+  await page.goto("/governance");
+  await expect(page).toHaveURL(/\/guard/);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "用户与权限" })
+  ).toBeVisible();
+
+  await page.goto("/settings?tab=access");
   await expect(page).toHaveURL(/\/settings\?tab=access/);
   await expect(
     page.getByRole("heading", { level: 1, name: "系统设置" })
@@ -654,7 +667,7 @@ test("Step 31 Gate: modeling-first 8-domain nav order, flat bottom /settings wit
   await expect(page.getByTestId("axguard-tab-users")).toBeVisible();
   await expect(page.getByTestId("axguard-users-panel")).toBeVisible();
 
-  await page.goto("/governance?tab=jobs");
+  await page.goto("/settings?tab=jobs");
   await expect(page).toHaveURL(/\/settings\?tab=jobs/);
   await expect(page.getByTestId("governance-tab-ops")).toHaveAttribute(
     "aria-selected",
@@ -662,7 +675,7 @@ test("Step 31 Gate: modeling-first 8-domain nav order, flat bottom /settings wit
   );
   await expect(page.getByTestId("axops-tab-jobs")).toBeVisible();
 
-  await page.goto("/governance?section=security");
+  await page.goto("/settings?section=security");
   await expect(page).toHaveURL(/\/settings\?section=security/);
   await expect(page.getByTestId("governance-tab-security")).toHaveAttribute(
     "aria-selected",
@@ -670,7 +683,7 @@ test("Step 31 Gate: modeling-first 8-domain nav order, flat bottom /settings wit
   );
   await expect(page.getByTestId("axguard-tab-policies")).toBeVisible();
 
-  await page.goto("/governance?section=ops");
+  await page.goto("/settings?section=ops");
   await expect(page).toHaveURL(/\/settings\?section=ops/);
   await expect(page.getByTestId("governance-tab-ops")).toHaveAttribute(
     "aria-selected",
@@ -722,32 +735,33 @@ test("Step 31 Gate: modeling-first 8-domain nav order, flat bottom /settings wit
   await cmdkInput.fill("ontology");
   const explorerItem = page.getByTestId("cmdk-item-nav-studio-explorer");
   await expect(explorerItem).toBeVisible();
-  await expect(explorerItem).toContainText("建模工作室 · 图谱浏览");
+  await expect(explorerItem).toContainText("图谱探索");
 
   await cmdkInput.fill("系统治理");
-  const govItem = page.getByTestId("cmdk-item-nav-governance");
+  const govItem = page.getByTestId("cmdk-item-nav-governance-audit");
   await expect(govItem).toBeVisible();
-  await expect(govItem).toContainText("系统设置");
+  await expect(govItem).toContainText("审计日志");
   await cmdkInput.press("Enter");
   await expect(cmdkDialog).toHaveCount(0);
-  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page).toHaveURL(/\/audit$/);
 
   // =========================================================================
   // 4. ui-zero-ontology-jargon: Full-Route Visible DOM Scan (`zh-CN` & `en-US`)
   // =========================================================================
   const zhRoutes: ReadonlyArray<{ path: string; h1: string }> = [
     { path: "/", h1: "总控看板" },
-    { path: "/hub", h1: "数据与知识" },
-    { path: "/studio", h1: "建模工作室" },
-    { path: "/studio?tab=explorer", h1: "建模工作室" },
-    { path: "/analytics", h1: "查询与制图" },
-    { path: "/analytics?tab=ask", h1: "查询与制图" },
+    { path: "/hub", h1: "数据源接入" },
+    { path: "/knowledge", h1: "知识与目录" },
+    { path: "/studio", h1: "模型设计" },
+    { path: "/graph", h1: "图谱探索" },
+    { path: "/analytics", h1: "查询制图" },
+    { path: "/analytics?tab=ask", h1: "查询制图" },
     { path: "/sim", h1: "推演沙盘" },
-    { path: "/flow", h1: "编排与告警" },
-    { path: "/flow?tab=alerts", h1: "编排与告警" },
+    { path: "/flow", h1: "流程编排" },
+    { path: "/alerts", h1: "告警中心" },
     { path: "/view", h1: "数字看板" },
-    { path: "/agents", h1: "智能体与接口" },
-    { path: "/agents?tab=mcp", h1: "智能体与接口" },
+    { path: "/agents", h1: "智能体" },
+    { path: "/integrations?tab=mcp", h1: "模型与接口" },
     { path: "/settings?section=members&tab=roles", h1: "系统设置" },
     { path: "/settings?section=security", h1: "系统设置" },
     { path: "/settings?section=models", h1: "系统设置" },
@@ -766,6 +780,10 @@ test("Step 31 Gate: modeling-first 8-domain nav order, flat bottom /settings wit
 
   // Verify AI Draft Wizard default title in Modeling Studio
   await page.goto("/studio");
+  const aiAssistMenuBtn = page.getByRole("button", { name: /AI 建模|AI Assist/ });
+  if (await aiAssistMenuBtn.isVisible()) {
+    await aiAssistMenuBtn.click();
+  }
   const aiWizardBtn = page.getByTestId("open-ai-wizard-btn");
   if ((await aiWizardBtn.count()) > 0 && (await aiWizardBtn.isEnabled())) {
     await aiWizardBtn.click();
@@ -790,28 +808,38 @@ test("Step 31 Gate: modeling-first 8-domain nav order, flat bottom /settings wit
   const enNavLabels = (await primaryLinks.allInnerTexts()).map((s) => s.trim());
   expect(enNavLabels).toEqual([
     "Dashboard",
-    "Data Hub",
-    "Modeling Studio",
-    "Analytics & Charts",
+    "Data Ingest",
+    "Knowledge",
+    "Model Design",
+    "Graph Explorer",
+    "Query & Charts",
     "Simulation",
-    "Automation & Alerts",
     "Cockpits",
-    "Agents & APIs",
+    "Workflows",
+    "Alerts",
+    "Agents",
+    "Models & APIs",
+    "Users & Access",
+    "Security",
+    "Audit Logs",
+    "Operations",
   ]);
-  await expect(settingsLink).toHaveText("Settings");
+  await expect(settingsLink).toHaveText("Users & Access");
 
   const enRoutes: ReadonlyArray<{ path: string; h1: string }> = [
     { path: "/", h1: "Dashboard" },
-    { path: "/hub", h1: "Data Hub" },
-    { path: "/studio", h1: "Modeling Studio" },
-    { path: "/studio?tab=explorer", h1: "Modeling Studio" },
-    { path: "/analytics", h1: "Analytics & Charts" },
-    { path: "/analytics?tab=ask", h1: "Analytics & Charts" },
+    { path: "/hub", h1: "Data Ingest" },
+    { path: "/knowledge", h1: "Knowledge & Catalog" },
+    { path: "/studio", h1: "Model Design" },
+    { path: "/graph", h1: "Graph Explorer" },
+    { path: "/analytics", h1: "Query & Charts" },
+    { path: "/analytics?tab=ask", h1: "Query & Charts" },
     { path: "/sim", h1: "Simulation" },
-    { path: "/flow", h1: "Automation & Alerts" },
+    { path: "/flow", h1: "Workflows" },
+    { path: "/alerts", h1: "Alert Center" },
     { path: "/view", h1: "Cockpits" },
-    { path: "/agents", h1: "Agents & APIs" },
-    { path: "/agents?tab=mcp", h1: "Agents & APIs" },
+    { path: "/agents", h1: "Agents" },
+    { path: "/integrations?tab=mcp", h1: "Models & APIs" },
     { path: "/settings?section=members&tab=roles", h1: "Settings" },
     { path: "/settings?section=security", h1: "Settings" },
     { path: "/settings?section=models", h1: "Settings" },
