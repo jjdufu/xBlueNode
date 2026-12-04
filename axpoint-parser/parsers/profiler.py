@@ -61,6 +61,7 @@ PII_PROFILE_SAMPLE_LIMIT = 200
 
 _NON_PERSON_COL_RE = re.compile(
     r"(?i)(?:city|province|region|country|warehouse|status|category|factory|product|material|"
+    r"attribution|diagnostics|metrics|spec_json|config_json|"
     r"城市|省份|地区|区域|大区|仓库|状态|类别|类型|工厂|物料|商品|产品)"
 )
 _LATIN_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z .'\-]{1,48}$")
@@ -801,6 +802,14 @@ def profile_polars_df(
         dt = overrides.get(col) or _polars_dtype_to_datatype(s.dtype)
         non_null = s.drop_nulls()
         raw_samples = [_stringify_for_sample(v) for v in non_null.head(1000).to_list()]
+        if (
+            col not in overrides
+            and dt == "STRING"
+            and col.lower().endswith("_json")
+            and raw_samples
+            and all(_parse_json_str(v) is not None for v in raw_samples[:20])
+        ):
+            dt = "JSON"
         if dt in {"STRING", "INT64"}:
             pii_cat, pii_ratio = detect_pii_category(col, raw_samples)
         elif _SECRET_COL_RE.search(col):

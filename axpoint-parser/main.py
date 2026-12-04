@@ -54,6 +54,14 @@ from schemas import (
     TestResult,
     UnifiedParseResponse,
 )
+from scoring import (
+    SidecarScoreEvaluateRequest,
+    SidecarScoreEvaluateResponse,
+    SidecarScoreTrainRequest,
+    SidecarScoreTrainResponse,
+    evaluate_tabular_score,
+    train_purged_ranker,
+)
 from security import (
     InternalTokenMiddleware,
     SidecarError,
@@ -158,6 +166,17 @@ def _header_tenant(request: Request) -> str:
 
 def _header_timezone(request: Request) -> str:
     return request.headers.get("x-axpoint-timezone", "Asia/Shanghai").strip() or "Asia/Shanghai"
+
+
+def _header_enabled_pack(request: Request, body_enabled_pack: str | None = None) -> str | None:
+    """Extract verified X-AxPoint-Enabled-Pack strictly from HTTP header (never body-forged)."""
+    hdr_val = request.headers.get("x-axpoint-enabled-pack", "").strip()
+    if not hdr_val:
+        return None
+    if body_enabled_pack is not None and body_enabled_pack.strip():
+        if body_enabled_pack.strip() != hdr_val:
+            return None
+    return hdr_val
 
 
 @app.get("/health")
@@ -304,6 +323,7 @@ async def get_connector_types(request: Request) -> list[ConnectorSpecModel]:
 @app.post("/connectors/test", response_model=TestResult)
 async def post_connector_test(request: Request, req: ConnectorActionRequest) -> TestResult:
     tenant_id = _header_tenant(request)
+    enabled_pack = _header_enabled_pack(request, req.enabled_pack)
     t0 = time.perf_counter()
     conn = create_connector(
         req.connector_type,
@@ -311,6 +331,7 @@ async def post_connector_test(request: Request, req: ConnectorActionRequest) -> 
         req.secrets,
         allow_private_network=req.allow_private_network,
         tenant_id=tenant_id,
+        enabled_pack=enabled_pack,
     )
     try:
         ok, msg = conn.test()
@@ -325,12 +346,14 @@ async def post_connector_discover(
     request: Request, req: ConnectorActionRequest
 ) -> list[DiscoveredObject]:
     tenant_id = _header_tenant(request)
+    enabled_pack = _header_enabled_pack(request, req.enabled_pack)
     conn = create_connector(
         req.connector_type,
         req.config,
         req.secrets,
         allow_private_network=req.allow_private_network,
         tenant_id=tenant_id,
+        enabled_pack=enabled_pack,
     )
     try:
         return conn.discover()
@@ -342,12 +365,14 @@ async def post_connector_discover(
 async def post_connector_preview(request: Request, req: ConnectorPreviewRequest) -> PreviewResponse:
     tenant_id = _header_tenant(request)
     tz = _header_timezone(request)
+    enabled_pack = _header_enabled_pack(request, req.enabled_pack)
     conn = create_connector(
         req.connector_type,
         req.config,
         req.secrets,
         allow_private_network=req.allow_private_network,
         tenant_id=tenant_id,
+        enabled_pack=enabled_pack,
     )
     try:
         arrow_tbl = conn.preview(req.ref, req.limit)
@@ -363,7 +388,9 @@ async def post_connector_preview(request: Request, req: ConnectorPreviewRequest)
 )
 async def post_connector_sync(request: Request, req: SyncRequest) -> SyncResult:
     tz = _header_timezone(request)
-    return sync_dataset(req, timezone_str=tz, raise_on_quality_block=True)
+    enabled_pack = _header_enabled_pack(request, req.enabled_pack)
+    eff_req = req.model_copy(update={"enabled_pack": enabled_pack})
+    return sync_dataset(eff_req, timezone_str=tz, raise_on_quality_block=True)
 
 
 @app.post(
@@ -499,4 +526,43 @@ async def post_pii_anonymize(request: Request, req: PiiAnonymizeRequest) -> PiiA
     else:
         eff_tenant = validate_tenant_id(req.tenant_id)
     return await asyncio.to_thread(anonymize_texts, req, eff_tenant)
+
+
+@app.post(
+    "/scoring/evaluate",
+    response_model=SidecarScoreEvaluateResponse,
+    response_model_by_alias=True,
+)
+async def post_scoring_evaluate(
+    request: Request, req: SidecarScoreEvaluateRequest
+) -> SidecarScoreEvaluateResponse:
+    raw_hdr_tenant = request.headers.get("x-axpoint-tenant", "").strip()
+    body_tenant = validate_tenant_id(req.tenant_id)
+    if raw_hdr_tenant:
+        hdr_tenant = validate_tenant_id(raw_hdr_tenant)
+        if hdr_tenant != body_tenant:
+            raise SidecarError(
+                403,
+                "PERMISSION_DENIED",
+                "x-axpoint-tenant header does not match request tenant_id",
+            )
+    tz = _header_timezone(request)
+    return await asyncio.to_thread(evaluate_tabular_score, req, timezone_str=tz)
+
+
+@app.post("/scoring/train", response_model=SidecarScoreTrainResponse)
+async def post_scoring_train(
+    request: Request, req: SidecarScoreTrainRequest
+) -> SidecarScoreTrainResponse:
+    raw_hdr_tenant = request.headers.get("x-axpoint-tenant", "").strip()
+    body_tenant = validate_tenant_id(req.tenant_id)
+    if raw_hdr_tenant:
+        hdr_tenant = validate_tenant_id(raw_hdr_tenant)
+        if hdr_tenant != body_tenant:
+            raise SidecarError(
+                403,
+                "PERMISSION_DENIED",
+                "x-axpoint-tenant header does not match request tenant_id",
+            )
+    return await asyncio.to_thread(train_purged_ranker, req)
 

@@ -765,6 +765,7 @@ def sync_dataset(
         req.secrets,
         allow_private_network=req.allow_private_network,
         tenant_id=valid_tenant,
+        enabled_pack=req.enabled_pack,
     )
 
     if req.sync_mode == "LOG_CDC":

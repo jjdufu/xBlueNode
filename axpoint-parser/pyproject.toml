@@ -63,6 +63,7 @@ dependencies = [
     "presidio-anonymizer==2.2.*",
     "spacy>=3.8,<4",
     "spacy-pkuseg>=1.0.0,<2.0.0",
+    "lightgbm>=4.5,<5",
 ]
 
 [project.optional-dependencies]
@@ -90,7 +91,7 @@ dev = [
 py-modules = ["main", "schemas", "settings", "security"]
 
 [tool.setuptools.packages.find]
-include = ["parsers*", "connectors*", "exporters*", "lake*", "charts*", "pii*"]
+include = ["parsers*", "connectors*", "exporters*", "lake*", "charts*", "pii*", "scoring*", "packs*"]
 namespaces = true
 
 [tool.ruff]
@@ -135,6 +136,7 @@ module = [
     "influxdb_client_3.*",
     "iotdb.*",
     "jsonpath_ng.*",
+    "lightgbm.*",
     "lxml.*",
     "neo4j.*",
     "openpyxl.*",
@@ -155,6 +157,7 @@ module = [
     "python_calamine.*",
     "reportlab.*",
     "s3fs.*",
+    "scipy.*",
     "spacy.*",
     "spacy_pkuseg.*",
     "sqlglot.*",
