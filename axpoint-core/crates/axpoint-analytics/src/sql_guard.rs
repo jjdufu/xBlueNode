@@ -31,6 +31,9 @@ pub const HARD_MAX_ROWS: u32 = 100_000;
 /// Default row cap for `guard_and_rewrite` and NL2SQL / pivot result caps.
 pub const MAX_RESULT_ROWS: u32 = 10_000;
 
+/// Maximum rows extracted per `PANEL_REPLAY` `DuckLake` query (`01-STEP36` §36.0).
+pub const REPLAY_MAX_ROWS: u32 = 2_000_000;
+
 /// Maximum SQL byte length accepted before returning `PAYLOAD_TOO_LARGE` (`64 KiB`).
 pub const MAX_SQL_BYTES: usize = 65_536;
 
@@ -488,12 +491,40 @@ pub fn guard_with_ceiling(
 ) -> Result<GuardedSql, AppError> {
     let bounded_ceiling =
         max_rows_ceiling.clamp(1, axpoint_domain::export::EXPORT_SAVED_QUERY_MAX_ROWS);
+    guard_with_unclamped_ceiling(sql, catalog, opts, bounded_ceiling)
+}
+
+/// Validates and rewrites `sql` for `PANEL_REPLAY` extraction up to [`REPLAY_MAX_ROWS`] (`2_000_000`).
+///
+/// # Errors
+/// Returns `PAYLOAD_TOO_LARGE`, `PERMISSION_DENIED`, `POLICY_DENIED`, or `SQL_REJECTED` on any guard violation.
+pub fn guard_for_replay(
+    sql: &str,
+    catalog: &TenantCatalog,
+    opts: &GuardOptions,
+) -> Result<GuardedSql, AppError> {
+    let ceiling = if opts.max_rows == 0 {
+        REPLAY_MAX_ROWS
+    } else {
+        opts.max_rows.clamp(1, REPLAY_MAX_ROWS)
+    };
+    let mut replay_opts = opts.clone();
+    replay_opts.max_rows = ceiling;
+    guard_with_unclamped_ceiling(sql, catalog, &replay_opts, REPLAY_MAX_ROWS)
+}
+
+fn guard_with_unclamped_ceiling(
+    sql: &str,
+    catalog: &TenantCatalog,
+    opts: &GuardOptions,
+    bounded_ceiling: u32,
+) -> Result<GuardedSql, AppError> {
     let effective_max_rows = if opts.max_rows == 0 {
         DEFAULT_MAX_ROWS.min(bounded_ceiling)
     } else {
         opts.max_rows.min(bounded_ceiling)
     };
-    let mut query = parse_single_select_query(sql, &catalog.tenant_id)?;
+    let (mut query, asof_flavors) = parse_single_select_query_with_asof(sql, &catalog.tenant_id)?;
     let pre_rewrite_query = opts.strict_ontology_join.then(|| query.clone());
     let output_lineage = analyze_outer_lineage(&query, catalog);
 
@@ -518,8 +549,10 @@ pub fn guard_with_ceiling(
         crate::ontology_join::validate_ontology_joins(orig_q, catalog, effective_joins)?;
     }
 
+    let lowered_inner =
+        crate::asof_guard::lower_asof_sql_for_duckdb(&query.to_string(), &asof_flavors)?;
     let fetch_limit = u64::from(effective_max_rows).saturating_add(1);
-    let wrapped_sql = format!("SELECT * FROM ({query}) AS q LIMIT {fetch_limit}");
+    let wrapped_sql = format!("SELECT * FROM ({lowered_inner}) AS q LIMIT {fetch_limit}");
 
     verify_rewritten_sql(
         &wrapped_sql,
@@ -560,7 +593,7 @@ pub fn guard_and_rewrite(
     } else {
         limit.min(MAX_RESULT_ROWS)
     };
-    let mut query = parse_single_select_query(sql, &catalog.tenant_id)?;
+    let (mut query, asof_flavors) = parse_single_select_query_with_asof(sql, &catalog.tenant_id)?;
     let output_lineage = analyze_outer_lineage(&query, catalog);
 
     let mut visitor = GuardVisitor::new(
@@ -575,8 +608,10 @@ pub fn guard_and_rewrite(
         return Err(*err);
     }
 
+    let lowered_inner =
+        crate::asof_guard::lower_asof_sql_for_duckdb(&query.to_string(), &asof_flavors)?;
     let fetch_limit = u64::from(effective_limit).saturating_add(1);
-    let wrapped_sql = format!("SELECT * FROM ({query}) AS q LIMIT {fetch_limit}");
+    let wrapped_sql = format!("SELECT * FROM ({lowered_inner}) AS q LIMIT {fetch_limit}");
 
     verify_rewritten_sql(
         &wrapped_sql,
@@ -607,7 +642,7 @@ pub fn guard_and_rewrite(
 /// # Errors
 /// Returns `PAYLOAD_TOO_LARGE` or `SQL_REJECTED` on any guard violation.
 pub fn guard_for_materialize(sql: &str, catalog: &TenantCatalog) -> Result<GuardedSql, AppError> {
-    let mut query = parse_single_select_query(sql, &catalog.tenant_id)?;
+    let (mut query, asof_flavors) = parse_single_select_query_with_asof(sql, &catalog.tenant_id)?;
     let output_lineage = analyze_outer_lineage(&query, catalog);
 
     let mut visitor = GuardVisitor::new(
@@ -620,7 +655,8 @@ pub fn guard_for_materialize(sql: &str, catalog: &TenantCatalog) -> Result<Guard
         return Err(*err);
     }
 
-    let clean_sql = query.to_string();
+    let clean_sql =
+        crate::asof_guard::lower_asof_sql_for_duckdb(&query.to_string(), &asof_flavors)?;
     verify_rewritten_sql(&clean_sql, catalog, GuardTarget::MaterializeView, false)?;
 
     let referenced_columns = collect_direct_columns(&output_lineage);
@@ -812,7 +848,10 @@ fn has_extra_unquoted_semicolons(sql: &str) -> bool {
     token_after_semicolon
 }
 
-fn parse_single_select_query(sql: &str, tenant_id: &str) -> Result<Box<Query>, AppError> {
+fn parse_single_select_query_with_asof(
+    sql: &str,
+    tenant_id: &str,
+) -> Result<(Box<Query>, Vec<crate::asof_guard::AsOfJoinFlavor>), AppError> {
     if sql.len() > MAX_SQL_BYTES {
         return Err(AppError::PayloadTooLarge("PAYLOAD_TOO_LARGE"));
     }
@@ -832,7 +871,8 @@ fn parse_single_select_query(sql: &str, tenant_id: &str) -> Result<Box<Query>, A
         ));
     }
 
-    let stmts = Parser::parse_sql(&DuckDbDialect {}, trimmed)
+    let (normalized_sql, asof_flavors) = crate::asof_guard::normalize_asof_sql_for_parser(trimmed)?;
+    let stmts = Parser::parse_sql(&DuckDbDialect {}, &normalized_sql)
         .map_err(|err| rejected(format!("SQL parse error: {err}")))?;
     let mut iter = stmts.into_iter();
     let Some(stmt) = iter.next() else {
@@ -843,7 +883,7 @@ fn parse_single_select_query(sql: &str, tenant_id: &str) -> Result<Box<Query>, A
     }
 
     match stmt {
-        Statement::Query(query) => Ok(query),
+        Statement::Query(query) => Ok((query, asof_flavors)),
         other => Err(rejected(format!(
             "statement kind '{}' is forbidden; only SELECT queries are allowed",
             statement_label(&other)
@@ -1451,6 +1491,9 @@ impl VisitorMut for GuardVisitor<'_> {
         if select.prewhere.is_some() {
             return break_err(rejected("PREWHERE is forbidden"));
         }
+        if let Err(err) = crate::asof_guard::validate_select_asof_joins(select) {
+            return break_err(err);
+        }
         ControlFlow::Continue(())
     }
 
@@ -1639,7 +1682,9 @@ fn verify_rewritten_sql(
     target: GuardTarget,
     allow_positional_qmark: bool,
 ) -> Result<(), AppError> {
-    let stmts = Parser::parse_sql(&DuckDbDialect {}, rewritten_sql)
+    let (normalized_rewritten, _) =
+        crate::asof_guard::normalize_asof_sql_for_parser(rewritten_sql)?;
+    let stmts = Parser::parse_sql(&DuckDbDialect {}, &normalized_rewritten)
         .map_err(|err| rejected(format!("post-rewrite SQL verification parse failed: {err}")))?;
     if stmts.len() != 1 {
         return Err(rejected(
@@ -1713,6 +1758,13 @@ impl Visitor for PostRewriteVerifier<'_> {
 
     fn post_visit_query(&mut self, _q: &Query) -> ControlFlow<Self::Break> {
         self.cte_stack.pop();
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<Self::Break> {
+        if let Err(err) = crate::asof_guard::validate_select_asof_joins(select) {
+            return break_err(err);
+        }
         ControlFlow::Continue(())
     }
 
@@ -3621,5 +3673,185 @@ mod tests {
                 assert_eq!(err.error_code(), "JOIN_PATH_UNGROUNDED", "sql: {bad_sql}");
             }
         }
+    }
+
+    fn asof_test_catalog() -> TenantCatalog {
+        let mut obs =
+            CatalogDatasetEntry::simple(Uuid::from_u128(11), "entity_panel", "entity_panel");
+        for (idx, name) in ["entity_key", "obs_ts", "open_val", "close_val", "group_key"]
+            .into_iter()
+            .enumerate()
+        {
+            obs.columns.insert(
+                String::from(name),
+                ColumnMeta {
+                    dataset_id: obs.id,
+                    column_name: String::from(name),
+                    data_type: DataType::String,
+                    pii_category: PiiCategory::None,
+                    pii_confirmed: false,
+                    description: String::new(),
+                    business_term: String::new(),
+                    unit: String::new(),
+                    ordinal: i32::try_from(idx).unwrap_or(0),
+                },
+            );
+        }
+
+        let mut snapshots = CatalogDatasetEntry::simple(
+            Uuid::from_u128(12),
+            "fundamental_snapshots",
+            "fundamental_snapshots",
+        );
+        for (idx, (name, pii)) in [
+            ("entity_key", PiiCategory::None),
+            ("effective_ts", PiiCategory::None),
+            ("factor_val", PiiCategory::None),
+            ("contact_email", PiiCategory::Email),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            snapshots.columns.insert(
+                String::from(name),
+                ColumnMeta {
+                    dataset_id: snapshots.id,
+                    column_name: String::from(name),
+                    data_type: DataType::String,
+                    pii_category: pii,
+                    pii_confirmed: pii != PiiCategory::None,
+                    description: String::new(),
+                    business_term: String::new(),
+                    unit: String::new(),
+                    ordinal: i32::try_from(idx).unwrap_or(0),
+                },
+            );
+        }
+
+        let pit_edge = AllowedDatasetJoinEdge {
+            left_dataset: String::from("entity_panel"),
+            left_column: String::from("entity_key"),
+            right_dataset: String::from("fundamental_snapshots"),
+            right_column: String::from("entity_key"),
+            relationship_label: String::from("HAS_SNAPSHOT"),
+        };
+
+        TenantCatalog::new("default")
+            .with_dataset(obs)
+            .with_dataset(snapshots)
+            .with_allowed_joins(vec![pit_edge])
+    }
+
+    #[test]
+    fn asof_join_allows_backward_comparisons_and_preserves_pii_and_policy() -> Result<(), AppError>
+    {
+        let catalog = asof_test_catalog();
+        let mut pol = PolicyContext::default();
+        pol.datasets.insert(
+            String::from("fundamental_snapshots"),
+            DatasetPolicySpec {
+                duckdb_row_filter: Some(String::from("factor_val IS NOT NULL")),
+                column_masks: BTreeMap::from([(
+                    String::from("contact_email"),
+                    MaskRule::MaskEmail,
+                )]),
+            },
+        );
+        let opts = GuardOptions {
+            policy: Some(pol),
+            strict_ontology_join: true,
+            ..GuardOptions::default()
+        };
+
+        for valid_sql in [
+            "SELECT o.entity_key, o.obs_ts, s.factor_val, s.contact_email FROM entity_panel o ASOF JOIN fundamental_snapshots s ON o.entity_key = s.entity_key AND o.obs_ts >= s.effective_ts",
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF LEFT JOIN fundamental_snapshots s ON o.entity_key = s.entity_key AND o.obs_ts > s.effective_ts",
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s ON o.entity_key = s.entity_key AND s.effective_ts <= o.obs_ts",
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s MATCH_CONDITION (o.obs_ts >= s.effective_ts) ON o.entity_key = s.entity_key",
+        ] {
+            let guarded = guard(valid_sql, &catalog, &opts)?;
+            assert!(
+                guarded.sql.contains("ASOF"),
+                "expected native DuckDB ASOF in: {}",
+                guarded.sql
+            );
+            assert!(
+                !guarded.sql.contains("MATCH_CONDITION"),
+                "MATCH_CONDITION must be lowered for DuckDB: {}",
+                guarded.sql
+            );
+            assert!(guarded.sql_policy_applied);
+            assert!(guarded.sql_masked_columns.contains("contact_email"));
+            assert_eq!(guarded.referenced_datasets.len(), 2);
+        }
+
+        let rw = guard_and_rewrite(
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s ON o.entity_key = s.entity_key AND o.obs_ts >= s.effective_ts WHERE o.entity_key = :ek",
+            &catalog,
+            100,
+        )?;
+        assert_eq!(rw.param_order, vec![String::from("ek")]);
+        assert!(rw.rewritten_sql.contains("ASOF JOIN"));
+        Ok(())
+    }
+
+    #[test]
+    fn asof_join_rejects_future_direction_ambiguous_cols_and_unknown_tables() {
+        let catalog = asof_test_catalog();
+        let opts = GuardOptions::default();
+
+        for future_sql in [
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s ON o.entity_key = s.entity_key AND o.obs_ts < s.effective_ts",
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s ON o.entity_key = s.entity_key AND o.obs_ts <= s.effective_ts",
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s ON o.entity_key = s.entity_key AND s.effective_ts > o.obs_ts",
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s ON o.entity_key = s.entity_key AND s.effective_ts >= o.obs_ts",
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s MATCH_CONDITION (o.obs_ts < s.effective_ts) ON o.entity_key = s.entity_key",
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s ON o.entity_key = s.entity_key",
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s ON o.entity_key = s.entity_key AND o.obs_ts >= o.obs_ts",
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s ON o.entity_key = s.entity_key AND obs_ts >= effective_ts",
+            "SELECT o.entity_key, s.factor_val FROM entity_panel o ASOF JOIN fundamental_snapshots s ON o.entity_key = s.entity_key AND o.obs_ts >= s.effective_ts AND o.obs_ts <= s.effective_ts",
+        ] {
+            let res = guard(future_sql, &catalog, &opts);
+            assert!(res.is_err(), "expected SQL_REJECTED for: {future_sql}");
+            if let Err(err) = res {
+                assert_eq!(err.error_code(), "SQL_REJECTED", "sql: {future_sql}");
+                assert!(
+                    err.to_string().contains(
+                        "ASOF match_condition must not reference future right-hand timestamps"
+                    ),
+                    "unexpected error message for {future_sql}: {err}"
+                );
+            }
+        }
+
+        let unreg = guard(
+            "SELECT o.entity_key FROM entity_panel o ASOF JOIN unknown_pit u ON o.entity_key = u.entity_key AND o.obs_ts >= u.effective_ts",
+            &catalog,
+            &opts,
+        );
+        assert!(unreg.is_err());
+        if let Err(err) = unreg {
+            assert_eq!(err.error_code(), "SQL_REJECTED");
+        }
+    }
+
+    #[test]
+    fn cross_sectional_window_functions_pass_sql_guard_cleanly() -> Result<(), AppError> {
+        let catalog = asof_test_catalog();
+        let win_sql = "SELECT entity_key, obs_ts, \
+            percent_rank() OVER (PARTITION BY obs_ts ORDER BY close_val) AS pr, \
+            cume_dist() OVER (PARTITION BY obs_ts ORDER BY close_val) AS cd, \
+            ntile(5) OVER (PARTITION BY obs_ts ORDER BY close_val) AS bucket, \
+            quantile_cont(close_val, 0.5) OVER (PARTITION BY obs_ts) AS med, \
+            row_number() OVER (PARTITION BY obs_ts ORDER BY close_val DESC) AS rn, \
+            rank() OVER (PARTITION BY obs_ts ORDER BY close_val DESC) AS rnk, \
+            dense_rank() OVER (PARTITION BY obs_ts ORDER BY close_val DESC) AS drnk, \
+            lag(close_val, 1) OVER (PARTITION BY entity_key ORDER BY obs_ts) AS prev_val, \
+            lead(close_val, 1) OVER (PARTITION BY entity_key ORDER BY obs_ts) AS next_val \
+            FROM entity_panel";
+        let guarded = guard(win_sql, &catalog, &GuardOptions::default())?;
+        assert!(guarded.sql.contains("percent_rank()"));
+        assert!(guarded.sql.contains("quantile_cont(close_val, 0.5)"));
+        Ok(())
     }
 }

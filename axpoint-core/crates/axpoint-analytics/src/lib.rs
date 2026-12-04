@@ -1,12 +1,14 @@
 //! `AxAnalytics` OLAP session pool, SQL AST guard, pivot engine, semantic layer, NL2SQL, and AI transforms (`05-STEP04`).
 #![doc(test(attr(deny(warnings), forbid(unsafe_code))))]
 
+pub(crate) mod asof_guard;
 pub mod axql;
 pub mod grounding_eval;
 pub mod nl2sql;
 pub(crate) mod ontology_join;
 pub mod pivot;
 pub mod profiling;
+pub mod replay_exec;
 pub mod result;
 pub mod semantic;
 pub mod session;
@@ -75,6 +77,9 @@ pub use profiling::{
     ONE_TO_ONE_MIN_UNIQUE_RATIO, format_tenant_lake_table, preview_mapping_rows,
     preview_mapping_rows_conn, profile_datasets, profile_datasets_conn,
 };
+pub use replay_exec::{
+    execute_panel_replay_with_pool, execute_replay_parallel, load_replay_series_with_pool,
+};
 pub use result::{
     ResultSerializeOptions, SerializedQueryOutput, batches_to_query_result, map_arrow_data_type,
     mask_pii_str,
@@ -93,8 +98,9 @@ pub use session::{
 };
 pub use sql_guard::{
     CatalogDatasetEntry, DEFAULT_MAX_ROWS, GuardOptions, GuardedQuery, GuardedSql, HARD_MAX_ROWS,
-    MAX_RESULT_ROWS, MAX_SQL_BYTES, OutputColumnOrigin, TenantCatalog, guard, guard_and_rewrite,
-    guard_for_materialize, guard_with_ceiling, inspect_sql_expression, json_value_to_sql_expr,
+    MAX_RESULT_ROWS, MAX_SQL_BYTES, OutputColumnOrigin, REPLAY_MAX_ROWS, TenantCatalog, guard,
+    guard_and_rewrite, guard_for_materialize, guard_for_replay, guard_with_ceiling,
+    inspect_sql_expression, json_value_to_sql_expr,
 };
 pub use transform::{
     TRANSFORM_PREVIEW_MAX_ROWS, TRANSFORM_SYSTEM_PROMPT, ValidatedTransformPlan,

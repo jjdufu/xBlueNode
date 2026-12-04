@@ -8,17 +8,20 @@ use axpoint_domain::analytics::{
     AskCitation, AskFeedbackKind, AskIntent, AskTurnRecord, CreateMetricRequest,
     CreateSavedQueryRequest, FewShotTurn, GroundingEvalRunRecord, GroundingEvalTrack,
     LinkedColumnHit, LinkedMetricHit, LinkedObjects, MetricDef, MetricDimension, NewAskTurnInput,
-    NewGroundingEvalRunInput, NewQueryHistoryEntry, NewTransformDraftInput, QueryHistoryEntry,
-    QueryHistoryKind, QueryHistoryListQuery, QueryHistoryStatus, QueryParamSpec, SavedQuery,
-    SavedQueryKind, SchemaRecallBundle, TransformDraft, TransformDraftStatus, TransformPreview,
+    NewGroundingEvalRunInput, NewQueryHistoryEntry, NewScoreModelInput, NewTransformDraftInput,
+    PromoteScoreModelResponse, QueryHistoryEntry, QueryHistoryKind, QueryHistoryListQuery,
+    QueryHistoryStatus, QueryParamSpec, SavedQuery, SavedQueryKind, SchemaRecallBundle,
+    ScoreModelListQuery, ScoreModelRecord, TransformDraft, TransformDraftStatus, TransformPreview,
     UpdateMetricRequest, UpdateSavedQueryRequest, ds_column_embedding_id,
 };
 use axpoint_domain::axhub::{ColumnProfile, Dataset, DatasetStatus, PaginatedList, SchemaPolicy};
-use axpoint_domain::enums::{DataType, JobKind, PiiCategory, RollupGrain, SourceKind, SyncMode};
+use axpoint_domain::enums::{
+    DataType, DesignMaturity, JobKind, PiiCategory, RollupGrain, SourceKind, SyncMode,
+};
 use axpoint_domain::graph::normalize_name;
 use axpoint_domain::platform::NewJob;
 use axpoint_domain::ports::AnalyticsRepository;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone as _, Utc};
 use pgvector::Vector;
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
@@ -3206,6 +3209,296 @@ impl AnalyticsRepository for PgStore {
         })?;
         rows.iter().map(decode_grounding_eval_run_row).collect()
     }
+
+    async fn list_score_models(
+        &self,
+        tenant_id: &str,
+        query: ScoreModelListQuery,
+    ) -> Result<PaginatedList<ScoreModelRecord>, AppError> {
+        let limit_u32 = query.limit.unwrap_or(50).clamp(1, 500);
+        let limit_usize = usize::try_from(limit_u32).unwrap_or(50);
+        let fetch_limit = i64::from(limit_u32).saturating_add(1);
+
+        let model_key_filter = query
+            .model_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let maturity_filter = query.maturity.map(|m| String::from(m.as_str()));
+
+        let (cursor_ts, cursor_id) = match query
+            .cursor
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                let (ts, id) = parse_score_model_cursor(raw)?;
+                (Some(ts), Some(id))
+            }
+            None => (None, None),
+        };
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let rows = sqlx::query(
+            "SELECT id, model_key, display_name, maturity, horizon_steps, embargo_steps,
+                    spec_json, metrics_json, artifact_relpath, created_by, created_at, promoted_at
+               FROM an_score_models
+              WHERE ($1::text IS NULL OR model_key = $1)
+                AND ($2::text IS NULL OR maturity = $2)
+                AND ($3::timestamptz IS NULL OR (created_at, id) < ($3, $4))
+              ORDER BY created_at DESC, id DESC
+              LIMIT $5",
+        )
+        .bind(model_key_filter)
+        .bind(maturity_filter)
+        .bind(cursor_ts)
+        .bind(cursor_id)
+        .bind(fetch_limit)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("list an_score_models failed: {err}")))?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit list_score_models tx failed: {err}"))
+        })?;
+
+        let mut items: Vec<ScoreModelRecord> = rows
+            .iter()
+            .map(decode_score_model_row)
+            .collect::<Result<_, _>>()?;
+        let next_cursor = if items.len() > limit_usize {
+            items.truncate(limit_usize);
+            items.last().map(encode_score_model_cursor)
+        } else {
+            None
+        };
+        Ok(PaginatedList { items, next_cursor })
+    }
+
+    async fn get_score_model(
+        &self,
+        tenant_id: &str,
+        id: Uuid,
+    ) -> Result<Option<ScoreModelRecord>, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let maybe_row = sqlx::query(
+            "SELECT id, model_key, display_name, maturity, horizon_steps, embargo_steps,
+                    spec_json, metrics_json, artifact_relpath, created_by, created_at, promoted_at
+               FROM an_score_models
+              WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("get an_score_models failed: {err}")))?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit get_score_model tx failed: {err}"))
+        })?;
+
+        maybe_row.as_ref().map(decode_score_model_row).transpose()
+    }
+
+    async fn get_confirmed_score_model(
+        &self,
+        tenant_id: &str,
+        model_key: &str,
+    ) -> Result<Option<ScoreModelRecord>, AppError> {
+        let trimmed_key = model_key.trim();
+        if trimmed_key.is_empty() {
+            return Ok(None);
+        }
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let maybe_row = sqlx::query(
+            "SELECT id, model_key, display_name, maturity, horizon_steps, embargo_steps,
+                    spec_json, metrics_json, artifact_relpath, created_by, created_at, promoted_at
+               FROM an_score_models
+              WHERE model_key = $1
+                AND maturity = 'CONFIRMED'
+              LIMIT 1",
+        )
+        .bind(trimmed_key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Database(format!("get confirmed an_score_models failed: {err}"))
+        })?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit get_confirmed_score_model tx failed: {err}"))
+        })?;
+
+        maybe_row.as_ref().map(decode_score_model_row).transpose()
+    }
+
+    async fn register_score_model(
+        &self,
+        tenant_id: &str,
+        input: NewScoreModelInput,
+    ) -> Result<ScoreModelRecord, AppError> {
+        let model_key = input.model_key.trim();
+        if !is_valid_score_model_key(model_key) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                format!("model_key '{model_key}' must match ^[a-z][a-z0-9_]{{1,62}}$"),
+            ));
+        }
+        if input.horizon_steps < 1 || input.embargo_steps < input.horizon_steps {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "embargo_steps must be >= horizon_steps and horizon_steps >= 1",
+            ));
+        }
+        let display_name = if input.display_name.trim().is_empty() {
+            String::from(model_key)
+        } else {
+            String::from(input.display_name.trim())
+        };
+        let metrics_json = if input.metrics_json.is_null() {
+            serde_json::json!({})
+        } else {
+            input.metrics_json
+        };
+        let promoted_at = (input.maturity == DesignMaturity::Confirmed).then(Utc::now);
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        if input.maturity == DesignMaturity::Confirmed {
+            sqlx::query(
+                "UPDATE an_score_models
+                    SET maturity = 'PROPOSED'
+                  WHERE model_key = $1
+                    AND maturity = 'CONFIRMED'",
+            )
+            .bind(model_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| {
+                AppError::Database(format!(
+                    "demote existing confirmed score model failed: {err}"
+                ))
+            })?;
+        }
+
+        let row = sqlx::query(
+            "INSERT INTO an_score_models (
+                 tenant_id, model_key, display_name, maturity, horizon_steps, embargo_steps,
+                 spec_json, metrics_json, artifact_relpath, created_by, promoted_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             RETURNING id, model_key, display_name, maturity, horizon_steps, embargo_steps,
+                       spec_json, metrics_json, artifact_relpath, created_by, created_at, promoted_at",
+        )
+        .bind(tenant_id)
+        .bind(model_key)
+        .bind(display_name)
+        .bind(input.maturity.as_str())
+        .bind(input.horizon_steps)
+        .bind(input.embargo_steps)
+        .bind(input.spec_json)
+        .bind(metrics_json)
+        .bind(input.artifact_relpath.trim())
+        .bind(input.created_by)
+        .bind(promoted_at)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| {
+            if is_unique_violation(&err) {
+                AppError::Conflict("CONFLICT")
+            } else {
+                AppError::Database(format!("insert an_score_models failed: {err}"))
+            }
+        })?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit register_score_model tx failed: {err}"))
+        })?;
+        decode_score_model_row(&row)
+    }
+
+    async fn promote_score_model(
+        &self,
+        tenant_id: &str,
+        model_id: Uuid,
+    ) -> Result<Option<PromoteScoreModelResponse>, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let target_row = sqlx::query(
+            "SELECT id, model_key
+               FROM an_score_models
+              WHERE id = $1
+              FOR UPDATE",
+        )
+        .bind(model_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("lock target an_score_models failed: {err}")))?;
+
+        let Some(target) = target_row else {
+            tx.commit().await.map_err(|err| {
+                AppError::Database(format!("commit empty promote_score_model tx: {err}"))
+            })?;
+            return Ok(None);
+        };
+        let model_key: String = target.get("model_key");
+
+        let prior_confirmed = sqlx::query(
+            "SELECT id
+               FROM an_score_models
+              WHERE model_key = $1
+                AND maturity = 'CONFIRMED'
+                AND id <> $2
+              FOR UPDATE",
+        )
+        .bind(&model_key)
+        .bind(model_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Database(format!("lock prior confirmed score model failed: {err}"))
+        })?;
+
+        let demoted_model_id = if let Some(prior) = prior_confirmed {
+            let prior_id: Uuid = prior.get("id");
+            sqlx::query(
+                "UPDATE an_score_models
+                    SET maturity = 'PROPOSED'
+                  WHERE id = $1",
+            )
+            .bind(prior_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| {
+                AppError::Database(format!("demote prior confirmed score model failed: {err}"))
+            })?;
+            Some(prior_id)
+        } else {
+            None
+        };
+
+        let promoted_row = sqlx::query(
+            "UPDATE an_score_models
+                SET maturity = 'CONFIRMED',
+                    promoted_at = NOW()
+              WHERE id = $1
+             RETURNING id, model_key, display_name, maturity, horizon_steps, embargo_steps,
+                       spec_json, metrics_json, artifact_relpath, created_by, created_at, promoted_at",
+        )
+        .bind(model_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("promote target score model failed: {err}")))?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit promote_score_model tx failed: {err}"))
+        })?;
+
+        let model = decode_score_model_row(&promoted_row)?;
+        Ok(Some(PromoteScoreModelResponse {
+            model,
+            demoted_model_id,
+        }))
+    }
 }
 
 impl PgStore {
@@ -3492,6 +3785,59 @@ fn decode_grounding_eval_run_row(
         failures: row.get("failures"),
         duration_ms: u64::try_from(duration_i64).unwrap_or(0),
         created_at: row.get("created_at"),
+    })
+}
+
+fn is_valid_score_model_key(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2
+        && bytes.len() <= 63
+        && bytes.first().is_some_and(u8::is_ascii_lowercase)
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn encode_score_model_cursor(rec: &ScoreModelRecord) -> String {
+    format!("{}:{}", rec.created_at.timestamp_micros(), rec.id)
+}
+
+fn parse_score_model_cursor(raw: &str) -> Result<(DateTime<Utc>, Uuid), AppError> {
+    let (ts_part, id_part) = raw
+        .split_once(':')
+        .ok_or_else(|| AppError::bad("INVALID_ARGUMENT", "invalid score model cursor format"))?;
+    let micros = ts_part
+        .parse::<i64>()
+        .map_err(|err| AppError::bad("INVALID_ARGUMENT", format!("invalid cursor ts: {err}")))?;
+    let dt = Utc
+        .timestamp_micros(micros)
+        .single()
+        .ok_or_else(|| AppError::bad("INVALID_ARGUMENT", "out-of-range cursor timestamp"))?;
+    let id = Uuid::parse_str(id_part)
+        .map_err(|err| AppError::bad("INVALID_ARGUMENT", format!("invalid cursor uuid: {err}")))?;
+    Ok((dt, id))
+}
+
+fn decode_score_model_row(row: &sqlx::postgres::PgRow) -> Result<ScoreModelRecord, AppError> {
+    let maturity_raw: String = row.get("maturity");
+    let maturity = DesignMaturity::from_str(&maturity_raw).map_err(|_| {
+        AppError::Database(format!(
+            "unknown DesignMaturity in an_score_models: {maturity_raw}"
+        ))
+    })?;
+    Ok(ScoreModelRecord {
+        id: row.get("id"),
+        model_key: row.get("model_key"),
+        display_name: row.get("display_name"),
+        maturity,
+        horizon_steps: row.get("horizon_steps"),
+        embargo_steps: row.get("embargo_steps"),
+        spec_json: row.get("spec_json"),
+        metrics_json: row.get("metrics_json"),
+        artifact_relpath: row.get("artifact_relpath"),
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+        promoted_at: row.get("promoted_at"),
     })
 }
 

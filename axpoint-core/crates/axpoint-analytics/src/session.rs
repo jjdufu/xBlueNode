@@ -562,6 +562,39 @@ impl TenantDb {
         )
     }
 
+    /// Executes an already-validated [`GuardedSql`] and returns raw Arrow [`RecordBatch`]es
+    /// without JSON row serialization (used by `replay_exec` for zero-copy panel extraction).
+    ///
+    /// # Errors
+    /// Returns `PAYLOAD_TOO_LARGE`, `QUERY_TIMEOUT` (`504`), `SQL_REJECTED`, or `Database`.
+    pub async fn query_arrow_guarded(
+        &self,
+        guarded: &GuardedSql,
+        timeout_ms: Option<u64>,
+    ) -> Result<(arrow::datatypes::SchemaRef, Vec<RecordBatch>), AppError> {
+        let started = Instant::now();
+        let budget = resolve_timeout_duration(timeout_ms);
+
+        let _gate = tokio::time::timeout(budget, self.exec_gate.lock())
+            .await
+            .map_err(|_| AppError::Timeout("QUERY_TIMEOUT"))?;
+
+        let remaining = budget.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(AppError::Timeout("QUERY_TIMEOUT"));
+        }
+
+        let (schema, batches) = self
+            .run_arrow_with_timeout(guarded.sql.clone(), remaining)
+            .await?;
+        let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        let max_rows = usize::try_from(guarded.effective_max_rows).unwrap_or(usize::MAX);
+        if total_rows > max_rows {
+            return Err(AppError::PayloadTooLarge("PAYLOAD_TOO_LARGE"));
+        }
+        Ok((schema, batches))
+    }
+
     /// Guards `req.sql` and executes `EXPLAIN <guarded_sql>`, returning [`ExplainResult`].
     ///
     /// # Errors
@@ -916,6 +949,31 @@ impl SessionPool {
         cache.pop(tenant_id).is_some()
     }
 
+    /// Executes an internal read-write `DuckLake` SQL batch (referring to the catalog alias `lake_rw`)
+    /// after evicting any cached read-only [`TenantDb`] for `tenant_id` so subsequent reads observe
+    /// the newly committed snapshot (`01-STEP36` §36.0).
+    ///
+    /// # Errors
+    /// Returns [`AppError::BadRequest`], [`AppError::Config`], or [`AppError::Database`] if
+    /// `tenant_id` is invalid or `DuckLake` write execution fails.
+    pub async fn write_ducklake_batch(
+        &self,
+        tenant_id: &str,
+        batch_sql: String,
+    ) -> Result<(), AppError> {
+        validate_tenant_ident(tenant_id)?;
+        let _evicted_before = self.invalidate_tenant(tenant_id).await;
+        let cfg = self.cfg.clone();
+        let write_res =
+            tokio::task::spawn_blocking(move || execute_ducklake_write_batch(&cfg, &batch_sql))
+                .await
+                .map_err(|err| {
+                    AppError::Database(format!("ducklake write blocking task failed: {err}"))
+                })?;
+        let _evicted_after = self.invalidate_tenant(tenant_id).await;
+        write_res
+    }
+
     /// Clears all cached tenant sessions.
     pub async fn invalidate_all(&self) {
         let mut cache = self.inner.lock().await;
@@ -1234,6 +1292,86 @@ fn attach_ducklake(
             attach_local_ducklake_file(conn, &default_file, &lake_data_path, allowed_dirs)
         }
     }
+}
+
+fn execute_ducklake_write_batch(cfg: &AnalyticsConfig, batch_sql: &str) -> Result<(), AppError> {
+    let raw_lake_dir = cfg.data_root.join("lake");
+    std::fs::create_dir_all(&raw_lake_dir).map_err(|err| {
+        AppError::Config(format!(
+            "failed to create lake directory '{}': {err}",
+            raw_lake_dir.display()
+        ))
+    })?;
+    let lake_dir = canonical_or_owned(&raw_lake_dir);
+    let lake_dir_str = lake_dir.to_string_lossy().into_owned();
+    let lake_data_path = if lake_dir_str.ends_with('/') {
+        lake_dir_str
+    } else {
+        format!("{lake_dir_str}/")
+    };
+    let escaped_data = sql_escape_single_quoted(&lake_data_path);
+
+    let conn = duckdb::Connection::open_in_memory().map_err(|err| {
+        AppError::Config(format!("failed to open writer DuckDB connection: {err}"))
+    })?;
+
+    let dsn_opt = cfg
+        .lake_catalog_dsn
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let attach_sql = match dsn_opt {
+        Some(dsn) if dsn.starts_with("postgres://") || dsn.starts_with("postgresql://") => {
+            let libpq = postgres_dsn_to_libpq(dsn, None)?;
+            let escaped_target = sql_escape_single_quoted(&format!("ducklake:postgres:{libpq}"));
+            format!(
+                "LOAD ducklake; LOAD postgres; ATTACH '{escaped_target}' AS lake_rw (DATA_PATH '{escaped_data}', METADATA_SCHEMA 'lake_catalog');"
+            )
+        }
+        Some(dsn) if dsn.starts_with("ducklake:postgres:") => {
+            let escaped_target = sql_escape_single_quoted(dsn);
+            format!(
+                "LOAD ducklake; LOAD postgres; ATTACH '{escaped_target}' AS lake_rw (DATA_PATH '{escaped_data}', METADATA_SCHEMA 'lake_catalog');"
+            )
+        }
+        Some(dsn) => {
+            let file_part = dsn.strip_prefix("ducklake:").unwrap_or(dsn);
+            build_local_rw_attach_sql(Path::new(file_part), &escaped_data)?
+        }
+        None => {
+            let default_file = cfg.data_root.join("lake_catalog.ducklake");
+            build_local_rw_attach_sql(&default_file, &escaped_data)?
+        }
+    };
+
+    let full_sql = format!("{attach_sql}\n{batch_sql}\nDETACH lake_rw;");
+    conn.execute_batch(&full_sql)
+        .map_err(|err| AppError::Database(format!("ducklake write batch failed: {err}")))
+}
+
+fn build_local_rw_attach_sql(catalog_file: &Path, escaped_data: &str) -> Result<String, AppError> {
+    if let Some(parent) = catalog_file.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            AppError::Config(format!(
+                "failed to create DuckLake catalog parent '{}': {err}",
+                parent.display()
+            ))
+        })?;
+    }
+    let resolved_file = if let Some(parent) = catalog_file.parent()
+        && let Some(fname) = catalog_file.file_name()
+    {
+        canonical_or_owned(parent).join(fname)
+    } else {
+        catalog_file.to_path_buf()
+    };
+    let escaped_file = sql_escape_single_quoted(&resolved_file.to_string_lossy());
+    Ok(format!(
+        "LOAD ducklake; ATTACH 'ducklake:{escaped_file}' AS lake_rw (DATA_PATH '{escaped_data}');"
+    ))
 }
 
 fn attach_postgres_ducklake(
