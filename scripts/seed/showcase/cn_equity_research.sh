@@ -587,6 +587,17 @@ def install_pack_and_merge_main_schema() -> dict[str, Any]:
         install_rec = existing_inst
 
     pack_schema = json.loads((PACK_DIR / "schema.json").read_text(encoding="utf-8"))
+    must_ok(
+        "POST",
+        "/api/xblue/schema?subgraph=cn_equity_research",
+        {
+            "node_types": pack_schema["node_types"],
+            "edge_types": pack_schema["edge_types"],
+            "mappings": pack_schema.get("mappings", []),
+            "force": True,
+            "change_summary": "sync cn_equity_research domain model",
+        },
+    )
     cur_main = must_ok("GET", "/api/xblue/schema?subgraph=main")
     pack_nt_names = {nt["name"] for nt in pack_schema["node_types"]}
     pack_et_names = {et["name"] for et in pack_schema["edge_types"]}
@@ -1152,7 +1163,7 @@ def populate_graph_and_certify_l4() -> None:
                     )
                 )
 
-        # 3. 120 ListedSecurity nodes + BELONGS_TO_SECTOR links + initial holdings on top 4 core stocks
+        # 3. 120 ListedSecurity nodes + LISTED_IN_SECTOR links + initial holdings on top 4 core stocks
         sec_node_id_by_sym: dict[str, str] = {}
         held_candidates = [u for u in securities if u.get("in_core_pool") and not u.get("is_st")][:4]
         held_symbols = {str(u["symbol"]): idx for idx, u in enumerate(held_candidates)}
@@ -1233,8 +1244,8 @@ def populate_graph_and_certify_l4() -> None:
             if scode in sec_id_by_code:
                 links.append(
                     (
-                        det_uuid(TENANT_ID, f"{subgraph_slug}:BELONGS_TO_SECTOR", f"{sym}->{scode}"),
-                        "BELONGS_TO_SECTOR",
+                        det_uuid(TENANT_ID, f"{subgraph_slug}:LISTED_IN_SECTOR", f"{sym}->{scode}"),
+                        "LISTED_IN_SECTOR",
                         nid,
                         sec_id_by_code[scode],
                         0.6,
@@ -1348,7 +1359,7 @@ def populate_graph_and_certify_l4() -> None:
     ]
     eq_edges = [
         "SUPPLIES_DOWNSTREAM",
-        "BELONGS_TO_SECTOR",
+        "LISTED_IN_SECTOR",
         "RECORDS_TRADE_ON",
         "BELONGS_TO_ACCOUNT",
         "TRACKS_REGIME",

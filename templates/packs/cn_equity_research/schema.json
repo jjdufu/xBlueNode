@@ -882,7 +882,7 @@
       "maturity": "CONFIRMED"
     },
     {
-      "name": "BELONGS_TO_SECTOR",
+      "name": "LISTED_IN_SECTOR",
       "display_name": "归属二级行业",
       "description": "证券标的归属于特定二级行业板块",
       "src_type_name": "ListedSecurity",
