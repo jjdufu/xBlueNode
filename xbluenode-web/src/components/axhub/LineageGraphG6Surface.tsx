@@ -12,12 +12,9 @@ import {
 } from "lucide-react";
 import {
   Graph,
-  NodeEvent,
   ensureG6ReactExtension,
-  extractG6EventTargetId,
   type EdgeData,
   type GraphOptions,
-  type IEvent,
   type NodeData,
 } from "@/components/graph/g6Engine";
 import { cn } from "@/lib/utils";
@@ -225,13 +222,6 @@ export function LineageGraphG6Surface({
     const graph = new Graph(options);
     graphRef.current = graph;
 
-    graph.on(NodeEvent.CLICK, (evt: IEvent) => {
-      const nid = extractG6EventTargetId(evt);
-      if (nid) {
-        onSelectRef.current(focusedNodeId === nid ? null : nid);
-      }
-    });
-
     const renderPromise = graph
       .render()
       .then(() => {
@@ -287,6 +277,17 @@ export function LineageGraphG6Surface({
     const accentStroke = isDark ? "#3b82f6" : "#2563eb";
     const idleStroke = isDark ? "#71717a" : "#94a3b8";
     try {
+      const focusRev = `${focusedNodeId ?? ""}:${closure ? [...closure.nodeIds].join(",") : ""}`;
+      g.updateNodeData(
+        nodes.map((n) => ({
+          id: n.id,
+          data: {
+            kind: n.kind,
+            rawId: n.rawId,
+            rev: focusRev,
+          },
+        }))
+      );
       g.updateEdgeData(
         edges.map((e) => {
           const inClosure = closure ? closure.edgeIds.has(e.id) : false;
