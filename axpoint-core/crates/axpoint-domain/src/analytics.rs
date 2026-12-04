@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
+/// Re-exported `Rayon` parallel iterator facade for multi-core `AxAnalytics` panel replay (`01-STEP36` §36.0).
+pub use rayon;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

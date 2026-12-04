@@ -2829,6 +2829,49 @@ impl AnalyticsQueryPort for AppState {
         execute_axql_with_telemetry(self, CallerCtx::from_analytics(principal), req).await
     }
 
+    async fn execute_panel_replay(
+        &self,
+        principal: &AnalyticsPrincipal,
+        spec: &axpoint_domain::sim::PanelReplaySpec,
+        output_series_lake_table: Option<&str>,
+    ) -> Result<axpoint_domain::sim::PanelReplayExecutionOutput, AppError> {
+        if !principal.has_permission(Permission::DataRead) {
+            return Err(AppError::Forbidden("PERMISSION_DENIED"));
+        }
+        let caller = CallerCtx::from_analytics(principal);
+        let policy = build_caller_policy(self, &caller, false).await?;
+        let (catalog, _, _, live_specs) =
+            load_tenant_catalog_and_live(self, &principal.tenant_id, caller.has_live).await?;
+        axpoint_analytics::execute_panel_replay_with_pool(
+            &self.analytics_pool,
+            &principal.tenant_id,
+            catalog,
+            &live_specs,
+            Some(&policy),
+            spec,
+            output_series_lake_table,
+        )
+        .await
+    }
+
+    async fn load_replay_series(
+        &self,
+        principal: &AnalyticsPrincipal,
+        replay_id: Uuid,
+        series_lake_table: &str,
+    ) -> Result<axpoint_domain::sim::SimReplaySeriesResponse, AppError> {
+        if !principal.has_permission(Permission::DataRead) {
+            return Err(AppError::Forbidden("PERMISSION_DENIED"));
+        }
+        axpoint_analytics::load_replay_series_with_pool(
+            &self.analytics_pool,
+            &principal.tenant_id,
+            replay_id,
+            series_lake_table,
+        )
+        .await
+    }
+
     async fn evaluate_tabular_score(
         &self,
         tenant_id: &str,
@@ -3002,5 +3045,8 @@ async fn promote_score_model_handler(
         }),
         created_at: Utc::now(),
     });
+    if let Err(err) = state.audit.flush().await {
+        tracing::warn!(error = %err, "score model promote audit flush failed");
+    }
     Ok(Json(resp))
 }

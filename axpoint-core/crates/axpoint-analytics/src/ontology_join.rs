@@ -400,7 +400,8 @@ fn extract_conditional_on_expr(op: &JoinOperator) -> Result<&Expr, AppError> {
     | JoinOperator::RightSemi(constraint)
     | JoinOperator::Anti(constraint)
     | JoinOperator::LeftAnti(constraint)
-    | JoinOperator::RightAnti(constraint)) = op
+    | JoinOperator::RightAnti(constraint)
+    | JoinOperator::AsOf { constraint, .. }) = op
     else {
         return Err(ungrounded_join(
             "cross join or implicit multi-table join without ontology MappingLinkSpec is forbidden",
