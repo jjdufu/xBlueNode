@@ -10,6 +10,7 @@ import type {
   RuntimeCertLevel,
   Severity,
   SyncMode,
+  TemplatePackKind,
 } from "./enums";
 
 export type WorkItemKind = "TASK" | "ISSUE" | "CHANGE";
@@ -186,6 +187,7 @@ export interface TemplateManifest {
   version: string;
   industry: string;
   description: string;
+  pack_kind?: TemplatePackKind;
   contents: TemplateContents;
   sha256: Record<string, string>;
 }
@@ -545,6 +547,81 @@ export const PlatformPulseResponseSchema = z.object({
 
 export type PlatformPulseResponse = z.infer<typeof PlatformPulseResponseSchema>;
 
+export const TemplateInstallStatusSchema: z.ZodType<TemplateInstallStatus> = z.enum([
+  "PLANNED",
+  "INSTALLING",
+  "INSTALLED",
+  "FAILED",
+  "UNINSTALLED",
+]);
+
+export const ExtensionPackSummarySchema = z.object({
+  pack_id: z.string(),
+  name: z.string(),
+  version: z.string(),
+  industry: z.string(),
+  description: z.string(),
+  enabled: z.boolean(),
+  install_status: TemplateInstallStatusSchema.nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  install_id: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  credential_id: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  credential_name: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  config_json: z
+    .unknown()
+    .optional()
+    .transform((v) =>
+      typeof v === "object" && v !== null && !Array.isArray(v)
+        ? (v as Record<string, unknown>)
+        : {}
+    ),
+  active_flow_count: z.number().optional().default(0),
+  primary_dashboard_slug: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  updated_at: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+});
+
+export type ExtensionPackSummary = z.infer<typeof ExtensionPackSummarySchema>;
+
+export const ExtensionPackListResponseSchema = z.object({
+  items: z.array(ExtensionPackSummarySchema),
+  next_cursor: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+});
+
+export type ExtensionPackListResponse = z.infer<
+  typeof ExtensionPackListResponseSchema
+>;
+
+export interface PutExtensionPackStateRequest {
+  enabled: boolean;
+  credential_id?: string | null;
+  config_json?: Record<string, unknown>;
+}
+
 export interface ShowcaseLoadResponse {
   loaded_subgraphs?: string[];
   node_count?: number;
@@ -793,4 +870,46 @@ export const axopsApi = {
       }
     );
   },
+
+  async listExtensionPacks(): Promise<ExtensionPackListResponse> {
+    const raw = await requestJson<unknown>("/api/axops/packs");
+    if (Array.isArray(raw)) {
+      return {
+        items: z.array(ExtensionPackSummarySchema).parse(raw),
+        next_cursor: null,
+      };
+    }
+    return ExtensionPackListResponseSchema.parse(raw);
+  },
+
+  async putExtensionPackState(
+    packId: string,
+    req: PutExtensionPackStateRequest
+  ): Promise<ExtensionPackSummary> {
+    const raw = await requestJson<unknown>(
+      `/api/axops/packs/${encodeURIComponent(packId)}/state`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: req.enabled,
+          ...(req.credential_id !== undefined
+            ? { credential_id: req.credential_id }
+            : {}),
+          config_json: req.config_json ?? {},
+        }),
+      }
+    );
+    return ExtensionPackSummarySchema.parse(raw);
+  },
 };
+
+export function listExtensionPacks(): Promise<ExtensionPackListResponse> {
+  return axopsApi.listExtensionPacks();
+}
+
+export function putExtensionPackState(
+  packId: string,
+  req: PutExtensionPackStateRequest
+): Promise<ExtensionPackSummary> {
+  return axopsApi.putExtensionPackState(packId, req);
+}

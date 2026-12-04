@@ -80,6 +80,65 @@ const OPERATOR_FIELD_LABELS_ZH: Readonly<Record<string, string>> = {
   action_name: "执行动作名称",
   dry_run: "空跑校验",
   limit: "结果条数上限",
+  model_key: "模型键名",
+  input_dataset: "输入数据集",
+  output_dataset: "输出数据集",
+  regime_output_dataset: "状态输出表",
+  mode: "运行模式",
+  replay_name: "回放名称",
+  subgraph_slug: "目标子图",
+  max_slots: "槽位上限",
+  holding_steps: "持有步数",
+  origin_mode: "起跑模式",
+  output_series_dataset: "轨迹输出表",
+  spec: "回放配置",
+};
+
+const OPERATOR_FIELD_LABELS_EN: Readonly<Record<string, string>> = {
+  model_key: "Model Key",
+  input_dataset: "Input Dataset",
+  output_dataset: "Output Dataset",
+  regime_output_dataset: "Regime Dataset",
+  mode: "Mode",
+  replay_name: "Replay Name",
+  subgraph_slug: "Subgraph",
+  max_slots: "Max Slots",
+  holding_steps: "Holding Steps",
+  origin_mode: "Origin Mode",
+  output_series_dataset: "Output Dataset",
+  spec: "Replay Spec",
+};
+
+const FALLBACK_OPERATOR_PROPERTIES: Partial<
+  Record<FlowOperator, Record<string, JsonSchemaPropertySpec>>
+> = {
+  TABULAR_SCORE: {
+    model_key: { type: "string", description: "score_model_v1" },
+    input_dataset: { type: "string", description: "panel_features" },
+    output_dataset: { type: "string", description: "panel_scored" },
+    regime_output_dataset: { type: "string", description: "panel_regimes" },
+    mode: {
+      type: "string",
+      enum: ["EVALUATE", "TRAIN_PROPOSED"],
+      default: "EVALUATE",
+    },
+  },
+  PANEL_REPLAY: {
+    replay_name: { type: "string", description: "daily-replay" },
+    subgraph_slug: { type: "string", default: "main", description: "main" },
+    max_slots: { type: "integer", minimum: 1, maximum: 1024, default: 12 },
+    holding_steps: { type: "integer", minimum: 1, maximum: 1000, default: 60 },
+    origin_mode: {
+      type: "string",
+      enum: ["SINGLE_ORIGIN", "ALL_ORIGINS"],
+      default: "SINGLE_ORIGIN",
+    },
+    output_series_dataset: {
+      type: "string",
+      description: "replay_trajectory",
+    },
+    spec: { type: "object", default: {} },
+  },
 };
 
 function isNonNullSchemaBranch(v: JsonSchemaPropertySpec): boolean {
@@ -174,10 +233,15 @@ export function NodeConfigForm({
     [node, allNodes, allEdges]
   );
 
-  const schemaProperties = useMemo(
-    () => Object.entries(operatorSpec?.config_schema.properties ?? {}),
-    [operatorSpec]
-  );
+  const schemaProperties = useMemo(() => {
+    const fromServer = operatorSpec?.config_schema.properties ?? {};
+    const fallback = node ? (FALLBACK_OPERATOR_PROPERTIES[node.kind] ?? {}) : {};
+    const merged: Record<string, JsonSchemaPropertySpec> = {
+      ...fallback,
+      ...fromServer,
+    };
+    return Object.entries(merged);
+  }, [node, operatorSpec]);
 
   const requiredSet = useMemo(
     () => new Set(operatorSpec?.config_schema.required ?? []),
@@ -270,11 +334,30 @@ export function NodeConfigForm({
 
   const updateConfigField = (key: string, val: unknown) => {
     if (!canEdit) return;
-    const nextCfg = { ...node.config };
+    const nextCfg: Record<string, unknown> = { ...node.config };
     if (val === undefined) {
       delete nextCfg[key];
     } else {
       nextCfg[key] = val;
+    }
+    if (
+      node.kind === "PANEL_REPLAY" &&
+      (key === "max_slots" || key === "holding_steps" || key === "origin_mode")
+    ) {
+      const prevSpec =
+        typeof nextCfg.spec === "object" &&
+        nextCfg.spec !== null &&
+        !Array.isArray(nextCfg.spec)
+          ? { ...(nextCfg.spec as Record<string, unknown>) }
+          : {};
+      if (key === "max_slots" && typeof val === "number") {
+        prevSpec.slot_count = val;
+      } else if (key === "holding_steps" && typeof val === "number") {
+        prevSpec.tenure_steps = val;
+      } else if (key === "origin_mode" && typeof val === "string") {
+        prevSpec.origin_mode = val;
+      }
+      nextCfg.spec = prevSpec;
     }
     onChangeNode({ ...node, config: nextCfg });
     setRawJsonDraft(JSON.stringify(nextCfg, null, 2));
@@ -596,7 +679,7 @@ export function NodeConfigForm({
               const val = node.config[propKey] ?? propSpec.default;
               const fieldLabel = isZh
                 ? (propSpec.title ?? OPERATOR_FIELD_LABELS_ZH[propKey] ?? propKey)
-                : (propSpec.title ?? propKey);
+                : (propSpec.title ?? OPERATOR_FIELD_LABELS_EN[propKey] ?? propKey);
 
               if (Array.isArray(propSpec.enum) && propSpec.enum.length > 0) {
                 return (

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import {
@@ -33,6 +33,7 @@ import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { TEMPLATE_CONFLICT_OPTIONS } from "./constants";
+import { ExtensionPacksPanel } from "./ExtensionPacksPanel";
 import { summarizeTemplatePlanConflicts } from "./logic";
 
 export interface TemplateGalleryProps {
@@ -48,6 +49,8 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
 
   const [templates, setTemplates] = useState<TemplateManifest[]>([]);
   const [installs, setInstalls] = useState<TemplateInstallRecord[]>([]);
+  const [extensionPackIds, setExtensionPackIds] = useState<string[]>([]);
+  const [packsRefreshTick, setPacksRefreshTick] = useState(0);
   const [loading, setLoading] = useState(false);
 
   // Conflict strategy per pack
@@ -232,6 +235,13 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
     }
   };
 
+  const standardTemplates = useMemo(() => {
+    const extSet = new Set(extensionPackIds);
+    return templates.filter(
+      (t) => t.pack_kind !== "EXTENSION" && !extSet.has(t.id)
+    );
+  }, [extensionPackIds, templates]);
+
   const planSummary = summarizeTemplatePlanConflicts(activePlanRecord?.plan);
 
   return (
@@ -260,14 +270,19 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Package className="h-4 w-4 text-xblue" />
             <span>{tx("行业标准模板包", "Industry Template Packs")}</span>
-            <Badge variant="outline">{fmtNum(templates.length, 0)}</Badge>
+            <Badge variant="outline">
+              {fmtNum(standardTemplates.length, 0)}
+            </Badge>
           </div>
           <Button
             type="button"
             variant="outline"
             size="sm"
             disabled={loading}
-            onClick={() => void loadAll()}
+            onClick={() => {
+              setPacksRefreshTick((n) => n + 1);
+              void loadAll();
+            }}
           >
             <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
             {tx("刷新", "Refresh")}
@@ -275,7 +290,7 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {templates.map((pack) => {
+          {standardTemplates.map((pack) => {
             const strategy = strategyByPack[pack.id] ?? "RENAME";
             const isPlanning = planningPackId === pack.id;
             const shaCount = Object.keys(pack.sha256 ?? {}).length;
@@ -416,6 +431,14 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
           })}
         </div>
       </div>
+
+      {/* 2. Controlled Extension Packs */}
+      <ExtensionPacksPanel
+        canManageOps={canManageOps}
+        refreshSignal={packsRefreshTick}
+        onPacksLoaded={setExtensionPackIds}
+        onAfterMutate={() => void loadAll()}
+      />
 
       {/* 3. Step-2 Install Plan Preview Card */}
       {activePlanRecord && (

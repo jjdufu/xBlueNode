@@ -67,11 +67,13 @@ export function EChartsWidget({
       options: widget.options,
       data,
       isDark: effectiveDark,
+      locale: isZh ? "zh" : "en",
       nodeLabelMap,
     });
     const enhanced = enhanceClientEChartsOption(base.option, {
       isDark: effectiveDark,
       locale: isZh ? "zh" : "en",
+      chartKind: widget.widget_kind,
       unit: readString(widget.options, "unit"),
       decimals: readNumber(widget.options, "decimals"),
       markLineValue: readNumber(widget.options, "mark_line_value") ?? null,

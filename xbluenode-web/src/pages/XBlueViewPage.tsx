@@ -10,7 +10,9 @@ import {
   FolderKanban,
   LayoutGrid,
   Layers,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   Monitor,
   Plus,
   Radio,
@@ -68,6 +70,7 @@ import { ExportList } from "@/components/xblueview/ExportList";
 import { FilterBar } from "@/components/xblueview/FilterBar";
 import {
   buildWidgetFilters as computeScopedWidgetFilters,
+  filterWidgetsByViewTab,
   resolveLeafDrillNodeKey,
   sanitizeExportFilters,
   tidyDashboardLayout,
@@ -100,6 +103,9 @@ export function XBlueViewPage() {
   const canExport = can("EXPORT_DATA");
 
   const isScreenMode = Boolean(slug && searchParams.get("screen") === "1");
+  const isImmersiveMode = Boolean(
+    slug && !isScreenMode && searchParams.get("immersive") === "1"
+  );
 
   // =========================================================================
   // Gallery Mode (/view)
@@ -837,6 +843,44 @@ export function XBlueViewPage() {
     });
   }, [dashboard, isEditing, pendingLayout]);
 
+  const viewTabs = useMemo(
+    () =>
+      dashboard?.canvas?.view_tabs ??
+      dashboard?.canvas_config?.view_tabs ??
+      [],
+    [dashboard]
+  );
+
+  const rawViewTabParam = searchParams.get("tab")?.trim() ?? "";
+
+  const activeViewTabKey = useMemo(() => {
+    if (viewTabs.length === 0) return "";
+    const matched = viewTabs.find((t) => t.key === rawViewTabParam);
+    return matched ? matched.key : (viewTabs[0]?.key ?? "");
+  }, [rawViewTabParam, viewTabs]);
+
+  const handleSelectViewTab = useCallback(
+    (nextKey: string) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("tab", nextKey);
+          return next;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
+
+  const tabFilteredWidgets = useMemo(
+    () =>
+      isEditing
+        ? effectiveWidgets
+        : filterWidgetsByViewTab(effectiveWidgets, viewTabs, activeViewTabKey),
+    [activeViewTabKey, effectiveWidgets, isEditing, viewTabs]
+  );
+
   const actionWidgets = useMemo(
     () =>
       (dashboard?.widgets ?? []).filter(
@@ -1211,6 +1255,124 @@ export function XBlueViewPage() {
     : null;
 
   // =========================================================================
+  // Render: Immersive Multi-Tab Workbench (/view/:slug?immersive=1)
+  // =========================================================================
+  if (isImmersiveMode && dashboard) {
+    return (
+      <>
+        <div
+          data-testid="xblueview-immersive-workbench"
+          className={
+            effectiveDark
+              ? "dark fixed inset-0 z-40 flex flex-col overflow-hidden bg-zinc-950 text-zinc-100"
+              : "fixed inset-0 z-40 flex flex-col overflow-hidden bg-background text-foreground"
+          }
+        >
+          <header
+            data-testid="immersive-top-bar"
+            className="h-10 px-3 border-b border-border flex items-center justify-between gap-2 shrink-0 bg-card/90 backdrop-blur-xs"
+          >
+            <div className="flex items-center gap-2 min-w-0 shrink">
+              <span
+                className={`h-2 w-2 rounded-full shrink-0 ${
+                  sseConnected ? "bg-xblue" : "bg-muted-foreground"
+                }`}
+              />
+              <h1 className="text-xs font-semibold tracking-tight truncate max-w-[220px]">
+                {dashboard.name}
+              </h1>
+            </div>
+
+            {viewTabs.length > 0 && (
+              <div
+                data-testid="view-tabs-bar"
+                className="min-w-0 overflow-x-auto flex items-center"
+              >
+                <SegmentedControl
+                  value={activeViewTabKey}
+                  onChange={handleSelectViewTab}
+                  className="h-7"
+                  items={viewTabs.map((t) => ({
+                    key: t.key,
+                    label: isZh ? t.label_zh : t.label_en,
+                    testId: `view-tab-${t.key}`,
+                  }))}
+                />
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                data-testid="immersive-refresh-btn"
+                onClick={() => refreshAllWidgets()}
+              >
+                <RefreshCw className="h-3 w-3" />
+                {tx("刷新", "Refresh")}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                data-testid="exit-immersive-btn"
+                onClick={() =>
+                  setSearchParams((prev) => {
+                    const next = new URLSearchParams(prev);
+                    next.delete("immersive");
+                    return next;
+                  })
+                }
+              >
+                <Minimize2 className="h-3 w-3" />
+                {tx("退出", "Exit")}
+              </Button>
+            </div>
+          </header>
+
+          <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 space-y-3">
+            <FilterBar
+              filters={dashboard.filters}
+              values={filterValues}
+              onChange={handleFilterChange}
+              onReset={handleResetFilters}
+            />
+            <DashboardGrid
+              widgets={tabFilteredWidgets}
+              canvas={dashboard.canvas}
+              compactMode={dashboard.canvas?.compact_mode ?? "VERTICAL_COMPACT"}
+              widgetDataMap={widgetDataMap}
+              loadingMap={loadingMap}
+              errorMap={errorMap}
+              drillMap={drillMap}
+              isEditing={false}
+              isDark={effectiveDark}
+              selectedNodeId={selectedNode?.nodeId ?? null}
+              filterValues={filterValues}
+              onRefreshWidget={(wid) => void fetchWidgetData(wid)}
+              onDrill={handleDrill}
+              onPopDrill={handlePopDrill}
+              onCrossFilter={handleCrossFilter}
+              onSelectNode={setSelectedNode}
+              onActionSuccess={() => refreshAllWidgets()}
+            />
+          </div>
+        </div>
+
+        <NodeDrawer
+          selected={selectedNode}
+          actionWidgets={actionWidgets}
+          onClose={() => setSelectedNode(null)}
+          onActionExecuted={() => refreshAllWidgets()}
+        />
+      </>
+    );
+  }
+
+  // =========================================================================
   // Render: Dashboard Detail View / Edit (/view/:slug)
   // =========================================================================
   return (
@@ -1330,6 +1492,21 @@ export function XBlueViewPage() {
                     {tx("安全分享", "Share")}
                   </Button>
                 )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    setSearchParams((prev) => {
+                      const next = new URLSearchParams(prev);
+                      next.set("immersive", "1");
+                      return next;
+                    })
+                  }
+                  data-testid="enter-immersive-btn"
+                >
+                  <Maximize2 className="h-3.5 w-3.5 text-xblue" />
+                  {tx("沉浸视图", "Immersive")}
+                </Button>
                 <Button
                   type="button"
                   variant="outline"
@@ -1469,6 +1646,23 @@ export function XBlueViewPage() {
                 : "space-y-4"
             }
           >
+            {!isEditing && viewTabs.length > 0 && (
+              <div
+                data-testid="view-tabs-bar"
+                className="overflow-x-auto pb-0.5"
+              >
+                <SegmentedControl
+                  value={activeViewTabKey}
+                  onChange={handleSelectViewTab}
+                  items={viewTabs.map((t) => ({
+                    key: t.key,
+                    label: isZh ? t.label_zh : t.label_en,
+                    testId: `view-tab-${t.key}`,
+                  }))}
+                />
+              </div>
+            )}
+
             {!isEditing && (
               <FilterBar
                 filters={dashboard.filters}
@@ -1479,7 +1673,7 @@ export function XBlueViewPage() {
             )}
 
             <DashboardGrid
-              widgets={effectiveWidgets}
+              widgets={tabFilteredWidgets}
               canvas={dashboard.canvas}
               compactMode={dashboard.canvas?.compact_mode ?? "VERTICAL_COMPACT"}
               widgetDataMap={widgetDataMap}

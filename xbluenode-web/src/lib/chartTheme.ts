@@ -245,6 +245,7 @@ function extractTooltipScalar(rawVal: unknown): unknown {
 export interface ClientChartEnhanceOptions {
   isDark: boolean;
   locale: string;
+  chartKind?: string;
   unit?: string;
   decimals?: number;
   markLineValue?: number | null;
@@ -338,15 +339,33 @@ export function enhanceClientEChartsOption(
             : [...VERTICAL_BAR_BORDER_RADIUS],
       };
     } else if (s.type === "line") {
-      s.smooth = CHART_LINE_SMOOTH;
-      s.symbolSize = CHART_SYMBOL_SIZE;
+      s.smooth = s.smooth ?? CHART_LINE_SMOOTH;
+      s.symbolSize = s.symbolSize ?? CHART_SYMBOL_SIZE;
       s.emphasis = {
         focus: "series",
         scale: CHART_HOVER_SYMBOL_SIZE / CHART_SYMBOL_SIZE,
       };
       if (s.areaStyle !== undefined && s.areaStyle !== null) {
+        const prevArea =
+          typeof s.areaStyle === "object"
+            ? (s.areaStyle as Record<string, unknown>)
+            : {};
+        const isUnderwater = prevArea.origin === "end";
         s.areaStyle = {
-          color: buildLinearAreaGradient(seriesColor),
+          ...prevArea,
+          color: isUnderwater
+            ? {
+                type: "linear",
+                x: 0,
+                y: 0,
+                x2: 0,
+                y2: 1,
+                colorStops: [
+                  { offset: 0, color: hexToRgba(seriesColor, 0.06) },
+                  { offset: 1, color: hexToRgba(seriesColor, 0.3) },
+                ],
+              }
+            : buildLinearAreaGradient(seriesColor),
         };
       }
     }
@@ -375,6 +394,18 @@ export function enhanceClientEChartsOption(
     );
     if (valid.length === 0) return "";
 
+    const primaryUpperLine =
+      opts.chartKind === "TRAJECTORY_DRAWDOWN"
+        ? valid.find(
+            (it) =>
+              it.seriesType === "line" &&
+              (it.axisIndex === 0 || it.axisIndex === undefined)
+          )
+        : undefined;
+    const primaryScalarNum = primaryUpperLine
+      ? Number(extractTooltipScalar(primaryUpperLine.value ?? primaryUpperLine.data))
+      : Number.NaN;
+
     const headerRaw = String(valid[0]?.axisValueLabel ?? valid[0]?.name ?? "");
     const rowsHtml = valid
       .map((entry, idx) => {
@@ -383,13 +414,70 @@ export function enhanceClientEChartsOption(
             ? entry.color
             : palette[idx % palette.length] ?? "#2563eb";
         const seriesName = escapeHtml(String(entry.seriesName ?? entry.name ?? ""));
-        const valStr = escapeHtml(
-          formatThousandSeparatedValue(
-            extractTooltipScalar(entry.value ?? entry.data),
+
+        let valStr = "";
+        const rawVal = entry.value ?? entry.data;
+        const tupleCandidate =
+          typeof rawVal === "object" &&
+          rawVal !== null &&
+          !Array.isArray(rawVal) &&
+          "value" in rawVal
+            ? (rawVal as Record<string, unknown>).value
+            : rawVal;
+
+        if (
+          entry.seriesType === "candlestick" &&
+          Array.isArray(tupleCandidate) &&
+          tupleCandidate.length >= 4
+        ) {
+          const offset = tupleCandidate.length >= 5 ? 1 : 0;
+          const oStr = formatThousandSeparatedValue(
+            tupleCandidate[offset],
             opts.decimals,
             opts.unit
-          )
-        );
+          );
+          const cStr = formatThousandSeparatedValue(
+            tupleCandidate[offset + 1],
+            opts.decimals,
+            opts.unit
+          );
+          const lStr = formatThousandSeparatedValue(
+            tupleCandidate[offset + 2],
+            opts.decimals,
+            opts.unit
+          );
+          const hStr = formatThousandSeparatedValue(
+            tupleCandidate[offset + 3],
+            opts.decimals,
+            opts.unit
+          );
+          valStr = escapeHtml(`${oStr} / ${cStr} [${lStr}, ${hStr}]`);
+        } else {
+          const scalar = extractTooltipScalar(rawVal);
+          const baseStr = formatThousandSeparatedValue(
+            scalar,
+            opts.decimals,
+            opts.unit
+          );
+          const curNum = Number(scalar);
+          if (
+            primaryUpperLine &&
+            entry !== primaryUpperLine &&
+            entry.seriesType === "line" &&
+            (entry.axisIndex === 0 || entry.axisIndex === undefined) &&
+            Number.isFinite(primaryScalarNum) &&
+            Number.isFinite(curNum)
+          ) {
+            const delta = primaryScalarNum - curNum;
+            const sign = delta >= 0 ? "+" : "";
+            valStr = escapeHtml(
+              `${baseStr} (Δ ${sign}${delta.toFixed(opts.decimals ?? 2)})`
+            );
+          } else {
+            valStr = escapeHtml(baseStr);
+          }
+        }
+
         return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;line-height:1.6;">
           <span style="display:inline-flex;align-items:center;gap:6px;color:${surface.subtext};">
             <span style="display:inline-block;width:7px;height:7px;border-radius:9999px;background:${escapeHtml(dotColor)};"></span>

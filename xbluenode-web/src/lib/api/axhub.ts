@@ -287,6 +287,13 @@ export interface LineageEdge {
   created_at: string;
 }
 
+export interface CredentialSummary {
+  id: string;
+  name: string;
+  connector_type?: string;
+  updated_at?: string | null;
+}
+
 export const axhubApi = {
   listConnectorTypes: () =>
     requestJson<ConnectorSpec[]>("/api/axhub/connector-types"),
@@ -364,6 +371,58 @@ export const axhubApi = {
     requestJson<{ job_id: string }>("/api/axhub/credentials/rotate", {
       method: "POST",
     }),
+
+  listCredentials: async (): Promise<CredentialSummary[]> => {
+    try {
+      const raw = await requestJson<unknown>("/api/axhub/credentials");
+      const items = Array.isArray(raw)
+        ? raw
+        : typeof raw === "object" &&
+            raw !== null &&
+            "items" in raw &&
+            Array.isArray((raw as Record<string, unknown>).items)
+          ? ((raw as Record<string, unknown>).items as unknown[])
+          : null;
+      if (items) {
+        return items
+          .filter(
+            (it): it is Record<string, unknown> =>
+              typeof it === "object" &&
+              it !== null &&
+              typeof (it as Record<string, unknown>).id === "string"
+          )
+          .map((it) => ({
+            id: String(it.id),
+            name:
+              typeof it.name === "string" && it.name.trim().length > 0
+                ? it.name.trim()
+                : String(it.id),
+            connector_type:
+              typeof it.connector_type === "string"
+                ? it.connector_type
+                : undefined,
+            updated_at:
+              typeof it.updated_at === "string" ? it.updated_at : null,
+          }));
+      }
+    } catch {
+      // Fallback to connections metadata when dedicated credentials list endpoint is absent.
+    }
+    try {
+      const connPage = await requestJson<PaginatedList<Connection>>(
+        "/api/axhub/connections"
+      );
+      const list = Array.isArray(connPage?.items) ? connPage.items : [];
+      return list.map((c) => ({
+        id: c.id,
+        name: c.name,
+        connector_type: c.connector_type,
+        updated_at: c.updated_at,
+      }));
+    } catch {
+      return [];
+    }
+  },
 
   listDatasets: (params?: {
     q?: string;
