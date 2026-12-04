@@ -234,6 +234,9 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   "OBJECT_ACTION_INVOKE",
   "TRIAL_TICK_CERTIFY",
   "HARNESS_VERIFY_RUN",
+  "PACK_STATE_CHANGE",
+  "SCORE_MODEL_PROMOTE",
+  "SIM_REPLAY_RUN",
 ];
 
 export interface CedarSnippetTemplate {

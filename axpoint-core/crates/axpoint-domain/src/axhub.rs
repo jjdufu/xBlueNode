@@ -1081,6 +1081,9 @@ pub struct SidecarConnectorRequest {
     pub secrets: BTreeMap<String, String>,
     /// Whether private/RFC1918 addresses are permitted.
     pub allow_private_network: bool,
+    /// Verified enabled extension pack slug injected by Core for `EXTENSION_FEED` (`02-STEP37` §37.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_pack: Option<String>,
 }
 
 /// Sidecar `/connectors/preview` request payload.
@@ -1099,6 +1102,9 @@ pub struct SidecarPreviewRequest {
     pub source_ref: serde_json::Value,
     /// Row limit (`<= 1000`).
     pub limit: u32,
+    /// Verified enabled extension pack slug injected by Core for `EXTENSION_FEED` (`02-STEP37` §37.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_pack: Option<String>,
 }
 
 /// Sidecar `POST /connectors/sync` request (`03-STEP02` §02.9.1).
@@ -1148,6 +1154,9 @@ pub struct SidecarSyncRequest {
     /// Current `LOG_CDC` replication slot / binlog position metadata (`07-STEP29` §29.2).
     #[serde(default = "empty_json_obj")]
     pub cdc_slot_meta: serde_json::Value,
+    /// Verified enabled extension pack slug injected by Core for `EXTENSION_FEED` (`02-STEP37` §37.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_pack: Option<String>,
 }
 
 /// Sidecar `POST /connectors/sync` and `/lake/commit_staging` item result (`03-STEP02` §02.9.1).

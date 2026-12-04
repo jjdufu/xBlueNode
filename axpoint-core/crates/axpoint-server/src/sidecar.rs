@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use axpoint_domain::AppError;
-use axpoint_domain::analytics::MaterializeRequest;
+use axpoint_domain::analytics::{
+    MaterializeRequest, SidecarScoreEvaluateRequest, SidecarScoreEvaluateResponse,
+    SidecarScoreTrainRequest, SidecarScoreTrainResponse,
+};
 use axpoint_domain::axhub::{
     CommitStagingRequest, ConnectionTestResult, ConnectorSpecDto, DiscoveredObject,
     LakeMaintenanceRequest, LakeMaintenanceResult, LakePreviewRequest, LakeSnapshotInfo,
@@ -26,6 +29,7 @@ use crate::telemetry::outbound_traceparent;
 const SIDECAR_CHART_TIMEOUT: Duration = Duration::from_secs(30);
 const SIDECAR_EXPORT_TIMEOUT: Duration = Duration::from_secs(180);
 const SIDECAR_PII_TIMEOUT: Duration = Duration::from_secs(30);
+const SIDECAR_SCORING_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Deserialize)]
 struct SidecarErrorEnvelope {
@@ -91,6 +95,7 @@ fn map_sidecar_error(status: StatusCode, raw_body: &str) -> AppError {
         StatusCode::UNAUTHORIZED => AppError::Unauthorized("SIDECAR_UNAUTHORIZED"),
         StatusCode::FORBIDDEN => match code {
             "SSRF_BLOCKED" => AppError::Forbidden("SSRF_BLOCKED"),
+            "PACK_DISABLED" => AppError::Forbidden("PACK_DISABLED"),
             _ => AppError::Forbidden("PERMISSION_DENIED"),
         },
         StatusCode::NOT_FOUND => AppError::NotFound("RESOURCE_NOT_FOUND"),
@@ -229,15 +234,18 @@ impl SidecarPort for HttpSidecarClient {
         tenant_id: &str,
         req: &SidecarConnectorRequest,
     ) -> Result<ConnectionTestResult, AppError> {
-        let resp = self
+        let mut builder = self
             .http
             .post(self.endpoint("/connectors/test"))
             .header("X-AxPoint-Tenant", tenant_id)
-            .header("traceparent", outbound_traceparent())
-            .json(req)
-            .send()
-            .await
-            .map_err(|err| AppError::Parser(format!("sidecar /connectors/test failed: {err}")))?;
+            .header("traceparent", outbound_traceparent());
+        if let Some(pack_id) = &req.enabled_pack {
+            builder = builder.header("X-AxPoint-Enabled-Pack", pack_id);
+        }
+        let resp =
+            builder.json(req).send().await.map_err(|err| {
+                AppError::Parser(format!("sidecar /connectors/test failed: {err}"))
+            })?;
 
         Self::decode_response(resp).await
     }
@@ -247,17 +255,17 @@ impl SidecarPort for HttpSidecarClient {
         tenant_id: &str,
         req: &SidecarConnectorRequest,
     ) -> Result<Vec<DiscoveredObject>, AppError> {
-        let resp = self
+        let mut builder = self
             .http
             .post(self.endpoint("/connectors/discover"))
             .header("X-AxPoint-Tenant", tenant_id)
-            .header("traceparent", outbound_traceparent())
-            .json(req)
-            .send()
-            .await
-            .map_err(|err| {
-                AppError::Parser(format!("sidecar /connectors/discover failed: {err}"))
-            })?;
+            .header("traceparent", outbound_traceparent());
+        if let Some(pack_id) = &req.enabled_pack {
+            builder = builder.header("X-AxPoint-Enabled-Pack", pack_id);
+        }
+        let resp = builder.json(req).send().await.map_err(|err| {
+            AppError::Parser(format!("sidecar /connectors/discover failed: {err}"))
+        })?;
 
         Self::decode_response(resp).await
     }
@@ -267,17 +275,17 @@ impl SidecarPort for HttpSidecarClient {
         tenant_id: &str,
         req: &SidecarPreviewRequest,
     ) -> Result<PreviewResponse, AppError> {
-        let resp = self
+        let mut builder = self
             .http
             .post(self.endpoint("/connectors/preview"))
             .header("X-AxPoint-Tenant", tenant_id)
-            .header("traceparent", outbound_traceparent())
-            .json(req)
-            .send()
-            .await
-            .map_err(|err| {
-                AppError::Parser(format!("sidecar /connectors/preview failed: {err}"))
-            })?;
+            .header("traceparent", outbound_traceparent());
+        if let Some(pack_id) = &req.enabled_pack {
+            builder = builder.header("X-AxPoint-Enabled-Pack", pack_id);
+        }
+        let resp = builder.json(req).send().await.map_err(|err| {
+            AppError::Parser(format!("sidecar /connectors/preview failed: {err}"))
+        })?;
 
         Self::decode_response(resp).await
     }
@@ -289,23 +297,23 @@ impl SidecarPort for HttpSidecarClient {
         req: &SidecarSyncRequest,
         timeout_secs: u64,
     ) -> Result<SidecarSyncResult, AppError> {
-        let resp = self
+        let mut builder = self
             .http
             .post(self.endpoint("/connectors/sync"))
             .header("X-AxPoint-Tenant", tenant_id)
             .header("X-AxPoint-Timezone", timezone)
             .header("traceparent", outbound_traceparent())
-            .timeout(Duration::from_secs(timeout_secs.max(1)))
-            .json(req)
-            .send()
-            .await
-            .map_err(|err| {
-                if err.is_timeout() {
-                    AppError::Timeout("SIDECAR_SYNC_TIMEOUT")
-                } else {
-                    AppError::Parser(format!("sidecar /connectors/sync failed: {err}"))
-                }
-            })?;
+            .timeout(Duration::from_secs(timeout_secs.max(1)));
+        if let Some(pack_id) = &req.enabled_pack {
+            builder = builder.header("X-AxPoint-Enabled-Pack", pack_id);
+        }
+        let resp = builder.json(req).send().await.map_err(|err| {
+            if err.is_timeout() {
+                AppError::Timeout("SIDECAR_SYNC_TIMEOUT")
+            } else {
+                AppError::Parser(format!("sidecar /connectors/sync failed: {err}"))
+            }
+        })?;
 
         Self::decode_response(resp).await
     }
@@ -532,6 +540,56 @@ impl SidecarPort for HttpSidecarClient {
                     AppError::Timeout("UPSTREAM_TIMEOUT")
                 } else {
                     AppError::Parser(format!("sidecar /pii/anonymize failed: {err}"))
+                }
+            })?;
+
+        Self::decode_response(resp).await
+    }
+
+    async fn evaluate_tabular_score(
+        &self,
+        tenant_id: &str,
+        req: &SidecarScoreEvaluateRequest,
+    ) -> Result<SidecarScoreEvaluateResponse, AppError> {
+        let resp = self
+            .http
+            .post(self.endpoint("/scoring/evaluate"))
+            .header("X-AxPoint-Tenant", tenant_id)
+            .header("traceparent", outbound_traceparent())
+            .timeout(SIDECAR_SCORING_TIMEOUT)
+            .json(req)
+            .send()
+            .await
+            .map_err(|err| {
+                if err.is_timeout() {
+                    AppError::Timeout("UPSTREAM_TIMEOUT")
+                } else {
+                    AppError::Parser(format!("sidecar /scoring/evaluate failed: {err}"))
+                }
+            })?;
+
+        Self::decode_response(resp).await
+    }
+
+    async fn train_tabular_ranker(
+        &self,
+        tenant_id: &str,
+        req: &SidecarScoreTrainRequest,
+    ) -> Result<SidecarScoreTrainResponse, AppError> {
+        let resp = self
+            .http
+            .post(self.endpoint("/scoring/train"))
+            .header("X-AxPoint-Tenant", tenant_id)
+            .header("traceparent", outbound_traceparent())
+            .timeout(SIDECAR_SCORING_TIMEOUT)
+            .json(req)
+            .send()
+            .await
+            .map_err(|err| {
+                if err.is_timeout() {
+                    AppError::Timeout("UPSTREAM_TIMEOUT")
+                } else {
+                    AppError::Parser(format!("sidecar /scoring/train failed: {err}"))
                 }
             })?;
 

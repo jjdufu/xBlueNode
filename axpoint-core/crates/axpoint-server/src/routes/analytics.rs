@@ -20,12 +20,12 @@ use axpoint_domain::analytics::{
     AxqlQueryRequest, AxqlQueryResponse, CatalogDatasetNode, CreateMetricRequest,
     CreateSavedQueryRequest, CreateTransformDraftRequest, ExplainResult, FewShotTurn,
     GroundingEvalRunRecord, GroundingEvalRunResponse, LiveConnectionNode, MetricDef, MetricQuery,
-    MetricQueryResult, MultiMetricQuery, NewAskTurnInput, NewQueryHistoryEntry,
-    NewTransformDraftInput, PivotResult, PivotSpec, PlatformViewNode, QueryColumn,
-    QueryHistoryEntry, QueryHistoryKind, QueryHistoryListQuery, QueryHistoryStatus, QueryRequest,
-    QueryResult, RunSavedQueryRequest, SavedQuery, SavedQueryKind, TransformDraft,
-    TransformDraftStatus, UpdateMetricRequest, UpdateSavedQueryRequest,
-    UpdateTransformDraftRequest,
+    MetricQueryResult, MultiMetricQuery, NewAskTurnInput, NewQueryHistoryEntry, NewScoreModelInput,
+    NewTransformDraftInput, PivotResult, PivotSpec, PlatformViewNode, PromoteScoreModelResponse,
+    QueryColumn, QueryHistoryEntry, QueryHistoryKind, QueryHistoryListQuery, QueryHistoryStatus,
+    QueryRequest, QueryResult, RunSavedQueryRequest, SavedQuery, SavedQueryKind,
+    ScoreModelListQuery, ScoreModelRecord, TransformDraft, TransformDraftStatus,
+    UpdateMetricRequest, UpdateSavedQueryRequest, UpdateTransformDraftRequest,
 };
 use axpoint_domain::axhub::{
     CreateDatasetRequest, Dataset, DatasetListQuery, DatasetStatus, PaginatedList, SchemaPolicy,
@@ -125,6 +125,15 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/analytics/grounding-eval/runs",
             get(list_grounding_eval_runs_handler),
+        )
+        .route(
+            "/analytics/score-models",
+            get(list_score_models_handler).post(register_score_model_handler),
+        )
+        .route("/analytics/score-models/{id}", get(get_score_model_handler))
+        .route(
+            "/analytics/score-models/{id}/promote",
+            post(promote_score_model_handler),
         )
 }
 
@@ -2894,4 +2903,86 @@ impl axpoint_domain::ports::FlowSqlMaterializePort for AppState {
             Ok(dataset.id)
         })
     }
+}
+
+async fn list_score_models_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiQuery(query): ApiQuery<ScoreModelListQuery>,
+) -> Result<Json<PaginatedList<ScoreModelRecord>>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let list = state
+        .store
+        .list_score_models(&principal.tenant_id, query)
+        .await?;
+    Ok(Json(list))
+}
+
+async fn get_score_model_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Result<Json<ScoreModelRecord>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let rec = state
+        .store
+        .get_score_model(&principal.tenant_id, id)
+        .await?
+        .ok_or(AppError::NotFound("SCORE_MODEL_NOT_FOUND"))?;
+    Ok(Json(rec))
+}
+
+async fn register_score_model_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiJson(mut req): ApiJson<NewScoreModelInput>,
+) -> Result<(axum::http::StatusCode, Json<ScoreModelRecord>), HttpError> {
+    principal.require(Permission::DataAdmin)?;
+    if req.horizon_steps < 1 || req.embargo_steps < req.horizon_steps {
+        return Err(HttpError(AppError::bad(
+            "INVALID_ARGUMENT",
+            "embargo_steps must be >= horizon_steps and horizon_steps >= 1",
+        )));
+    }
+    req.maturity = axpoint_domain::enums::DesignMaturity::Proposed;
+    req.created_by = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    let rec = state
+        .store
+        .register_score_model(&principal.tenant_id, req)
+        .await?;
+    Ok((axum::http::StatusCode::CREATED, Json(rec)))
+}
+
+async fn promote_score_model_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Result<Json<PromoteScoreModelResponse>, HttpError> {
+    principal.require(Permission::DataAdmin)?;
+    if principal.token_profile == axpoint_domain::enums::TokenProfile::Builder {
+        return Err(HttpError(AppError::Forbidden(
+            "BUILDER_TOKEN_PROD_FORBIDDEN",
+        )));
+    }
+    let resp = state
+        .store
+        .promote_score_model(&principal.tenant_id, id)
+        .await?
+        .ok_or(AppError::NotFound("SCORE_MODEL_NOT_FOUND"))?;
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: (!principal.user_id.is_nil()).then_some(principal.user_id),
+        username: principal.username.clone(),
+        action: AuditAction::ScoreModelPromote,
+        resource_ref: format!("score_model:{}", resp.model.id),
+        status_code: 200,
+        client_ip: String::from("127.0.0.1"),
+        trace_id: current_trace_id(),
+        detail_json: serde_json::json!({
+            "model_key": resp.model.model_key,
+            "demoted_model_id": resp.demoted_model_id,
+        }),
+        created_at: Utc::now(),
+    });
+    Ok(Json(resp))
 }

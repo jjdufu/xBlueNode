@@ -304,6 +304,8 @@ export const WIDGET_KIND_LABELS: Record<WidgetKind, string> = {
   ACTION_BUTTON: "动作触发按钮",
   ACTION_FORM: "交互回写表单",
   MARKDOWN_NOTE: "说明卡片",
+  RANGE_CANDLESTICK: "区间均线图",
+  TRAJECTORY_DRAWDOWN: "轨迹回撤图",
 };
 
 export const WIDGET_KIND_LABELS_EN: Record<WidgetKind, string> = {
@@ -327,6 +329,8 @@ export const WIDGET_KIND_LABELS_EN: Record<WidgetKind, string> = {
   ACTION_BUTTON: "Action Button",
   ACTION_FORM: "Writeback Form",
   MARKDOWN_NOTE: "Markdown Note",
+  RANGE_CANDLESTICK: "Range Envelope",
+  TRAJECTORY_DRAWDOWN: "Trajectory & Drawdown",
 };
 
 export function getWidgetKindLabel(kind: WidgetKind, isZh = true): string {
@@ -354,6 +358,8 @@ export const ALL_WIDGET_KINDS: readonly WidgetKind[] = [
   "ACTION_BUTTON",
   "ACTION_FORM",
   "MARKDOWN_NOTE",
+  "RANGE_CANDLESTICK",
+  "TRAJECTORY_DRAWDOWN",
 ];
 
 export function defaultDataSourceForKind(kind: WidgetKind): WidgetDataSource {
@@ -375,6 +381,8 @@ export function defaultDataSourceForKind(kind: WidgetKind): WidgetDataSource {
     case "HEATMAP":
     case "RADAR":
     case "TABLE":
+    case "RANGE_CANDLESTICK":
+    case "TRAJECTORY_DRAWDOWN":
       return {
         kind: "SQL",
         sql: "",

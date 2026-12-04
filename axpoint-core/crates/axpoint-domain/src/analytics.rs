@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 use crate::axhub::{ColumnMeta, Dataset};
 use crate::enums::{
-    AggFn, ConnectorType, DataType, GroundingMode, Permission, PiiCategory, RollupGrain, WidgetKind,
+    AggFn, ConnectorType, DataType, DesignMaturity, GroundingMode, Permission, PiiCategory,
+    RollupGrain, WidgetKind,
 };
 
 /// Principal context passed into [`crate::ports::AnalyticsQueryPort`] methods.
@@ -1678,6 +1679,183 @@ pub struct AxqlQueryResponse {
     /// Guarded `DuckDB` tabular result (flattened so `.columns` and `.rows` are accessible at top level as well as `.plan`).
     #[serde(flatten)]
     pub result: QueryResult,
+}
+
+/// Registered cross-sectional scorecard or purged tabular ranking model (`an_score_models`, `01-STEP36` §36.1 & `02-STEP37` §37.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScoreModelRecord {
+    /// Model UUID.
+    pub id: Uuid,
+    /// Stable model key (`^[a-z][a-z0-9_]{1,62}$`).
+    pub model_key: String,
+    /// Human-readable display title.
+    pub display_name: String,
+    /// Governance maturity (`PROPOSED` draft vs `CONFIRMED` production).
+    pub maturity: DesignMaturity,
+    /// Forward label horizon in discrete steps (`>= 1`).
+    pub horizon_steps: i32,
+    /// Purged embargo gap in discrete steps (`>= horizon_steps`).
+    pub embargo_steps: i32,
+    /// Declarative scorecard, regime classifier, and/or tree ranker specification JSON.
+    pub spec_json: serde_json::Value,
+    /// Out-of-sample validation metrics JSON (e.g., `rank_ic_mean`, `ic_ir`, `window_metrics`).
+    pub metrics_json: serde_json::Value,
+    /// Relative path under `AXPOINT_DATA_ROOT` holding serialized tree weights (empty for pure rule models).
+    pub artifact_relpath: String,
+    /// Creator user UUID.
+    pub created_by: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Promotion timestamp when `maturity == CONFIRMED`.
+    pub promoted_at: Option<DateTime<Utc>>,
+}
+
+/// Persistence input to register a new `an_score_models` row (`02-STEP37` §37.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewScoreModelInput {
+    /// Stable model key (`^[a-z][a-z0-9_]{1,62}$`).
+    pub model_key: String,
+    /// Display title.
+    pub display_name: String,
+    /// Initial maturity (`PROPOSED` required for newly trained models; `CONFIRMED` permitted for signed template manifests).
+    #[serde(default)]
+    pub maturity: DesignMaturity,
+    /// Forward label horizon (`>= 1`).
+    pub horizon_steps: i32,
+    /// Embargo steps (`>= horizon_steps`).
+    pub embargo_steps: i32,
+    /// Declarative model specification JSON.
+    pub spec_json: serde_json::Value,
+    /// Validation metrics JSON.
+    #[serde(default)]
+    pub metrics_json: serde_json::Value,
+    /// Serialized artifact path relative to `AXPOINT_DATA_ROOT`.
+    #[serde(default)]
+    pub artifact_relpath: String,
+    /// Creator user UUID.
+    #[serde(default)]
+    pub created_by: Option<Uuid>,
+}
+
+/// Query parameters for `GET /api/analytics/score-models`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScoreModelListQuery {
+    /// Optional filter by `model_key`.
+    #[serde(default)]
+    pub model_key: Option<String>,
+    /// Optional filter by `maturity` (`PROPOSED` | `CONFIRMED`).
+    #[serde(default)]
+    pub maturity: Option<DesignMaturity>,
+    /// Page size (`1..=500`, default `50`).
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Opaque pagination cursor.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// Response returned by `POST /api/analytics/score-models/{id}/promote` (`02-STEP37` §37.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromoteScoreModelResponse {
+    /// Newly promoted `CONFIRMED` model record.
+    pub model: ScoreModelRecord,
+    /// Previous `CONFIRMED` model UUID demoted to `PROPOSED`, if one existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demoted_model_id: Option<Uuid>,
+}
+
+/// Internal Sidecar request for `POST /scoring/evaluate` (`02-STEP37` §37.0).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarScoreEvaluateRequest {
+    /// Tenant identifier.
+    pub tenant_id: String,
+    /// Model key (`an_score_models.model_key`).
+    pub model_key: String,
+    /// Source `DuckLake` table name.
+    pub input_lake_table: String,
+    /// Target `DuckLake` table name for scored entity rows.
+    pub output_lake_table: String,
+    /// Optional target `DuckLake` table name for step-level regime classification rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regime_output_lake_table: Option<String>,
+    /// Composite scorecard / regime / ranker specification JSON.
+    pub spec_json: serde_json::Value,
+    /// Optional relative path to serialized ranker weights under `AXPOINT_DATA_ROOT`.
+    #[serde(default)]
+    pub artifact_relpath: String,
+}
+
+/// Internal Sidecar response from `POST /scoring/evaluate` (`02-STEP37` §37.0 & `03-STEP38` §38.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidecarScoreEvaluateResponse {
+    /// Number of scored entity rows committed into `output_lake_table`.
+    pub scored_rows: i64,
+    /// Latest step discrete regime code, if regime classification is configured.
+    #[serde(default)]
+    pub regime_code: Option<String>,
+    /// Normalized distance to the nearest regime switching boundary on the latest step.
+    #[serde(default)]
+    pub boundary_margin: Option<f64>,
+    /// Resulting `DuckLake` snapshot ID.
+    #[serde(default)]
+    pub snapshot_id: i64,
+    /// Inferred output column profiles for `output_lake_table`.
+    #[serde(default)]
+    pub schema: Vec<crate::axhub::ColumnProfile>,
+    /// Optional inferred output column profiles for `regime_output_lake_table`.
+    #[serde(default)]
+    pub regime_schema: Vec<crate::axhub::ColumnProfile>,
+}
+
+/// Internal Sidecar request for `POST /scoring/train` (`02-STEP37` §37.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarScoreTrainRequest {
+    /// Tenant identifier.
+    pub tenant_id: String,
+    /// Logical model key (`^[a-z][a-z0-9_]{1,62}$`).
+    pub model_key: String,
+    /// Source `DuckLake` table name.
+    pub source_table: String,
+    /// Time step column name.
+    pub time_col: String,
+    /// Entity identifier column name.
+    pub entity_col: String,
+    /// Optional cross-sectional grouping column name.
+    #[serde(default)]
+    pub group_col: Option<String>,
+    /// Ordered feature column names.
+    pub feature_cols: Vec<String>,
+    /// Forward excess return / target label column name.
+    pub label_col: String,
+    /// Label forward horizon in steps (`>= 1`).
+    pub horizon_steps: i32,
+    /// Purged embargo gap in steps (`>= horizon_steps`).
+    pub embargo_steps: i32,
+    /// Inclusive cutoff step label before embargo purging.
+    pub train_end_step: String,
+    /// Out-of-sample `(start_step, end_step)` validation windows (`>= 1`).
+    pub validation_windows: Vec<(String, String)>,
+    /// Deterministic PRNG seed (`202605` default).
+    #[serde(default = "default_ranker_seed")]
+    pub deterministic_seed: i64,
+}
+
+const fn default_ranker_seed() -> i64 {
+    202_605
+}
+
+/// Internal Sidecar response from `POST /scoring/train` (`02-STEP37` §37.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidecarScoreTrainResponse {
+    /// Relative path under `AXPOINT_DATA_ROOT` where the trained model artifact was persisted.
+    pub artifact_relpath: String,
+    /// Number of training rows retained after `embargo_steps` tail purging.
+    pub purged_train_rows: i64,
+    /// Number of tail rows purged by the `embargo_steps` guard.
+    pub embargo_dropped_rows: i64,
+    /// Out-of-sample evaluation metrics across `validation_windows`.
+    pub metrics_json: serde_json::Value,
 }
 
 #[cfg(test)]

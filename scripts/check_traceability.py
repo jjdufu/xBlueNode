@@ -7,7 +7,7 @@ import argparse
 import re
 from pathlib import Path
 
-_CAP_ROW_RE = re.compile(r"^\|\s*(C\d{2})\s*\|")
+_CAP_ROW_RE = re.compile(r"^\|\s*(C\d{2,3})\s*\|")
 _DS_ROW_RE = re.compile(r"^\|\s*(D\d{2})\s*\|")
 _STEP_RE = re.compile(r"\bstep(\d{2})\b")
 _CURLY_QUOTE_RE = re.compile(r"“([^”]+)”")
@@ -69,13 +69,14 @@ def verify_traceability(matrix_path: Path, gate_dir: Path) -> list[str]:
         for step_name, assertion_name in _extract_step_assertions(acceptance_cell):
             required_assertions.append((item_id, step_name, assertion_name))
 
-    expected_caps = {f"C{i:02d}" for i in range(1, 99)}
+    target_cap_max = max(98, len(cap_ids))
+    expected_caps = {f"C{i:02d}" for i in range(1, target_cap_max + 1)}
     missing_caps = sorted(expected_caps - set(cap_ids))
     if len(cap_ids) < 98 or len(set(cap_ids)) != len(cap_ids) or missing_caps:
         errors.append(
             f"capability count/uniqueness/contiguity mismatch: total={len(cap_ids)} "
             f"unique={len(set(cap_ids))} missing={missing_caps} "
-            "(expected >= 98 unique contiguous items C01..C98)"
+            f"(expected >= 98 unique contiguous items C01..C{target_cap_max:02d})"
         )
     if len(ds_ids) < 26 or len(set(ds_ids)) != len(ds_ids):
         errors.append(

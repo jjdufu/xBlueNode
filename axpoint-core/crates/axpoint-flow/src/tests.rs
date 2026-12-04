@@ -639,6 +639,7 @@ impl FlowRepository for MockStore {
             flow_id,
             environment: req.environment,
             version: req.version,
+            suspended: false,
             deployed_by,
             deployed_at: Utc::now(),
         };

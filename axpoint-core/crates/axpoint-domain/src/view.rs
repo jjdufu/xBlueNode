@@ -161,6 +161,93 @@ pub enum InvokeWidgetActionMode {
     WriteNode,
 }
 
+/// Named multi-tab sub-view descriptor on a dashboard (`CanvasConfig.view_tabs`, `04-STEP39` §39.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardViewTab {
+    /// Unique tab identifier within the dashboard (e.g., `"overview"`, `"regime"`).
+    pub key: String,
+    /// Concise Chinese tab title (`2..=6` chars).
+    pub label_zh: String,
+    /// Concise English tab title (`1..=3` words).
+    pub label_en: String,
+    /// Widget UUIDs or logical keys displayed when this tab is active (empty shows all widgets).
+    #[serde(default)]
+    pub widget_ids: Vec<String>,
+}
+
+/// Factor column group descriptor inside [`RowInspectorConfig`] (`04-STEP39` §39.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowInspectorFactorGroupSchema {
+    /// Group key matching `CompositeScorecardSpec.groups[].group_key`.
+    pub group_key: String,
+    /// Chinese column header.
+    pub title_zh: String,
+    /// English column header.
+    pub title_en: String,
+}
+
+/// Parameterized sub-chart binding inside [`RowInspectorConfig`] (`04-STEP39` §39.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowInspectorSeriesBinding {
+    /// Guarded SQL template binding `:entity_key`.
+    pub sql_template: String,
+    /// Time axis column name.
+    pub time_field: String,
+    /// Open / lower-quartile column name.
+    pub open_field: String,
+    /// High / upper-envelope column name.
+    pub high_field: String,
+    /// Low / lower-envelope column name.
+    pub low_field: String,
+    /// Close / central value column name.
+    pub close_field: String,
+    /// Optional volume / activity sub-pane column name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_field: Option<String>,
+    /// Optional boolean column marking historical signal anchor points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_flag_field: Option<String>,
+}
+
+/// Quick `ActionSpec` button binding inside [`RowInspectorConfig`] (`04-STEP39` §39.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowInspectorQuickAction {
+    /// Target published `NodeTypeSpec.name`.
+    pub node_type: String,
+    /// Target `ActionSpec.name`.
+    pub action_name: String,
+    /// Concise Chinese verb button label (`2..=4` chars).
+    pub button_zh: String,
+    /// Concise English verb button label (`1..=2` words).
+    pub button_en: String,
+}
+
+/// Declarative inline row attribution & sub-chart inspector contract (`TableWidget` `options.row_inspector`, `04-STEP39` §39.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowInspectorConfig {
+    /// Entity primary key column in the table result set.
+    pub entity_key_field: String,
+    /// Composite total score column.
+    pub total_score_field: String,
+    /// Cross-sectional or fixed baseline score column.
+    pub baseline_field: String,
+    /// JSON breakdown column produced by `scorecard.py`.
+    pub breakdown_json_field: String,
+    /// Optional risk/status badge array column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_badges_field: Option<String>,
+    /// Left attribution factor group descriptor.
+    pub left_group: RowInspectorFactorGroupSchema,
+    /// Right attribution factor group descriptor.
+    pub right_group: RowInspectorFactorGroupSchema,
+    /// Optional embedded `RANGE_CANDLESTICK` series query binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_binding: Option<RowInspectorSeriesBinding>,
+    /// Optional one-click `ActionSpec` trigger descriptor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_action: Option<RowInspectorQuickAction>,
+}
+
 /// Dashboard grid canvas geometry and big-screen reference resolution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanvasConfig {
@@ -182,6 +269,9 @@ pub struct CanvasConfig {
     /// Grid vertical compaction mode (`03-STEP25` §25.2.1).
     #[serde(default)]
     pub compact_mode: GridCompactMode,
+    /// Optional multi-tab sub-view definitions for high-density cockpits (`04-STEP39` §39.0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub view_tabs: Vec<DashboardViewTab>,
 }
 
 const fn default_canvas_cols() -> i32 {
@@ -211,6 +301,7 @@ impl CanvasConfig {
             screen_height: 1080,
             zone_layout: CockpitZoneLayout::StandardFiveZone,
             compact_mode: GridCompactMode::VerticalCompact,
+            view_tabs: Vec::new(),
         }
     }
 }
@@ -224,6 +315,7 @@ impl Default for CanvasConfig {
             screen_height: default_screen_height(),
             zone_layout: CockpitZoneLayout::FreeGrid,
             compact_mode: GridCompactMode::VerticalCompact,
+            view_tabs: Vec::new(),
         }
     }
 }

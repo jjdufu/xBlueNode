@@ -1353,7 +1353,9 @@ const fn default_semantic_zone_for_kind(kind: WidgetKind) -> SemanticZoneKind {
         | WidgetKind::Sankey
         | WidgetKind::Heatmap
         | WidgetKind::Gauge
-        | WidgetKind::Radar => SemanticZoneKind::Insight,
+        | WidgetKind::Radar
+        | WidgetKind::RangeCandlestick
+        | WidgetKind::TrajectoryDrawdown => SemanticZoneKind::Insight,
     }
 }
 

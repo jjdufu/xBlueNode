@@ -70,7 +70,8 @@ export type ConnectorType =
   | "PULSAR"
   | "REST_API"
   | "GRAPHQL"
-  | "WEBHOOK";
+  | "WEBHOOK"
+  | "EXTENSION_FEED";
 
 export type SourceKind =
   | "FILE_TABLE"
@@ -192,7 +193,9 @@ export type FlowOperator =
   | "HUMAN_APPROVAL"
   | "ACTION_EMIT"
   | "HTTP_CALL"
-  | "AGENT_TASK";
+  | "AGENT_TASK"
+  | "TABULAR_SCORE"
+  | "PANEL_REPLAY";
 
 export type TriggerType =
   | "MANUAL"
@@ -262,7 +265,9 @@ export type WidgetKind =
   | "SIM_COMPARE"
   | "ACTION_BUTTON"
   | "ACTION_FORM"
-  | "MARKDOWN_NOTE";
+  | "MARKDOWN_NOTE"
+  | "RANGE_CANDLESTICK"
+  | "TRAJECTORY_DRAWDOWN";
 
 export type AssetKind =
   | "FLOOR_PLAN_IMAGE"
@@ -338,7 +343,10 @@ export type AuditAction =
   | "CHART_PUBLISH"
   | "OBJECT_ACTION_INVOKE"
   | "TRIAL_TICK_CERTIFY"
-  | "HARNESS_VERIFY_RUN";
+  | "HARNESS_VERIFY_RUN"
+  | "PACK_STATE_CHANGE"
+  | "SCORE_MODEL_PROMOTE"
+  | "SIM_REPLAY_RUN";
 
 export type TokenKind =
   | "ACCESS"
@@ -437,3 +445,7 @@ export type HarnessGapKind =
   | "GROUNDING_MISMATCH"
   | "VALUE_OUT_OF_TOLERANCE"
   | "EXECUTION_ERROR";
+
+export type ReplayOriginMode = "SINGLE_ORIGIN" | "ALL_ORIGINS";
+
+export type TemplatePackKind = "STANDARD" | "EXTENSION";

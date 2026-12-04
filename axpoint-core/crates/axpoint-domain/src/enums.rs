@@ -204,6 +204,8 @@ define_str_enum! {
         Graphql => "GRAPHQL",
         /// Inbound HTTP webhook receiver.
         Webhook => "WEBHOOK",
+        /// Tenant-gated extension pack data feed (`02-STEP37` §37.2).
+        ExtensionFeed => "EXTENSION_FEED",
     }
 }
 
@@ -492,6 +494,10 @@ define_str_enum! {
         HttpCall => "HTTP_CALL",
         /// Delegate subtask to an `AxAgent` instance.
         AgentTask => "AGENT_TASK",
+        /// Cross-sectional scorecard, regime classification, or purged tabular ranker (`03-STEP38` §38.2).
+        TabularScore => "TABULAR_SCORE",
+        /// Constrained panel-slot trajectory replay (`03-STEP38` §38.2).
+        PanelReplay => "PANEL_REPLAY",
     }
 }
 
@@ -677,6 +683,10 @@ define_str_enum! {
         ActionForm => "ACTION_FORM",
         /// Rich Markdown narrative note (raw HTML disabled).
         MarkdownNote => "MARKDOWN_NOTE",
+        /// Four-value range envelope, moving-average bands, event markers, and sub-pane volume (`04-STEP39` §39.0).
+        RangeCandlestick => "RANGE_CANDLESTICK",
+        /// Multi-benchmark cumulative trajectory with regime shading and synchronized underwater drawdown (`04-STEP39` §39.0).
+        TrajectoryDrawdown => "TRAJECTORY_DRAWDOWN",
     }
 }
 
@@ -857,6 +867,12 @@ define_str_enum! {
         TrialTickCertify => "TRIAL_TICK_CERTIFY",
         /// Competency question harness regression verification run (`07-STEP29`).
         HarnessVerifyRun => "HARNESS_VERIFY_RUN",
+        /// Tenant extension pack enabled/disabled or credential state change (`03-STEP38` §38.1).
+        PackStateChange => "PACK_STATE_CHANGE",
+        /// Proposed tabular scoring model promoted to confirmed production (`02-STEP37` §37.1).
+        ScoreModelPromote => "SCORE_MODEL_PROMOTE",
+        /// Constrained panel-slot strategy replay executed (`01-STEP36` / `03-STEP38`).
+        SimReplayRun => "SIM_REPLAY_RUN",
     }
 }
 
@@ -1287,6 +1303,30 @@ define_str_enum! {
         ValueOutOfTolerance => "VALUE_OUT_OF_TOLERANCE",
         /// Underlying query or sandbox evaluation returned an error.
         ExecutionError => "EXECUTION_ERROR",
+    }
+}
+
+define_str_enum! {
+    /// Origin evaluation mode for constrained panel-slot replay (`01-STEP36` §36.0 & §36.2).
+    #[derive(Default)]
+    pub enum ReplayOriginMode {
+        /// Evaluates a single starting step along the panel timeline.
+        #[default]
+        SingleOrigin => "SINGLE_ORIGIN",
+        /// Sweeps all eligible historical starting steps in parallel to compute cohort percentiles.
+        AllOrigins => "ALL_ORIGINS",
+    }
+}
+
+define_str_enum! {
+    /// Classification of a built-in template pack (`03-STEP38` §38.1.1).
+    #[derive(Default)]
+    pub enum TemplatePackKind {
+        /// Purely local static sample & model template pack installable on demand.
+        #[default]
+        Standard => "STANDARD",
+        /// Controlled optional extension pack with external feeds or scheduled flows (`enabled = false` by default).
+        Extension => "EXTENSION",
     }
 }
 

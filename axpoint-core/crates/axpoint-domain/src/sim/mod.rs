@@ -5,6 +5,7 @@ pub mod deadline;
 pub mod explain;
 pub mod graph;
 pub mod preflight;
+pub mod replay;
 pub mod scc;
 pub mod steady;
 pub mod stepped;
@@ -34,6 +35,13 @@ pub use graph::{
 pub use preflight::{
     ScopeBoundaryEdgeGroup, ScopeInducedEdgeGroup, ScopePreflightReport, ScopePreflightRequest,
     ScopePreflightSlice, ScopeReadinessGrade, TruncatedEdgeDiagnostic, evaluate_scope_preflight,
+};
+pub use replay::{
+    AllOriginsCohortStats, CreateSimReplayRequest, PanelColumnMapping, PanelEntityBar,
+    PanelReplayExecutionOutput, PanelReplaySpec, PanelStepSlice, ReplaySlotSnapshot,
+    ReplayStepPoint, SimReplayRecord, SimReplaySeriesResponse, SingleOriginReplayResult,
+    eligible_origin_indices, execute_replay_sequential, quantile_f64, run_single_origin_replay,
+    summarize_cohort_runs,
 };
 pub use scc::{SccGraph, is_cyclic_component, tarjan_scc_topo};
 

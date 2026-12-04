@@ -91,6 +91,18 @@ export const OPERATOR_I18N: Readonly<
     descZh: "委派已配置的领域智能体执行分析推理任务",
     descEn: "Delegate domain analysis task to configured AI agent",
   },
+  TABULAR_SCORE: {
+    zh: "截面时序评分",
+    en: "Tabular Scoring",
+    descZh: "执行横截面双栏评分卡、状态分类或隔离带树排序",
+    descEn: "Run cross-sectional scorecard, regime classifier, or purged ranker",
+  },
+  PANEL_REPLAY: {
+    zh: "面板分槽回放",
+    en: "Panel Replay",
+    descZh: "对多实体时序面板执行受约束分槽轨迹回放",
+    descEn: "Execute constrained multi-slot trajectory replay over temporal panels",
+  },
 };
 
 export function resolveOperatorTitle(
@@ -162,6 +174,10 @@ export function renderOperatorIcon(
       return <Globe className={className} />;
     case "AGENT_TASK":
       return <Bot className={className} />;
+    case "TABULAR_SCORE":
+      return <Calculator className={className} />;
+    case "PANEL_REPLAY":
+      return <GitBranch className={className} />;
   }
 }
 
