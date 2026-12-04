@@ -2436,6 +2436,13 @@ where
                 continue;
             }
 
+            if rel_path.to_ascii_lowercase().ends_with(".json") {
+                let target_name = planned.map_or_else(|| key.clone(), |p| p.target_name.clone());
+                self.apply_json_export_descriptor(session, &rel_path, map_key, target_name)
+                    .await?;
+                continue;
+            }
+
             let src_file = safe_pack_file(&session.pack_dir, &rel_path)?;
             let raw_bytes = std::fs::read(&src_file).map_err(|err| {
                 AppError::Config(format!("read export template '{rel_path}' failed: {err}"))
@@ -2493,6 +2500,42 @@ where
             self.save_checkpoint(session).await?;
         }
         Ok(())
+    }
+
+    async fn apply_json_export_descriptor(
+        &self,
+        session: &mut ApplySession,
+        rel_path: &str,
+        map_key: String,
+        target_name: String,
+    ) -> Result<(), AppError> {
+        let mut val = read_pack_json(&session.pack_dir, rel_path)?;
+        resolve_json_refs(&mut val, None, &session.object_map)?;
+        let raw_bytes = serde_json::to_vec_pretty(&val)
+            .map_err(|err| AppError::Config(format!("serialize '{rel_path}' failed: {err}")))?;
+        let sha256 = sha256_bytes_hex(&raw_bytes);
+        let tpl_id = Uuid::new_v4();
+        let dst_dir = self
+            .data_root
+            .join("export_templates")
+            .join(&session.tenant_id);
+        tokio::fs::create_dir_all(&dst_dir).await.map_err(|err| {
+            AppError::Config(format!("create export_templates dir failed: {err}"))
+        })?;
+        let dst_path = dst_dir.join(format!("{tpl_id}.json"));
+        tokio::fs::write(&dst_path, &raw_bytes)
+            .await
+            .map_err(|err| AppError::Config(format!("write export descriptor failed: {err}")))?;
+        session.object_map.insert(
+            map_key,
+            TemplateCreatedObject {
+                id: tpl_id.to_string(),
+                category: String::from("export_template"),
+                target_name,
+                content_hash: sha256,
+            },
+        );
+        self.save_checkpoint(session).await
     }
 
     async fn apply_work_item_step(&self, session: &mut ApplySession) -> Result<(), AppError> {
@@ -2580,7 +2623,17 @@ where
                     continue;
                 };
                 match self.store.get_export_template(tenant_id, tpl_id).await? {
-                    None => deleted.push(map_key.clone()),
+                    None => {
+                        let json_path = self
+                            .data_root
+                            .join("export_templates")
+                            .join(tenant_id)
+                            .join(format!("{tpl_id}.json"));
+                        if let Err(err) = tokio::fs::remove_file(&json_path).await {
+                            tracing::debug!(path = %json_path.display(), error = %err, "json export descriptor already absent");
+                        }
+                        deleted.push(map_key.clone());
+                    }
                     Some(tpl) if canonical_export_template_hash(&tpl) == obj.content_hash => {
                         if let Some(removed) =
                             self.store.delete_export_template(tenant_id, tpl_id).await?
