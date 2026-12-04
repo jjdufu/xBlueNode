@@ -423,6 +423,15 @@ export const ImpactGraphG6Surface = forwardRef<
       const g = graphRef.current;
       if (cancelled || !g) return;
       try {
+        g.updateNodeData(
+          cardModels.map((c) => ({
+            id: c.nodeId,
+            data: {
+              cardId: c.nodeId,
+              rev: `${c.dimmed}:${c.selected}:${c.onPath}:${c.simulatedValueText}`,
+            },
+          }))
+        );
         g.updateEdgeData(edgeStyles);
         await g.draw();
       } catch {
