@@ -1,0 +1,30 @@
+{
+  "key": "daily_digest_pdf",
+  "name": "daily_digest_pdf",
+  "title": "A股时点多因子复盘与12格分槽模拟盘后双页摘要",
+  "export_format": "PDF",
+  "page_size": "A4",
+  "orientation": "portrait",
+  "target_pages": 2,
+  "sections": [
+    {
+      "page": 1,
+      "section_key": "regime_and_sector_overview",
+      "title": "第一页：市场六状态温度计、二级行业大单轮动与零幻觉复盘简评",
+      "blocks": [
+        "eq_regime_series",
+        "sector_catalog",
+        "eq_daily_brief"
+      ]
+    },
+    {
+      "page": 2,
+      "section_key": "candidates_and_slot_replay",
+      "title": "第二页：21行业合格池200分双栏入选名单、右侧突破跟踪与12格×5步三重基准净值",
+      "blocks": [
+        "eq_scored_candidates",
+        "eq_replay_series"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+{
+  "rules": [
+    {
+      "name": "eq_regime_stress_halt_alert",
+      "description": "市场阶段脆弱度指数突破45分时触发新开仓事前熔断预警",
+      "scope_kind": "METRIC",
+      "target": {
+        "type_name": "MarketRegimeNode",
+        "metric": "regime_stress_index"
+      },
+      "condition": {
+        "kind": "THRESHOLD",
+        "op": "GTE",
+        "value": 45.0,
+        "for_minutes": 0
+      },
+      "severity": "CRITICAL",
+      "title_template": "市场阶段熔断预警：{{node.title}}",
+      "body_template": "全局状态节点 {{node.title}} 当前脆弱度指数达 {{value}}，突破 {{threshold}} 警戒线，当晚暂停新开槽位。",
+      "cooldown_minutes": 60,
+      "resolve_after_minutes": 30,
+      "channel_ids": [],
+      "escalation_channel_ids": [],
+      "enabled": true
+    },
+    {
+      "name": "eq_sector_outflow_pressure_alert",
+      "description": "二级行业景气综合热度跌破-12分时提示主力资金持续流出与上游冲击",
+      "scope_kind": "METRIC",
+      "target": {
+        "type_name": "IndustrySector",
+        "metric": "sector_heat_score"
+      },
+      "condition": {
+        "kind": "THRESHOLD",
+        "op": "LTE",
+        "value": -12.0,
+        "for_minutes": 0
+      },
+      "severity": "WARN",
+      "title_template": "行业景气回落提示：{{node.title}}",
+      "body_template": "二级行业 {{node.title}} 综合热度降至 {{value}}，低于 {{threshold}} 观察阈值。",
+      "cooldown_minutes": 60,
+      "resolve_after_minutes": 30,
+      "channel_ids": [],
+      "escalation_channel_ids": [],
+      "enabled": true
+    },
+    {
+      "name": "eq_security_position_exposure_alert",
+      "description": "单只证券实盘持仓市值超过80,000元时提示单票仓位上限复核",
+      "scope_kind": "METRIC",
+      "target": {
+        "type_name": "ListedSecurity",
+        "metric": "position_market_value"
+      },
+      "condition": {
+        "kind": "THRESHOLD",
+        "op": "GT",
+        "value": 80000.0,
+        "for_minutes": 0
+      },
+      "severity": "WARN",
+      "title_template": "单票持仓超限提示：{{node.title}}",
+      "body_template": "证券标的 {{node.title}} 实盘持仓市值达 {{value}} 元，超过 {{threshold}} 元单槽位风控线。",
+      "cooldown_minutes": 60,
+      "resolve_after_minutes": 30,
+      "channel_ids": [],
+      "escalation_channel_ids": [],
+      "enabled": true
+    },
+    {
+      "name": "eq_portfolio_concentration_alert",
+      "description": "账户集中度风险分超过55分时触发前三大持仓分散度预警",
+      "scope_kind": "METRIC",
+      "target": {
+        "type_name": "PortfolioAccount",
+        "metric": "concentration_risk_score"
+      },
+      "condition": {
+        "kind": "THRESHOLD",
+        "op": "GTE",
+        "value": 55.0,
+        "for_minutes": 0
+      },
+      "severity": "WARN",
+      "title_template": "账户持仓集中度偏高：{{node.title}}",
+      "body_template": "资金账户 {{node.title}} 集中度风险分为 {{value}}，高于 {{threshold}} 风控上限。",
+      "cooldown_minutes": 60,
+      "resolve_after_minutes": 30,
+      "channel_ids": [],
+      "escalation_channel_ids": [],
+      "enabled": true
+    }
+  ]
+}

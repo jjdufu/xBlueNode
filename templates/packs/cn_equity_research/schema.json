@@ -1,0 +1,952 @@
+{
+  "node_types": [
+    {
+      "name": "MarketRegimeNode",
+      "display_name": "市场全局状态",
+      "description": "汇聚全市场均线广度、量能偏离、炸板率与两融动量的六状态离散温度计节点",
+      "icon": "activity",
+      "color": "#2563eb",
+      "title_template": "{prop.regime_label}",
+      "domain_group": "宏观温度域",
+      "semantic_layer_tier": "CUBE_ROLLUP",
+      "maturity": "CONFIRMED",
+      "properties": [
+        {
+          "name": "regime_code",
+          "display_name": "状态编码",
+          "description": "六状态离散编码（STRONG_SURGE / MILD_RECOVERY / SURGE_CAUTIOUS / WEAK_HIGH_VOL / WEAK_LOW_VOL / NEUTRAL_STANDBY）",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "regime_label",
+          "display_name": "市场阶段",
+          "description": "市场阶段中文名称（放量偏强 / 温和回暖 / 放量谨慎 / 弱势放量 / 弱势缩量 / 中性观望）",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "trade_date",
+          "display_name": "交易日期",
+          "description": "最新状态判定所属交易日",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "allow_new_entries",
+          "display_name": "允许新开仓",
+          "description": "当前市场阶段是否允许错期分槽账本新开仓位",
+          "data_type": "BOOLEAN",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "ma20_above_ratio",
+          "display_name": "站上20日线占比",
+          "description": "全市场收盘价位于20日均线上方的标的占比",
+          "unit": "ratio",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "turnover_vs_ma20",
+          "display_name": "成交额20日均比",
+          "description": "全市场当日成交额相对近20日均额的比值",
+          "unit": "x",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "margin_20d_roc",
+          "display_name": "两融余额20日变化率",
+          "description": "T-1两融余额相对20个交易日前的变化率",
+          "unit": "ratio",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "broken_limit_ratio",
+          "display_name": "当日炸板率",
+          "description": "盘中触及涨停后未能封死收盘的占比",
+          "unit": "ratio",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "boundary_margin",
+          "display_name": "状态边界距离",
+          "description": "距离最近阶段切换阈值的归一化安全裕度",
+          "unit": "sigma",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "regime_stress_index",
+          "display_name": "阶段脆弱度指数",
+          "description": "融合炸板率与边界安全距离测算的市场阶段切换压力值",
+          "unit": "分",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "agg_rules": [],
+      "derived_rules": [
+        {
+          "target_metric": "regime_stress_index",
+          "expression": "max(0.0, broken_limit_ratio * 100.0 - boundary_margin * 20.0)",
+          "enabled": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "actions": [],
+      "sync_to_knowledge": true,
+      "pos_x": 100.0,
+      "pos_y": 140.0
+    },
+    {
+      "name": "IndustrySector",
+      "display_name": "二级行业板块",
+      "description": "124个二级行业节点，标注21个先进制造与硬科技核心合格池及上下游产业供给传导关系",
+      "icon": "layers",
+      "color": "#0891b2",
+      "title_template": "{prop.sector_name}",
+      "domain_group": "行业轮动域",
+      "semantic_layer_tier": "STATIC_FACT",
+      "maturity": "CONFIRMED",
+      "properties": [
+        {
+          "name": "sector_code",
+          "display_name": "行业编码",
+          "description": "二级行业唯一标准编码",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "sector_name",
+          "display_name": "行业名称",
+          "description": "二级行业中文名称",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "macro_group",
+          "display_name": "产业大类",
+          "description": "所属宏观产业链分组（科技制造 / 高端装备 / 周期材料 / 消费医药 / 金融公用）",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "in_core_pool",
+          "display_name": "核心合格池",
+          "description": "是否属于21个先进制造与科技核心合格行业池",
+          "data_type": "BOOLEAN",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "upstream_sector_code",
+          "display_name": "上游行业编码",
+          "description": "产业链直接上游原材料或核心零部件二级行业编码",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "ret_1d",
+          "display_name": "单日涨跌幅",
+          "description": "行业指数最近1个交易日涨跌幅",
+          "unit": "ratio",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "ret_20d",
+          "display_name": "20日涨跌幅",
+          "description": "行业指数近20个交易日累计涨跌幅",
+          "unit": "ratio",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "ret_60d",
+          "display_name": "60日涨跌幅",
+          "description": "行业指数近60个交易日累计涨跌幅",
+          "unit": "ratio",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "large_order_net_yi",
+          "display_name": "大单净流入额",
+          "description": "行业当日主力大单及特大单净流入金额（亿元）",
+          "unit": "亿元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "large_order_ratio",
+          "display_name": "大单净流占比",
+          "description": "行业大单净流入占行业总成交额比例",
+          "unit": "ratio",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "upstream_shock_pressure",
+          "display_name": "上游景气传导值",
+          "description": "沿SUPPLIES_DOWNSTREAM边加权汇总的上游行业20日景气传导指标",
+          "unit": "ratio",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "sector_heat_score",
+          "display_name": "行业景气综合热度",
+          "description": "融合中期动量、主力大单净流占比与上游景气传导值的综合热度分",
+          "unit": "分",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "agg_rules": [
+        {
+          "target_metric": "upstream_shock_pressure",
+          "op": "AVG",
+          "via_link_type": "SUPPLIES_DOWNSTREAM",
+          "direction": "IN",
+          "source_type_name": "IndustrySector",
+          "source_metric": "ret_20d",
+          "weight_by_link": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "derived_rules": [
+        {
+          "target_metric": "sector_heat_score",
+          "expression": "ret_20d * 100.0 + large_order_ratio * 50.0 + coalesce(upstream_shock_pressure, 0.0) * 20.0",
+          "enabled": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "actions": [],
+      "sync_to_knowledge": true,
+      "pos_x": 460.0,
+      "pos_y": 140.0
+    },
+    {
+      "name": "ListedSecurity",
+      "display_name": "证券标的",
+      "description": "覆盖全市场代表性标的与21核心合格行业成分股，承载200分体检分、右侧突破状态、自选切换与实盘成交核算",
+      "icon": "trending-up",
+      "color": "#4f46e5",
+      "title_template": "{prop.security_name}",
+      "domain_group": "标的筛选域",
+      "semantic_layer_tier": "STATIC_FACT",
+      "maturity": "CONFIRMED",
+      "properties": [
+        {
+          "name": "symbol",
+          "display_name": "证券代码",
+          "description": "交易所标准证券代码",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "security_name",
+          "display_name": "证券简称",
+          "description": "证券标准中文简称",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "sector_code",
+          "display_name": "所属行业编码",
+          "description": "所属二级行业编码",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "sector_name",
+          "display_name": "所属行业名称",
+          "description": "所属二级行业名称",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "in_core_pool",
+          "display_name": "合格行业池",
+          "description": "是否属于21个核心制造与科技二级行业池",
+          "data_type": "BOOLEAN",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "is_watched",
+          "display_name": "自选跟踪",
+          "description": "是否加入投研员重点自选观察列表",
+          "data_type": "BOOLEAN",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "is_st",
+          "display_name": "风险警示标记",
+          "description": "是否处于风险警示状态",
+          "data_type": "BOOLEAN",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "has_lockup_or_reduction_alert",
+          "display_name": "解禁减持预警",
+          "description": "是否存在近期大额限售解禁或重要股东减持预警",
+          "data_type": "BOOLEAN",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "risk_flags",
+          "display_name": "风险扫描标签",
+          "description": "风控扫描汇总标签（正常 / 风险警示 / 解禁减持）",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "breakout_state",
+          "display_name": "右侧突破状态",
+          "description": "近20日入选标的技术形态阶段（首日突破 / 连创新高 / 回踩守稳 / 盘整观察）",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "close_price",
+          "display_name": "最新收盘价",
+          "description": "最近交易日收盘价（元）",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "quality_score",
+          "display_name": "200分制体检总分",
+          "description": "8+8双栏评分卡加总裁剪后的综合质量分（0~200分）",
+          "unit": "分",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "rank_percentile",
+          "display_name": "截面排序分位",
+          "description": "60步隔离带模型与双栏评分融合后的截面百分位排名",
+          "unit": "pct",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "rsi_12",
+          "display_name": "12日强弱指标",
+          "description": "12日相对强弱指标RSI(12)",
+          "unit": "pt",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "vol_ratio",
+          "display_name": "当日量比",
+          "description": "当日成交量相对近5日均量的比值",
+          "unit": "x",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "float_mkt_cap_yi",
+          "display_name": "流通市值",
+          "description": "自由流通市值（亿元）",
+          "unit": "亿元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "held_quantity",
+          "display_name": "实盘持仓股数",
+          "description": "台账当前持有股数",
+          "unit": "股",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "avg_cost_price",
+          "display_name": "摊薄持仓成本",
+          "description": "计入佣金与印花税后的每股摊薄持仓成本",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "cum_fee_paid",
+          "display_name": "累计交易税费",
+          "description": "台账累计发生佣金与印花税总额",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "position_market_value",
+          "display_name": "持仓最新市值",
+          "description": "按最新收盘价折算的单标的实盘持仓市值",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "agg_rules": [],
+      "derived_rules": [
+        {
+          "target_metric": "position_market_value",
+          "expression": "coalesce(held_quantity, 0.0) * coalesce(close_price, 0.0)",
+          "enabled": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "actions": [
+        {
+          "name": "toggle_watchlist",
+          "display_name": "切换自选",
+          "description": "切换证券标的自选跟踪状态并即时刷新观察列表",
+          "parameters": [
+            {
+              "name": "note",
+              "display_name": "备注",
+              "data_type": "STRING",
+              "required": false,
+              "default_value": "盘后复盘标记",
+              "description": "自选跟踪备注说明"
+            }
+          ],
+          "precondition_expr": "close_price > 0 and position_market_value >= 0.0",
+          "side_effect_tier": "SELF_ONLY",
+          "mutations": [
+            {
+              "target": "self.is_watched",
+              "expression": "!coalesce(self.is_watched, false)"
+            }
+          ],
+          "required_permission": "ACTION_EXECUTE",
+          "require_approval": false,
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "record_ledger_fill",
+          "display_name": "录入实盘成交",
+          "description": "录入实盘买入或卖出成交并自动核算佣金、印花税与摊薄持仓成本",
+          "parameters": [
+            {
+              "name": "side",
+              "display_name": "买卖方向",
+              "data_type": "STRING",
+              "required": true,
+              "default_value": "BUY",
+              "description": "交易方向（BUY 或 SELL）"
+            },
+            {
+              "name": "quantity",
+              "display_name": "成交股数",
+              "data_type": "FLOAT64",
+              "required": true,
+              "default_value": 100.0,
+              "description": "成交股数（不低于100股）"
+            },
+            {
+              "name": "fill_price",
+              "display_name": "成交均价",
+              "data_type": "FLOAT64",
+              "required": true,
+              "default_value": 10.0,
+              "description": "每股实际成交均价"
+            },
+            {
+              "name": "account_name",
+              "display_name": "资金账户",
+              "data_type": "STRING",
+              "required": true,
+              "default_value": "主投研模拟户",
+              "description": "归属券商资金账户名称"
+            }
+          ],
+          "precondition_expr": "param.quantity >= 100 and param.fill_price > 0 and (param.side == 'BUY' or (param.side == 'SELL' and coalesce(held_quantity, 0.0) >= param.quantity))",
+          "side_effect_tier": "SELF_ONLY",
+          "mutations": [
+            {
+              "target": "self.held_quantity",
+              "expression": "if(param.side == 'SELL', max(0.0, coalesce(held_quantity, 0.0) - param.quantity), coalesce(held_quantity, 0.0) + param.quantity)"
+            },
+            {
+              "target": "self.avg_cost_price",
+              "expression": "if(param.side == 'SELL', if(coalesce(held_quantity, 0.0) > param.quantity, coalesce(avg_cost_price, 0.0), 0.0), (coalesce(held_quantity, 0.0) * coalesce(avg_cost_price, 0.0) + param.quantity * param.fill_price + max(5.0, param.quantity * param.fill_price * 0.00025)) / max(coalesce(held_quantity, 0.0) + param.quantity, 1.0))"
+            },
+            {
+              "target": "self.cum_fee_paid",
+              "expression": "coalesce(cum_fee_paid, 0.0) + max(5.0, param.quantity * param.fill_price * 0.00025) + if(param.side == 'SELL', param.quantity * param.fill_price * 0.0005, 0.0)"
+            }
+          ],
+          "required_permission": "ACTION_EXECUTE",
+          "require_approval": false,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "sync_to_knowledge": true,
+      "pos_x": 820.0,
+      "pos_y": 140.0
+    },
+    {
+      "name": "LedgerTradeEvent",
+      "display_name": "交易台账流水",
+      "description": "分账户实盘交割单与税费明细事件节点",
+      "icon": "file-spreadsheet",
+      "color": "#16a34a",
+      "title_template": "{prop.account_name}·{prop.symbol}",
+      "domain_group": "持仓核算域",
+      "semantic_layer_tier": "EVENT_DYNAMIC",
+      "maturity": "CONFIRMED",
+      "properties": [
+        {
+          "name": "account_name",
+          "display_name": "账户名称",
+          "description": "归属券商资金账户名称",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "symbol",
+          "display_name": "证券代码",
+          "description": "成交标的证券代码",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "side",
+          "display_name": "买卖方向",
+          "description": "成交方向（BUY / SELL）",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "trade_date",
+          "display_name": "成交日期",
+          "description": "实盘成交发生交易日",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "quantity",
+          "display_name": "成交数量",
+          "description": "单笔成交股数",
+          "unit": "股",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "fill_price",
+          "display_name": "成交价格",
+          "description": "单笔成交均价",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "gross_amount",
+          "display_name": "成交总额",
+          "description": "不含税费的单笔成交金额",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "tax_and_fee",
+          "display_name": "佣金及印花税",
+          "description": "单笔交易产生的佣金、过户费与印花税合计",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "agg_rules": [],
+      "derived_rules": [
+        {
+          "target_metric": "gross_amount",
+          "expression": "quantity * fill_price",
+          "enabled": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "actions": [],
+      "sync_to_knowledge": false,
+      "pos_x": 820.0,
+      "pos_y": 460.0
+    },
+    {
+      "name": "PortfolioAccount",
+      "display_name": "账户持仓汇总",
+      "description": "按资金账户汇总的持仓总市值、可用现金、浮动盈亏与前三大集中度风控节点",
+      "icon": "wallet",
+      "color": "#ea580c",
+      "title_template": "{prop.account_name}",
+      "domain_group": "持仓核算域",
+      "semantic_layer_tier": "CUBE_ROLLUP",
+      "maturity": "CONFIRMED",
+      "properties": [
+        {
+          "name": "account_name",
+          "display_name": "账户名称",
+          "description": "资金账户标准名称",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "broker_code",
+          "display_name": "席位标识",
+          "description": "托管席位或模拟账本编号",
+          "data_type": "STRING",
+          "kind": "ATTRIBUTE",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "total_market_value",
+          "display_name": "持仓总市值",
+          "description": "账户当前持仓证券总市值",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "cash_balance",
+          "display_name": "可用现金余额",
+          "description": "账户未占用可用资金余额",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "unrealized_pnl",
+          "display_name": "浮动盈亏",
+          "description": "账户当前持仓未实现浮动盈亏总额",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "top1_weight",
+          "display_name": "第一重仓占比",
+          "description": "单只最大持仓市值占账户总资产比例",
+          "unit": "ratio",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "top3_weight",
+          "display_name": "前三大集中度",
+          "description": "前三大重仓市值合计占账户总资产比例",
+          "unit": "ratio",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "traded_turnover_sum",
+          "display_name": "累计成交总额",
+          "description": "账户下辖交易流水成交金额汇总",
+          "unit": "元",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        },
+        {
+          "name": "concentration_risk_score",
+          "display_name": "集中度风险分",
+          "description": "结合单票上限与前三大持仓占比计算的账户集中度预警分",
+          "unit": "分",
+          "data_type": "FLOAT64",
+          "kind": "METRIC",
+          "required": false,
+          "pii_category": "NONE",
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "agg_rules": [
+        {
+          "target_metric": "traded_turnover_sum",
+          "op": "SUM",
+          "via_link_type": "BELONGS_TO_ACCOUNT",
+          "direction": "IN",
+          "source_type_name": "LedgerTradeEvent",
+          "source_metric": "gross_amount",
+          "weight_by_link": false,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "derived_rules": [
+        {
+          "target_metric": "concentration_risk_score",
+          "expression": "top1_weight * 60.0 + top3_weight * 40.0 + min(20.0, coalesce(traded_turnover_sum, 0.0) / 100000.0)",
+          "enabled": true,
+          "maturity": "CONFIRMED"
+        }
+      ],
+      "actions": [],
+      "sync_to_knowledge": true,
+      "pos_x": 100.0,
+      "pos_y": 460.0
+    }
+  ],
+  "edge_types": [
+    {
+      "name": "SUPPLIES_DOWNSTREAM",
+      "display_name": "产业链供给传导",
+      "description": "上游原材料与核心部件二级行业向中下游制造行业传导成本与景气冲击",
+      "src_type_name": "IndustrySector",
+      "dst_type_name": "IndustrySector",
+      "cardinality": "MANY_TO_MANY",
+      "impact_weight": 0.65,
+      "propagation": {
+        "mode": "UPSTREAM_SHOCK",
+        "damping": 0.65,
+        "metric": "sector_heat_score"
+      },
+      "properties": [],
+      "agg_rules": [],
+      "derived_rules": [],
+      "maturity": "CONFIRMED"
+    },
+    {
+      "name": "BELONGS_TO_SECTOR",
+      "display_name": "归属二级行业",
+      "description": "证券标的归属于特定二级行业板块",
+      "src_type_name": "ListedSecurity",
+      "dst_type_name": "IndustrySector",
+      "cardinality": "MANY_TO_ONE",
+      "impact_weight": 0.6,
+      "propagation": {
+        "damping": 0.6
+      },
+      "properties": [],
+      "agg_rules": [],
+      "derived_rules": [],
+      "maturity": "CONFIRMED"
+    },
+    {
+      "name": "RECORDS_TRADE_ON",
+      "display_name": "对应成交标的",
+      "description": "交易台账流水关联具体证券标的",
+      "src_type_name": "LedgerTradeEvent",
+      "dst_type_name": "ListedSecurity",
+      "cardinality": "MANY_TO_ONE",
+      "impact_weight": 0.5,
+      "propagation": {
+        "damping": 0.5
+      },
+      "properties": [],
+      "agg_rules": [],
+      "derived_rules": [],
+      "maturity": "CONFIRMED"
+    },
+    {
+      "name": "BELONGS_TO_ACCOUNT",
+      "display_name": "归属资金账户",
+      "description": "交易台账流水归入对应资金账户汇总",
+      "src_type_name": "LedgerTradeEvent",
+      "dst_type_name": "PortfolioAccount",
+      "cardinality": "MANY_TO_ONE",
+      "impact_weight": 0.5,
+      "propagation": {
+        "damping": 0.5
+      },
+      "properties": [],
+      "agg_rules": [],
+      "derived_rules": [],
+      "maturity": "CONFIRMED"
+    },
+    {
+      "name": "TRACKS_REGIME",
+      "display_name": "受控于市场阶段",
+      "description": "账户仓位上限与新开仓准入受全局市场阶段事前熔断约束",
+      "src_type_name": "PortfolioAccount",
+      "dst_type_name": "MarketRegimeNode",
+      "cardinality": "MANY_TO_ONE",
+      "impact_weight": 0.5,
+      "propagation": {
+        "damping": 0.5,
+        "src_metric": "concentration_risk_score",
+        "dst_metric": "regime_stress_index"
+      },
+      "properties": [],
+      "agg_rules": [],
+      "derived_rules": [],
+      "maturity": "CONFIRMED"
+    }
+  ],
+  "mappings": []
+}

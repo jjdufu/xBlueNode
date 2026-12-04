@@ -1,0 +1,49 @@
+{
+  "id": "cn_equity_research",
+  "pack_kind": "EXTENSION",
+  "subgraph_slug": "cn_equity_research",
+  "name": "A股时点多因子研究与错期分槽模拟",
+  "version": "1.0.0",
+  "industry": "量化投研 / 权益多因子",
+  "description": "默认静默可选量化研究扩展包：覆盖124二级行业传导图、21行业合格池、时点防前视财务对齐、6状态事前熔断、200分双栏体检、60步隔离带排序、12格×5步三重基准回放与零幻觉盘后简评",
+  "contents": {
+    "schema": "schema.json",
+    "datasets": [],
+    "mappings": "mappings.json",
+    "metrics": "metrics.json",
+    "rules": "rules.json",
+    "competency": "competency.json",
+    "score_models": [
+      "score_models/d60_core.json"
+    ],
+    "replays": [
+      "replays/weekly_12slot.json"
+    ],
+    "flows": [
+      "flows/post_market_daily.json"
+    ],
+    "dashboards": [
+      "dashboards/workbench.json"
+    ],
+    "agents": [
+      "agents/post_market_reviewer.json"
+    ],
+    "export_templates": [
+      "export_templates/daily_digest_pdf.json"
+    ]
+  },
+  "sha256": {
+    "README.md": "077587b1811be2673e6a55465e477ce4611f9ff230a26497a84801b8a3249911",
+    "agents/post_market_reviewer.json": "c7fd376d96a5d637b1e6454a39e91ec8399cb3b5471702dc547b124e33a80898",
+    "competency.json": "eff18875a38ae7f37c5e358a5f4cdd8c6fb7132729a44f707c0de180aec48654",
+    "dashboards/workbench.json": "5ca41b915fb085596656cd71c339bd22aef7d66bd89166839dc144ae6a8eeb15",
+    "export_templates/daily_digest_pdf.json": "c04f8b9edf541418a88f87ef023b9a84111161504af767ce737c7030e86bf61f",
+    "flows/post_market_daily.json": "7533bd0ec2189fbc2d67c7ec2356fbb0259f7d74cdeb6a7f41ab0e73d777ca70",
+    "mappings.json": "c4d883a4bb156f8618fd58719719df5df0b588070224a3001e87f851d14b377d",
+    "metrics.json": "2a8103d59a846b279e58c6473a187df89a422170b870e318ac5317e0330f8f39",
+    "replays/weekly_12slot.json": "f6aece459c5d746a616f5593c5750c49ea1920b279b35bf963a874dd2107c686",
+    "rules.json": "c611829f5bafb69f657171e836ce6815a433b9a3fd4e579d62e9006925cc2518",
+    "schema.json": "e53a66dffd0f8bd83c6c25d79dbeaa997a8d07bd4609cc6143091d9349e4ed69",
+    "score_models/d60_core.json": "5a770c2b50c2d38fbe5d4860c5b4861e6d6770af51c13572baa1a8bd6c31ca13"
+  }
+}

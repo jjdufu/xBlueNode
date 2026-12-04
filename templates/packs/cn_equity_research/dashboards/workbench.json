@@ -1,0 +1,701 @@
+{
+  "key": "workbench",
+  "name": "量化多因子复盘与分槽模拟工作台",
+  "slug": "cn-equity-workbench",
+  "description": "覆盖个股复盘、六状态市场阶段、持仓台账、三重基准历史回溯、30万分槽模拟赛马与多因子IC研究的沉浸式工作台",
+  "theme": "light",
+  "canvas": {
+    "cols": 24,
+    "row_height": 30,
+    "screen_width": 1920,
+    "screen_height": 1080,
+    "zone_layout": "FREE_GRID",
+    "compact_mode": "VERTICAL_COMPACT",
+    "view_tabs": [
+      {
+        "key": "stock_review",
+        "label_zh": "个股复盘",
+        "label_en": "Security Review",
+        "widget_ids": [
+          "w_sr_regime_kpi",
+          "w_sr_brief_table",
+          "w_sr_breakout_table",
+          "w_sr_factor_table",
+          "w_sr_watchlist_table"
+        ]
+      },
+      {
+        "key": "market_regime",
+        "label_zh": "市场阶段",
+        "label_en": "Market Regime",
+        "widget_ids": [
+          "w_mr_above_ma20_kpi",
+          "w_mr_margin_kpi",
+          "w_mr_limit_bar",
+          "w_mr_sector_table"
+        ]
+      },
+      {
+        "key": "portfolio_ledger",
+        "label_zh": "持仓台账",
+        "label_en": "Portfolio Ledger",
+        "widget_ids": [
+          "w_pl_mv_kpi",
+          "w_pl_pnl_kpi",
+          "w_pl_top3_kpi",
+          "w_pl_holdings_table",
+          "w_pl_trades_table"
+        ]
+      },
+      {
+        "key": "historical_backtest",
+        "label_zh": "历史回溯",
+        "label_en": "Historical Backtest",
+        "widget_ids": [
+          "w_hb_p50_kpi",
+          "w_hb_win_kpi",
+          "w_hb_regime_ret_table",
+          "w_hb_bench_compare_table"
+        ]
+      },
+      {
+        "key": "strategy_sim",
+        "label_zh": "策略模拟",
+        "label_en": "Strategy Replay",
+        "widget_ids": [
+          "w_ss_slots_kpi",
+          "w_ss_retain_kpi",
+          "w_ss_traj_chart",
+          "w_ss_shadow_table"
+        ]
+      },
+      {
+        "key": "factor_research",
+        "label_zh": "因子研究",
+        "label_en": "Factor Research",
+        "widget_ids": [
+          "w_fr_candidates_table",
+          "w_fr_ic_chart",
+          "w_fr_sector_alpha_table"
+        ]
+      }
+    ]
+  },
+  "widgets": [
+    {
+      "widget_kind": "KPI_CARD",
+      "title": "阶段边界距离",
+      "position": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT ROUND(boundary_margin, 4) AS value FROM eq_regime_series ORDER BY trade_date DESC LIMIT 1"
+      },
+      "encoding": { "y": "value" },
+      "options": {
+        "widget_key": "w_sr_regime_kpi",
+        "unit": "sigma",
+        "decimals": 3
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "零幻觉盘后复盘简评",
+      "position": { "x": 6, "y": 0, "w": 18, "h": 4 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT trade_date, regime_label, top_sector_name, lagging_sector_name, brief_summary, grounding_status FROM eq_daily_brief ORDER BY trade_date DESC LIMIT 5"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_sr_brief_table"
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "突破观察",
+      "position": { "x": 0, "y": 4, "w": 12, "h": 7 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT symbol, security_name, sector_name, breakout_state, ROUND(vol_ratio, 2) AS vol_ratio, ROUND(total_score, 2) AS total_score, risk_flags, attribution_json FROM eq_scored_candidates WHERE trade_date = (SELECT MAX(trade_date) FROM eq_scored_candidates) AND in_core_pool = TRUE AND NOT entry_blocked AND breakout_state IN ('首日突破', '连创新高', '回踩守稳') ORDER BY CASE breakout_state WHEN '首日突破' THEN 1 WHEN '连创新高' THEN 2 ELSE 3 END, vol_ratio DESC LIMIT 10"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_sr_breakout_table",
+        "row_inspector": {
+          "enabled": true,
+          "entity_key_column": "symbol",
+          "title_column": "security_name",
+          "score_column": "total_score",
+          "attribution_column": "attribution_json",
+          "risk_badges_field": "risk_flags",
+          "left_group": {
+            "group_key": "fundamental_valuation",
+            "title_zh": "基本面与估值",
+            "title_en": "Fundamentals & Valuation"
+          },
+          "right_group": {
+            "group_key": "technical_flow",
+            "title_zh": "量价回撤与资金流",
+            "title_en": "Technicals & Order Flow"
+          },
+          "detail_series_sql": "SELECT trade_date AS step_key, open_price AS open, high_price AS high, low_price AS low, close_price AS close, volume_lots AS volume, (breakout_state IN ('首日突破', '连创新高')) AS signal_flag FROM equity_daily_bars WHERE symbol = :entity_key ORDER BY trade_date ASC",
+          "detail_series_widget_kind": "RANGE_CANDLESTICK",
+          "series_binding": {
+            "time_field": "step_key",
+            "open_field": "open",
+            "high_field": "high",
+            "low_field": "low",
+            "close_field": "close",
+            "volume_field": "volume",
+            "signal_flag_field": "signal_flag"
+          },
+          "quick_actions": [
+            {
+              "node_type": "ListedSecurity",
+              "action_name": "toggle_watchlist",
+              "label_zh": "切换自选",
+              "label_en": "Watchlist",
+              "subgraph_slug": "cn_equity_research",
+              "input_schema": {
+                "type": "object",
+                "properties": {
+                  "note": {
+                    "type": "string",
+                    "title": "备注"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "自选跟踪",
+      "position": { "x": 12, "y": 4, "w": 12, "h": 7 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT n.node_key AS symbol, n.title AS security_name, json_extract_string(n.properties, '$.sector_name') AS sector_name, json_extract_string(n.properties, '$.breakout_state') AS breakout_state, ROUND(COALESCE(TRY_CAST(json_extract_string(n.metrics, '$.close_price') AS DOUBLE), 0.0), 2) AS close_price, ROUND(COALESCE(TRY_CAST(json_extract_string(n.metrics, '$.quality_score') AS DOUBLE), 0.0), 2) AS quality_score FROM ax.nodes n WHERE n.type_name = 'ListedSecurity' AND json_extract_string(n.properties, '$.is_watched') = 'true' ORDER BY quality_score DESC LIMIT 20"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_sr_watchlist_table"
+      },
+      "drill": [],
+      "refresh_mode": "LIVE",
+      "refresh_seconds": 30
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "因子筛选",
+      "position": { "x": 0, "y": 11, "w": 24, "h": 10 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT symbol, security_name, sector_name, ROUND(close_price, 2) AS close_price, ROUND(total_score, 2) AS total_score, ROUND(rank_score, 2) AS rank_score, ROUND(rsi_12, 2) AS rsi_12, breakout_state, risk_flags, attribution_json FROM eq_scored_candidates WHERE trade_date = (SELECT MAX(trade_date) FROM eq_scored_candidates) AND in_core_pool = TRUE AND NOT entry_blocked ORDER BY rank_score DESC, total_score DESC LIMIT 25"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_sr_factor_table",
+        "row_inspector": {
+          "enabled": true,
+          "entity_key_column": "symbol",
+          "title_column": "security_name",
+          "score_column": "total_score",
+          "attribution_column": "attribution_json",
+          "risk_badges_field": "risk_flags",
+          "left_group": {
+            "group_key": "fundamental_valuation",
+            "title_zh": "基本面与估值",
+            "title_en": "Fundamentals & Valuation"
+          },
+          "right_group": {
+            "group_key": "technical_flow",
+            "title_zh": "量价回撤与资金流",
+            "title_en": "Technicals & Order Flow"
+          },
+          "detail_series_sql": "SELECT trade_date AS step_key, open_price AS open, high_price AS high, low_price AS low, close_price AS close, volume_lots AS volume, (breakout_state IN ('首日突破', '连创新高')) AS signal_flag FROM equity_daily_bars WHERE symbol = :entity_key ORDER BY trade_date ASC",
+          "detail_series_widget_kind": "RANGE_CANDLESTICK",
+          "series_binding": {
+            "time_field": "step_key",
+            "open_field": "open",
+            "high_field": "high",
+            "low_field": "low",
+            "close_field": "close",
+            "volume_field": "volume",
+            "signal_flag_field": "signal_flag"
+          },
+          "quick_actions": [
+            {
+              "node_type": "ListedSecurity",
+              "action_name": "toggle_watchlist",
+              "label_zh": "切换自选",
+              "label_en": "Watchlist",
+              "subgraph_slug": "cn_equity_research",
+              "input_schema": {
+                "type": "object",
+                "properties": {
+                  "note": {
+                    "type": "string",
+                    "title": "备注"
+                  }
+                }
+              }
+            },
+            {
+              "node_type": "ListedSecurity",
+              "action_name": "record_ledger_fill",
+              "label_zh": "录入成交",
+              "label_en": "Record Fill",
+              "subgraph_slug": "cn_equity_research",
+              "input_schema": {
+                "type": "object",
+                "properties": {
+                  "side": {
+                    "type": "string",
+                    "title": "买卖方向",
+                    "enum": ["BUY", "SELL"]
+                  },
+                  "quantity": {
+                    "type": "number",
+                    "title": "成交股数"
+                  },
+                  "fill_price": {
+                    "type": "number",
+                    "title": "成交均价"
+                  },
+                  "account_name": {
+                    "type": "string",
+                    "title": "资金账户"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "KPI_CARD",
+      "title": "站上20日线占比",
+      "position": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT ROUND(ma20_above_ratio * 100.0, 2) AS value FROM market_regime_daily ORDER BY trade_date DESC LIMIT 1"
+      },
+      "encoding": { "y": "value" },
+      "options": {
+        "widget_key": "w_mr_above_ma20_kpi",
+        "unit": "%",
+        "decimals": 2
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "KPI_CARD",
+      "title": "状态边界安全裕度",
+      "position": { "x": 6, "y": 0, "w": 6, "h": 4 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT ROUND(boundary_margin, 4) AS value FROM eq_regime_series ORDER BY trade_date DESC LIMIT 1"
+      },
+      "encoding": { "y": "value" },
+      "options": {
+        "widget_key": "w_mr_margin_kpi",
+        "unit": "sigma",
+        "decimals": 3
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "BAR_CHART",
+      "title": "涨跌停与炸板分布",
+      "position": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT trade_date, limit_up_count, limit_down_count, broken_limit_count FROM (SELECT trade_date, limit_up_count, limit_down_count, broken_limit_count FROM market_regime_daily ORDER BY trade_date DESC LIMIT 20) sub ORDER BY trade_date ASC"
+      },
+      "encoding": {
+        "x": "trade_date",
+        "y": ["limit_up_count", "limit_down_count", "broken_limit_count"]
+      },
+      "options": {
+        "widget_key": "w_mr_limit_bar"
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "124二级行业涨跌与大单净流排行",
+      "position": { "x": 0, "y": 8, "w": 24, "h": 11 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT sector_code, sector_name, macro_group, in_core_pool, ROUND(ret_1d * 100.0, 2) AS ret_1d_pct, ROUND(ret_20d * 100.0, 2) AS ret_20d_pct, ROUND(ret_60d * 100.0, 2) AS ret_60d_pct, ROUND(large_order_net_yi, 2) AS large_order_net_yi, ROUND(large_order_ratio * 100.0, 2) AS large_order_ratio_pct FROM sector_catalog ORDER BY large_order_net_yi DESC, ret_20d DESC LIMIT 124"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_mr_sector_table"
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "KPI_CARD",
+      "title": "账户持仓总市值",
+      "position": { "x": 0, "y": 0, "w": 8, "h": 4 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT ROUND(SUM(COALESCE(TRY_CAST(json_extract_string(metrics, '$.total_market_value') AS DOUBLE), 0.0)), 2) AS value FROM ax.nodes WHERE type_name = 'PortfolioAccount'"
+      },
+      "encoding": { "y": "value" },
+      "options": {
+        "widget_key": "w_pl_mv_kpi",
+        "unit": "元",
+        "decimals": 2
+      },
+      "drill": [],
+      "refresh_mode": "LIVE",
+      "refresh_seconds": 30
+    },
+    {
+      "widget_kind": "KPI_CARD",
+      "title": "账户浮动盈亏",
+      "position": { "x": 8, "y": 0, "w": 8, "h": 4 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT ROUND(SUM(COALESCE(TRY_CAST(json_extract_string(metrics, '$.unrealized_pnl') AS DOUBLE), 0.0)), 2) AS value FROM ax.nodes WHERE type_name = 'PortfolioAccount'"
+      },
+      "encoding": { "y": "value" },
+      "options": {
+        "widget_key": "w_pl_pnl_kpi",
+        "unit": "元",
+        "decimals": 2
+      },
+      "drill": [],
+      "refresh_mode": "LIVE",
+      "refresh_seconds": 30
+    },
+    {
+      "widget_kind": "KPI_CARD",
+      "title": "前三大持仓集中度",
+      "position": { "x": 16, "y": 0, "w": 8, "h": 4 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT ROUND(MAX(COALESCE(TRY_CAST(json_extract_string(metrics, '$.top3_weight') AS DOUBLE), 0.0)) * 100.0, 2) AS value FROM ax.nodes WHERE type_name = 'PortfolioAccount'"
+      },
+      "encoding": { "y": "value" },
+      "options": {
+        "widget_key": "w_pl_top3_kpi",
+        "unit": "%",
+        "decimals": 2
+      },
+      "drill": [],
+      "refresh_mode": "LIVE",
+      "refresh_seconds": 30
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "实盘持仓明细与风险扫描",
+      "position": { "x": 0, "y": 4, "w": 14, "h": 11 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT c.symbol, c.security_name, c.sector_name, COALESCE(TRY_CAST(json_extract_string(n.metrics, '$.held_quantity') AS DOUBLE), 0.0) AS held_quantity, ROUND(COALESCE(TRY_CAST(json_extract_string(n.metrics, '$.avg_cost_price') AS DOUBLE), 0.0), 3) AS avg_cost_price, ROUND(c.close_price, 2) AS close_price, ROUND(c.total_score, 2) AS total_score, c.risk_flags, c.attribution_json FROM ax.nodes n JOIN eq_scored_candidates c ON n.node_key = c.symbol WHERE n.type_name = 'ListedSecurity' AND c.trade_date = (SELECT MAX(trade_date) FROM eq_scored_candidates) AND COALESCE(TRY_CAST(json_extract_string(n.metrics, '$.held_quantity') AS DOUBLE), 0.0) > 0 ORDER BY held_quantity * c.close_price DESC"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_pl_holdings_table",
+        "row_inspector": {
+          "enabled": true,
+          "entity_key_column": "symbol",
+          "title_column": "security_name",
+          "score_column": "total_score",
+          "attribution_column": "attribution_json",
+          "risk_badges_field": "risk_flags",
+          "left_group": {
+            "group_key": "fundamental_valuation",
+            "title_zh": "基本面与估值",
+            "title_en": "Fundamentals & Valuation"
+          },
+          "right_group": {
+            "group_key": "technical_flow",
+            "title_zh": "量价回撤与资金流",
+            "title_en": "Technicals & Order Flow"
+          },
+          "detail_series_sql": "SELECT trade_date AS step_key, open_price AS open, high_price AS high, low_price AS low, close_price AS close, volume_lots AS volume, (breakout_state IN ('首日突破', '连创新高')) AS signal_flag FROM equity_daily_bars WHERE symbol = :entity_key ORDER BY trade_date ASC",
+          "detail_series_widget_kind": "RANGE_CANDLESTICK",
+          "series_binding": {
+            "time_field": "step_key",
+            "open_field": "open",
+            "high_field": "high",
+            "low_field": "low",
+            "close_field": "close",
+            "volume_field": "volume",
+            "signal_flag_field": "signal_flag"
+          },
+          "quick_actions": [
+            {
+              "node_type": "ListedSecurity",
+              "action_name": "record_ledger_fill",
+              "label_zh": "录入成交",
+              "label_en": "Record Fill",
+              "subgraph_slug": "cn_equity_research",
+              "input_schema": {
+                "type": "object",
+                "properties": {
+                  "side": {
+                    "type": "string",
+                    "title": "买卖方向",
+                    "enum": ["BUY", "SELL"]
+                  },
+                  "quantity": {
+                    "type": "number",
+                    "title": "成交股数"
+                  },
+                  "fill_price": {
+                    "type": "number",
+                    "title": "成交均价"
+                  },
+                  "account_name": {
+                    "type": "string",
+                    "title": "资金账户"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "drill": [],
+      "refresh_mode": "LIVE",
+      "refresh_seconds": 30
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "交易台账交割流水",
+      "position": { "x": 14, "y": 4, "w": 10, "h": 11 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT json_extract_string(properties, '$.trade_date') AS trade_date, json_extract_string(properties, '$.account_name') AS account_name, json_extract_string(properties, '$.symbol') AS symbol, json_extract_string(properties, '$.side') AS side, COALESCE(TRY_CAST(json_extract_string(metrics, '$.quantity') AS DOUBLE), 0.0) AS quantity, ROUND(COALESCE(TRY_CAST(json_extract_string(metrics, '$.fill_price') AS DOUBLE), 0.0), 2) AS fill_price, ROUND(COALESCE(TRY_CAST(json_extract_string(metrics, '$.tax_and_fee') AS DOUBLE), 0.0), 2) AS tax_and_fee FROM ax.nodes WHERE type_name = 'LedgerTradeEvent' ORDER BY trade_date DESC LIMIT 25"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_pl_trades_table"
+      },
+      "drill": [],
+      "refresh_mode": "LIVE",
+      "refresh_seconds": 30
+    },
+    {
+      "widget_kind": "KPI_CARD",
+      "title": "主轨迹终端净值倍数",
+      "position": { "x": 0, "y": 0, "w": 12, "h": 4 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT ROUND(nav_multiple, 4) AS value FROM eq_replay_series ORDER BY step_index DESC LIMIT 1"
+      },
+      "encoding": { "y": "value" },
+      "options": {
+        "widget_key": "w_hb_p50_kpi",
+        "unit": "x",
+        "decimals": 3
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "KPI_CARD",
+      "title": "相对沪深300全收益超额",
+      "position": { "x": 12, "y": 0, "w": 12, "h": 4 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT ROUND(COALESCE(TRY_CAST(json_extract_string(excess_json, '$.CSI300_TR') AS DOUBLE), 0.0) * 100.0, 2) AS value FROM eq_replay_series ORDER BY step_index DESC LIMIT 1"
+      },
+      "encoding": { "y": "value" },
+      "options": {
+        "widget_key": "w_hb_win_kpi",
+        "unit": "%",
+        "decimals": 2
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "分市场阶段收益与熔断归因表",
+      "position": { "x": 0, "y": 4, "w": 12, "h": 11 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT r.regime_code, r.regime_label, COUNT(*) AS trading_days, ROUND(AVG(m.median_ret_20d) * 100.0, 2) AS avg_20d_ret_pct, SUM(CASE WHEN r.allow_new_entries THEN 0 ELSE 1 END) AS halted_days FROM eq_regime_series r LEFT JOIN market_regime_daily m ON r.trade_date = m.trade_date GROUP BY r.regime_code, r.regime_label ORDER BY trading_days DESC"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_hb_regime_ret_table"
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "多周期与三重基准对照表",
+      "position": { "x": 12, "y": 4, "w": 12, "h": 11 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT bench_key, bench_name, COUNT(*) AS trading_days, ROUND(MIN(close_level), 2) AS start_level, ROUND(MAX(close_level), 2) AS peak_level, ROUND(AVG(step_return) * 24200.0, 2) AS annualized_ret_pct FROM triple_benchmarks_daily GROUP BY bench_key, bench_name ORDER BY bench_key ASC"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_hb_bench_compare_table"
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "KPI_CARD",
+      "title": "30万账本活跃槽位数",
+      "position": { "x": 0, "y": 0, "w": 12, "h": 4 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT active_slots AS value FROM eq_replay_series ORDER BY step_index DESC LIMIT 1"
+      },
+      "encoding": { "y": "value" },
+      "options": {
+        "widget_key": "w_ss_slots_kpi",
+        "unit": "格",
+        "decimals": 0
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "KPI_CARD",
+      "title": "模拟账本期末总权益",
+      "position": { "x": 12, "y": 0, "w": 12, "h": 4 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT ROUND(equity, 2) AS value FROM eq_replay_series ORDER BY step_index DESC LIMIT 1"
+      },
+      "encoding": { "y": "value" },
+      "options": {
+        "widget_key": "w_ss_retain_kpi",
+        "unit": "元",
+        "decimals": 2
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "TRAJECTORY_DRAWDOWN",
+      "title": "12格×5步净值轨迹与水下回撤",
+      "position": { "x": 0, "y": 4, "w": 15, "h": 11 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT step_key, nav_multiple, COALESCE(TRY_CAST(json_extract_string(benchmarks_json, '$.CSI300_TR') AS DOUBLE), 1.0) AS csi300_tr, COALESCE(TRY_CAST(json_extract_string(benchmarks_json, '$.CSI1000') AS DOUBLE), 1.0) AS csi1000, COALESCE(TRY_CAST(json_extract_string(benchmarks_json, '$.CORE21_EW') AS DOUBLE), 1.0) AS core21_ew, drawdown, is_halted FROM eq_replay_series ORDER BY step_index ASC"
+      },
+      "encoding": {
+        "x": "step_key",
+        "y": ["nav_multiple"],
+        "benchmarks": ["csi300_tr", "csi1000", "core21_ew"],
+        "drawdown": "drawdown"
+      },
+      "options": {
+        "widget_key": "w_ss_traj_chart",
+        "halt_field": "is_halted"
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "固化主模型与待确认影子模型赛马对照",
+      "position": { "x": 15, "y": 4, "w": 9, "h": 11 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT model_key, display_name, maturity, embargo_steps, ROUND(rank_ic_mean, 4) AS rank_ic_mean, ROUND(top_decile_spread, 4) AS top_decile_spread, governance_note FROM eq_model_comparison ORDER BY CASE maturity WHEN 'CONFIRMED' THEN 1 ELSE 2 END"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_ss_shadow_table"
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "全参评池多因子截面透视",
+      "position": { "x": 0, "y": 0, "w": 24, "h": 8 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT symbol, security_name, sector_name, in_core_pool, ROUND(roe_ttm * 100.0, 2) AS roe_pct, ROUND(rev_yoy * 100.0, 2) AS rev_yoy_pct, ROUND(pe_sector_pct * 100.0, 1) AS pe_pct, ROUND(rsi_12, 1) AS rsi_12, ROUND(large_order_net_ratio * 100.0, 2) AS large_order_pct, ROUND(total_score, 2) AS total_score FROM eq_scored_candidates WHERE trade_date = (SELECT MAX(trade_date) FROM eq_scored_candidates) ORDER BY total_score DESC LIMIT 40"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_fr_candidates_table"
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "LINE_CHART",
+      "title": "单因子RankIC衰减曲线",
+      "position": { "x": 0, "y": 8, "w": 12, "h": 9 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT horizon_label, roe_ttm_ic, large_order_ic, composite_score_ic FROM eq_factor_ic_decay ORDER BY horizon_days ASC"
+      },
+      "encoding": {
+        "x": "horizon_label",
+        "y": ["roe_ttm_ic", "large_order_ic", "composite_score_ic"]
+      },
+      "options": {
+        "widget_key": "w_fr_ic_chart"
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    },
+    {
+      "widget_kind": "TABLE",
+      "title": "21核心合格行业滚动超额与大单强度",
+      "position": { "x": 12, "y": 8, "w": 12, "h": 9 },
+      "data_source": {
+        "kind": "SQL",
+        "sql": "SELECT sector_code, sector_name, macro_group, ROUND(ret_20d * 100.0, 2) AS ret_20d_pct, ROUND(ret_60d * 100.0, 2) AS ret_60d_pct, ROUND(large_order_net_yi, 2) AS large_order_net_yi FROM sector_catalog WHERE in_core_pool = TRUE ORDER BY ret_20d DESC"
+      },
+      "encoding": {},
+      "options": {
+        "widget_key": "w_fr_sector_alpha_table"
+      },
+      "drill": [],
+      "refresh_mode": "MANUAL",
+      "refresh_seconds": 60
+    }
+  ]
+}

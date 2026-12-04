@@ -1,0 +1,67 @@
+{
+  "key": "weekly_12slot",
+  "name": "weekly_12slot_300k",
+  "subgraph_slug": "cn_equity_research",
+  "output_series_dataset": "eq_replay_series",
+  "series_lake_table": "eq_replay_series",
+  "spec": {
+    "panel_dataset": "eq_scored_candidates",
+    "benchmark_dataset": "triple_benchmarks_daily",
+    "benchmark_keys": [
+      "CSI300_TR",
+      "CSI1000",
+      "CORE21_EW"
+    ],
+    "columns": {
+      "time_col": "trade_date",
+      "entity_col": "symbol",
+      "group_col": "sector_code",
+      "rank_score_col": "rank_score",
+      "entry_price_col": "open_price",
+      "mark_price_col": "close_price",
+      "regime_col": "regime_code",
+      "entry_blocked_col": "entry_blocked",
+      "exit_blocked_col": "exit_blocked"
+    },
+    "origin_mode": "ALL_ORIGINS",
+    "slot_count": 12,
+    "rebalance_interval_steps": 5,
+    "tenure_steps": 60,
+    "initial_budget": 300000.0,
+    "unit_quantum": 100.0,
+    "group_capacity_limit": 2,
+    "retain_top_k": 12,
+    "halt_regimes": [
+      "NEUTRAL_STANDBY"
+    ],
+    "min_backfill_remaining_steps": 10,
+    "entry_fee_bps": 2.5,
+    "exit_fee_bps": 7.5,
+    "slippage_bps": 5.0,
+    "min_fixed_cost": 5.0,
+    "steps_per_year": 242
+  },
+  "summary_json": {
+    "origin_mode": "ALL_ORIGINS",
+    "primary": {
+      "terminal_multiple": 1.24,
+      "max_drawdown": 0.068,
+      "retention_rate": 0.34,
+      "step_count": 260
+    },
+    "cohort": {
+      "origin_count": 201,
+      "terminal_multiple_mean": 1.19,
+      "terminal_multiple_p10": 1.04,
+      "terminal_multiple_p50": 1.18,
+      "terminal_multiple_p90": 1.36,
+      "max_drawdown_p50": 0.074,
+      "retention_rate": 0.34,
+      "positive_excess_win_rate": {
+        "CSI300_TR": 0.74,
+        "CSI1000": 0.71,
+        "CORE21_EW": 0.68
+      }
+    }
+  }
+}
