@@ -1492,6 +1492,24 @@ pub trait AnalyticsQueryPort: Send + Sync {
     ) -> impl Future<Output = Result<SimReplaySeriesResponse, AppError>> + Send {
         std::future::ready(Err(AppError::Unsupported("PANEL_REPLAY_UNSUPPORTED")))
     }
+
+    /// Evaluates a composite scorecard, discrete regime, and optional ranker via Sidecar `/scoring/evaluate` (`02-STEP37` §37.0 & `03-STEP38` §38.2).
+    fn evaluate_tabular_score(
+        &self,
+        _tenant_id: &str,
+        _req: &SidecarScoreEvaluateRequest,
+    ) -> impl Future<Output = Result<SidecarScoreEvaluateResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("TABULAR_SCORE_UNSUPPORTED")))
+    }
+
+    /// Trains a `PROPOSED` walk-forward ranker via Sidecar `/scoring/train` (`02-STEP37` §37.1 & `03-STEP38` §38.2).
+    fn train_tabular_ranker(
+        &self,
+        _tenant_id: &str,
+        _req: &SidecarScoreTrainRequest,
+    ) -> impl Future<Output = Result<SidecarScoreTrainResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("TABULAR_SCORE_UNSUPPORTED")))
+    }
 }
 
 /// Persistence port for `xBlueStudio` subgraphs, drafts, optimistic schema publication,

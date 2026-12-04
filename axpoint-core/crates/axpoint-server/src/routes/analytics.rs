@@ -2828,6 +2828,24 @@ impl AnalyticsQueryPort for AppState {
         }
         execute_axql_with_telemetry(self, CallerCtx::from_analytics(principal), req).await
     }
+
+    async fn evaluate_tabular_score(
+        &self,
+        tenant_id: &str,
+        req: &axpoint_domain::analytics::SidecarScoreEvaluateRequest,
+    ) -> Result<axpoint_domain::analytics::SidecarScoreEvaluateResponse, AppError> {
+        axpoint_domain::ports::SidecarPort::evaluate_tabular_score(&*self.sidecar, tenant_id, req)
+            .await
+    }
+
+    async fn train_tabular_ranker(
+        &self,
+        tenant_id: &str,
+        req: &axpoint_domain::analytics::SidecarScoreTrainRequest,
+    ) -> Result<axpoint_domain::analytics::SidecarScoreTrainResponse, AppError> {
+        axpoint_domain::ports::SidecarPort::train_tabular_ranker(&*self.sidecar, tenant_id, req)
+            .await
+    }
 }
 
 impl axpoint_domain::ports::FlowSqlMaterializePort for AppState {
