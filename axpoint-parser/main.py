@@ -99,7 +99,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="AxPoint Document & Data Parser Sidecar",
-    version="0.4.2",
+    version="0.5.0",
     lifespan=_lifespan,
 )
 app.add_middleware(InternalTokenMiddleware)
