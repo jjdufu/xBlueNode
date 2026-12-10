@@ -512,7 +512,7 @@ enum ValidatedDraftOutcome {
     Ready {
         clean_sql: String,
         explanation: String,
-        guarded: GuardedSql,
+        guarded: Box<GuardedSql>,
         repair_rounds: usize,
     },
     Clarify(LlmSqlDraft, usize),
@@ -751,7 +751,7 @@ async fn guard_and_explain_session_loop<A: AiPort>(
                     return Ok(ValidatedDraftOutcome::Ready {
                         clean_sql: current_draft.sql,
                         explanation: current_draft.explanation,
-                        guarded,
+                        guarded: Box::new(guarded),
                         repair_rounds: round,
                     });
                 }
@@ -827,7 +827,7 @@ async fn guard_and_explain_conn_loop<A: AiPort>(
                     return Ok(ValidatedDraftOutcome::Ready {
                         clean_sql: current_draft.sql,
                         explanation: current_draft.explanation,
-                        guarded,
+                        guarded: Box::new(guarded),
                         repair_rounds: round,
                     });
                 }

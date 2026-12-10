@@ -1,6 +1,6 @@
 //! Unified `xBlueView` widget execution engine (`execute_widget_data` and `execute_widget_preview`) (`10-STEP11-12` §11.2–§11.3).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use axpoint_analytics::{
@@ -338,7 +338,7 @@ async fn execute_spatial_or_aux_widget<S>(
     drill_level: usize,
 ) -> Result<WidgetDataResponse, AppError>
 where
-    S: ViewRepository + StudioRepository + ?Sized,
+    S: ViewRepository + GraphQueryPort + StudioRepository + ?Sized,
 {
     match data_source {
         WidgetDataSource::NodesGeo {
@@ -1131,6 +1131,65 @@ fn filter_node_metric_bucket_items(
     non_null
 }
 
+async fn resolve_visible_node_id_set<S>(
+    env: &WidgetExecEnv<'_, S>,
+    node_ids: &[Uuid],
+) -> Result<Option<HashSet<Uuid>>, AppError>
+where
+    S: GraphQueryPort + ?Sized,
+{
+    let Some(policy) = env.policy else {
+        return Ok(None);
+    };
+    if policy.bypass_row_policies || policy.node_types.is_empty() || node_ids.is_empty() {
+        return Ok(None);
+    }
+    let has_any_filter = policy
+        .node_types
+        .values()
+        .any(|spec| spec.pg_row_filter.is_some());
+    if !has_any_filter {
+        return Ok(None);
+    }
+    let visible = env
+        .store
+        .filter_visible_node_ids(&env.principal.tenant_id, node_ids, &policy.node_types)
+        .await?;
+    Ok(Some(visible))
+}
+
+async fn resolve_scoped_node_metric_ids<S>(
+    env: &WidgetExecEnv<'_, S>,
+    type_name: &str,
+) -> Result<Option<Vec<Uuid>>, AppError>
+where
+    S: GraphQueryPort + StudioRepository + ?Sized,
+{
+    let has_type_row_filter = env.policy.is_some_and(|pol| {
+        !pol.bypass_row_policies
+            && pol
+                .node_types
+                .get(type_name)
+                .is_some_and(|spec| spec.pg_row_filter.is_some())
+    });
+    if !has_type_row_filter {
+        return Ok(None);
+    }
+    let sub = query_best_production_subgraph(
+        env,
+        Some(type_name.to_owned()),
+        None,
+        WIDGET_MAX_ROWS_U32.min(2_000),
+    )
+    .await?;
+    let raw_ids: Vec<Uuid> = sub.nodes.iter().map(|n| n.id).collect();
+    let visible_ids: Vec<Uuid> = match resolve_visible_node_id_set(env, &raw_ids).await? {
+        Some(vis) => raw_ids.into_iter().filter(|id| vis.contains(id)).collect(),
+        None => raw_ids,
+    };
+    Ok(Some(visible_ids))
+}
+
 async fn execute_node_metric_widget<S>(
     env: &WidgetExecEnv<'_, S>,
     input: &NodeMetricInput<'_>,
@@ -1161,12 +1220,32 @@ where
         _ => WindowGroupBy::None,
     };
 
+    let columns = vec![
+        WidgetColumn {
+            name: String::from("ts"),
+            data_type: DataType::Timestamp,
+        },
+        WidgetColumn {
+            name: String::from("group_key"),
+            data_type: DataType::String,
+        },
+        WidgetColumn {
+            name: String::from("value"),
+            data_type: DataType::Float64,
+        },
+    ];
+
+    let scoped_node_ids = resolve_scoped_node_metric_ids(env, input.type_name).await?;
+    if scoped_node_ids.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(finalize_response(columns, Vec::new(), false, drill_level));
+    }
+
     let resp = env
         .store
         .query_window(
             &env.principal.tenant_id,
             WindowQuery {
-                node_ids: None,
+                node_ids: scoped_node_ids,
                 type_name: Some(input.type_name.to_owned()),
                 metric: input.metric.to_owned(),
                 from: range.from,
@@ -1188,20 +1267,6 @@ where
         HashMap::new()
     };
 
-    let columns = vec![
-        WidgetColumn {
-            name: String::from("ts"),
-            data_type: DataType::Timestamp,
-        },
-        WidgetColumn {
-            name: String::from("group_key"),
-            data_type: DataType::String,
-        },
-        WidgetColumn {
-            name: String::from("value"),
-            data_type: DataType::Float64,
-        },
-    ];
     let filtered_items =
         filter_node_metric_bucket_items(resp.items, widget_kind, parsed_group_by, encoding);
     let mut rows: Vec<Vec<serde_json::Value>> = filtered_items
@@ -1235,13 +1300,20 @@ where
     S: GraphQueryPort + StudioRepository + ?Sized,
 {
     let lim = u32::try_from(limit.unwrap_or(2_000).clamp(1, 2_000)).unwrap_or(2_000);
-    let sub = query_best_production_subgraph(
+    let mut sub = query_best_production_subgraph(
         env,
         (!type_names.is_empty()).then(|| type_names.join(",")),
         (!link_types.is_empty()).then(|| link_types.join(",")),
         lim,
     )
     .await?;
+
+    let node_ids: Vec<Uuid> = sub.nodes.iter().map(|n| n.id).collect();
+    if let Some(visible) = resolve_visible_node_id_set(env, &node_ids).await? {
+        sub.nodes.retain(|n| visible.contains(&n.id));
+        sub.links
+            .retain(|l| visible.contains(&l.src_node_id) && visible.contains(&l.dst_node_id));
+    }
 
     let columns = vec![
         col_def("record_kind", DataType::String),
@@ -1304,7 +1376,7 @@ async fn execute_alerts_widget<S>(
     drill_level: usize,
 ) -> Result<WidgetDataResponse, AppError>
 where
-    S: RulesRepository + ?Sized,
+    S: RulesRepository + GraphQueryPort + ?Sized,
 {
     let columns = vec![
         col_def("id", DataType::String),
@@ -1329,7 +1401,7 @@ where
     let want = usize::try_from(limit.unwrap_or(50).clamp(1, 500)).unwrap_or(50);
     let page_limit = u32::try_from(want).unwrap_or(50);
 
-    let (alerts, has_more) = fetch_merged_alerts(
+    let (mut alerts, has_more) = fetch_merged_alerts(
         env.store,
         &env.principal.tenant_id,
         &status_filters,
@@ -1338,6 +1410,11 @@ where
         page_limit,
     )
     .await?;
+
+    let alert_node_ids: Vec<Uuid> = alerts.iter().filter_map(|a| a.node_id).collect();
+    if let Some(visible) = resolve_visible_node_id_set(env, &alert_node_ids).await? {
+        alerts.retain(|a| a.node_id.is_none_or(|nid| visible.contains(&nid)));
+    }
 
     let mut rows: Vec<Vec<serde_json::Value>> = alerts
         .into_iter()
@@ -1445,7 +1522,7 @@ async fn execute_sim_scenarios_widget<S>(
     drill_level: usize,
 ) -> Result<WidgetDataResponse, AppError>
 where
-    S: SimRepository + ?Sized,
+    S: SimRepository + GraphQueryPort + ?Sized,
 {
     let columns = vec![
         col_def("scenario_id", DataType::String),
@@ -1469,10 +1546,14 @@ where
         else {
             continue;
         };
-        let impacts = env
+        let mut impacts = env
             .store
             .list_all_scenario_impacts(&env.principal.tenant_id, *sc_id)
             .await?;
+        let impact_node_ids: Vec<Uuid> = impacts.iter().map(|i| i.node_id).collect();
+        if let Some(visible) = resolve_visible_node_id_set(env, &impact_node_ids).await? {
+            impacts.retain(|i| visible.contains(&i.node_id));
+        }
         for imp in impacts {
             if !metrics.is_empty() && !metrics.iter().any(|m| m == &imp.metric) {
                 continue;
@@ -1503,12 +1584,16 @@ async fn execute_nodes_geo_widget<S>(
     drill_level: usize,
 ) -> Result<WidgetDataResponse, AppError>
 where
-    S: ViewRepository + ?Sized,
+    S: ViewRepository + GraphQueryPort + ?Sized,
 {
-    let items = env
+    let mut items = env
         .store
         .query_nodes_geo(&env.principal.tenant_id, type_names, color_metric)
         .await?;
+    let raw_ids: Vec<Uuid> = items.iter().map(|r| r.node_id).collect();
+    if let Some(visible) = resolve_visible_node_id_set(env, &raw_ids).await? {
+        items.retain(|r| visible.contains(&r.node_id));
+    }
     let links = if link_types.is_empty() || items.is_empty() {
         Vec::new()
     } else {
@@ -1628,12 +1713,16 @@ async fn execute_floor_plan_widget<S>(
     drill_level: usize,
 ) -> Result<WidgetDataResponse, AppError>
 where
-    S: ViewRepository + ?Sized,
+    S: ViewRepository + GraphQueryPort + ?Sized,
 {
-    let items = env
+    let mut items = env
         .store
         .query_floor_plan_rows(&env.principal.tenant_id, asset_id, color_metric)
         .await?;
+    let raw_ids: Vec<Uuid> = items.iter().map(|r| r.node_id).collect();
+    if let Some(visible) = resolve_visible_node_id_set(env, &raw_ids).await? {
+        items.retain(|r| visible.contains(&r.node_id));
+    }
     let columns = vec![
         col_def("node_id", DataType::String),
         col_def("type_name", DataType::String),
@@ -1670,12 +1759,16 @@ async fn execute_scene3d_widget<S>(
     drill_level: usize,
 ) -> Result<WidgetDataResponse, AppError>
 where
-    S: ViewRepository + ?Sized,
+    S: ViewRepository + GraphQueryPort + ?Sized,
 {
-    let items = env
+    let mut items = env
         .store
         .query_scene3d_rows(&env.principal.tenant_id, asset_id, color_metric)
         .await?;
+    let raw_ids: Vec<Uuid> = items.iter().map(|r| r.node_id).collect();
+    if let Some(visible) = resolve_visible_node_id_set(env, &raw_ids).await? {
+        items.retain(|r| visible.contains(&r.node_id));
+    }
     let columns = vec![
         col_def("node_id", DataType::String),
         col_def("type_name", DataType::String),

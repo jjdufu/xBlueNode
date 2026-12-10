@@ -1434,6 +1434,15 @@ impl GraphQueryPort for MockStep09Store {
     ) -> impl Future<Output = Result<AlgoResultsResponse, AppError>> {
         std::future::ready(Err(AppError::NotFound("NOT_FOUND")))
     }
+
+    fn filter_visible_node_ids(
+        &self,
+        _tenant_id: &str,
+        node_ids: &[Uuid],
+        _node_type_policies: &BTreeMap<String, axpoint_domain::guard::NodeTypePolicySpec>,
+    ) -> impl Future<Output = Result<std::collections::HashSet<Uuid>, AppError>> {
+        std::future::ready(Ok(node_ids.iter().copied().collect()))
+    }
 }
 
 impl MetricStorePort for MockStep09Store {

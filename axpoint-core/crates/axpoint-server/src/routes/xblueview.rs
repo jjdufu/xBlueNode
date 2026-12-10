@@ -27,8 +27,8 @@ use axpoint_domain::view::{
     PinChartToDashboardRequest, PinChartToDashboardResponse, PutFloorPlacementsRequest,
     PutScene3dBindingsRequest, SaveChartRequest, SavedChartRecord, Scene3dBindingRecord,
     UpdateDashboardRequest, UpdateLayoutRequest, UpdateSavedChartRequest, UpdateWidgetRecordParams,
-    UpdateWidgetRequest, ViewEvent, WidgetDataRequest, WidgetDataResponse, WidgetPreviewRequest,
-    WidgetRecord,
+    UpdateWidgetRequest, ViewEvent, WidgetActionType, WidgetDataRequest, WidgetDataResponse,
+    WidgetDataSource, WidgetPreviewRequest, WidgetRecord,
 };
 use axpoint_security::AuthPrincipal;
 use axpoint_server::view::action::invoke_widget_action;
@@ -797,6 +797,7 @@ async fn widget_preview_handler(
 
 async fn invoke_widget_action_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     principal: AuthPrincipal,
     ApiPath(widget_id): ApiPath<Uuid>,
     ApiJson(req): ApiJson<InvokeWidgetActionRequest>,
@@ -804,7 +805,76 @@ async fn invoke_widget_action_handler(
     if principal.token_kind == TokenKind::Share {
         return Err(HttpError(AppError::Forbidden("PERMISSION_DENIED")));
     }
+    principal.enforce_no_prod_mutation()?;
     principal.require(Permission::FlowRun)?;
+
+    let widget = state
+        .store
+        .get_widget(&principal.tenant_id, widget_id)
+        .await?
+        .ok_or(AppError::NotFound("WIDGET_NOT_FOUND"))?;
+    let client_ip = crate::routes::auth::extract_client_ip(&headers);
+    let _ = axpoint_server::policy::authorize_resource_for_store(
+        &state.store,
+        &state.cedar,
+        &principal,
+        Permission::DataRead,
+        axpoint_domain::guard::GrantResourceKind::Dashboard,
+        &widget.dashboard_id.to_string(),
+        &client_ip,
+    )
+    .await?;
+
+    if let WidgetDataSource::Action {
+        action_type,
+        flow_id,
+        node_id,
+        ..
+    } = &widget.data_source
+    {
+        match action_type {
+            WidgetActionType::RunFlow => {
+                if flow_id.is_some() {
+                    let _ = axpoint_server::policy::authorize_resource_for_store(
+                        &state.store,
+                        &state.cedar,
+                        &principal,
+                        Permission::FlowRun,
+                        axpoint_domain::guard::GrantResourceKind::Dashboard,
+                        &widget.dashboard_id.to_string(),
+                        &client_ip,
+                    )
+                    .await?;
+                }
+            }
+            WidgetActionType::WriteNode => {
+                if let Some(target_nid) = req.target_node_id.or(*node_id) {
+                    let policy = axpoint_server::policy::build_policy_context_for_store(
+                        &state.store,
+                        &state.cedar,
+                        &principal,
+                        false,
+                        &client_ip,
+                    )
+                    .await?;
+                    if !policy.bypass_row_policies && !policy.node_types.is_empty() {
+                        let visible = state
+                            .store
+                            .filter_visible_node_ids(
+                                &principal.tenant_id,
+                                &[target_nid],
+                                &policy.node_types,
+                            )
+                            .await?;
+                        if !visible.contains(&target_nid) {
+                            return Err(HttpError(AppError::NotFound("NODE_NOT_FOUND")));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let resp =
         invoke_widget_action(&state.store, &state.view.cache, &principal, widget_id, req).await?;
     Ok(Json(resp))

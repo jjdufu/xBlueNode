@@ -320,10 +320,17 @@ pub async fn get_public_share<S>(
     meta: &ShareRequestMeta,
 ) -> Result<SharePublicResponse, AppError>
 where
-    S: ViewRepository + CredentialStore + SimRepository + ?Sized,
+    S: ViewRepository
+        + CredentialStore
+        + GuardRepository
+        + DatasetRepository
+        + StudioRepository
+        + GraphQueryPort
+        + SimRepository
+        + ?Sized,
 {
     env.limiters.check_access_ip(&meta.client_ip)?;
-    let (share, _creator) = resolve_active_share(env.store, raw_token).await?;
+    let (share, creator) = resolve_active_share(env.store, raw_token).await?;
 
     if share.password_hash.is_some()
         && !verify_share_session(env.keyring, meta.share_session.as_deref(), share.share_id)
@@ -350,16 +357,25 @@ where
     }
 
     emit_share_access_audit(env.audit, &share, meta).await;
-    load_public_target_payload(env.store, share).await
+    load_public_target_payload(env, share, &creator, &meta.client_ip).await
 }
 
 async fn load_public_target_payload<S>(
-    store: &S,
+    env: &PublicShareEnv<'_, S>,
     share: ResolvedShare,
+    creator: &AuthPrincipal,
+    client_ip: &str,
 ) -> Result<SharePublicResponse, AppError>
 where
-    S: ViewRepository + SimRepository + ?Sized,
+    S: ViewRepository
+        + GuardRepository
+        + DatasetRepository
+        + StudioRepository
+        + GraphQueryPort
+        + SimRepository
+        + ?Sized,
 {
+    let store = env.store;
     let mut dashboard = None;
     let mut export_file = None;
     let mut scenario = None;
@@ -392,10 +408,25 @@ where
             });
         }
         ShareTargetKind::Scenario => {
-            let sc = store
+            let mut sc = store
                 .get_scenario(&share.tenant_id, share.target_id)
                 .await?
                 .ok_or(AppError::NotFound("SHARE_NOT_FOUND"))?;
+            if let Some(ref mut summary) = sc.result
+                && !summary.top_impacts.is_empty()
+            {
+                let policy = crate::policy::build_policy_context_for_store(
+                    store, env.cedar, creator, false, client_ip,
+                )
+                .await?;
+                if !policy.bypass_row_policies && !policy.node_types.is_empty() {
+                    let ids: Vec<Uuid> = summary.top_impacts.iter().map(|i| i.node_id).collect();
+                    let visible = store
+                        .filter_visible_node_ids(&share.tenant_id, &ids, &policy.node_types)
+                        .await?;
+                    summary.top_impacts.retain(|i| visible.contains(&i.node_id));
+                }
+            }
             let val = serde_json::to_value(sc)
                 .map_err(|err| AppError::Config(format!("serialize scenario failed: {err}")))?;
             scenario = Some(val);

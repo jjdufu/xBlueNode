@@ -949,6 +949,29 @@ async fn mcp_axbuilder_sandbox_pii_masking_and_agent_publish_guard() -> Result<(
     let dumped = run_val.to_string();
     assert!(!dumped.contains("13812345678"));
     assert!(dumped.contains("138****5678"));
+
+    let non_builder_err = stack
+        .mcp_hub
+        .handle_post(
+            &builder_pat,
+            Some(&sid),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_knowledge",
+                    "arguments": { "query": "warehouse" }
+                }
+            }),
+            "127.0.0.1",
+            "tr-sbx3",
+        )
+        .await;
+    assert!(matches!(
+        non_builder_err,
+        Err(AppError::Forbidden("BUILDER_TOKEN_PROD_FORBIDDEN"))
+    ));
     Ok(())
 }
 

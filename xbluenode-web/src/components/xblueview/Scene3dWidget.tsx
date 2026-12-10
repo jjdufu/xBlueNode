@@ -473,12 +473,33 @@ export function Scene3dWidget({
               thresholdsRef.current,
               "#2563eb"
             ),
-            x: (tmpVec.x * 0.5 + 0.5) * cw,
-            y: (-tmpVec.y * 0.5 + 0.5) * ch,
+            x: Math.round((tmpVec.x * 0.5 + 0.5) * cw * 2) / 2,
+            y: Math.round((-tmpVec.y * 0.5 + 0.5) * ch * 2) / 2,
             visible,
           });
         }
-        setLabels(nextLabels);
+        setLabels((prev) => {
+          if (
+            prev.length === nextLabels.length &&
+            prev.every((p, idx) => {
+              const n = nextLabels[idx];
+              return (
+                n !== undefined &&
+                p.nodeId === n.nodeId &&
+                p.title === n.title &&
+                p.metricValue === n.metricValue &&
+                p.openAlerts === n.openAlerts &&
+                p.color === n.color &&
+                p.x === n.x &&
+                p.y === n.y &&
+                p.visible === n.visible
+              );
+            })
+          ) {
+            return prev;
+          }
+          return nextLabels;
+        });
       }
     };
 

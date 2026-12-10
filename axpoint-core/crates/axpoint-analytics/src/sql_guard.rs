@@ -422,6 +422,8 @@ pub struct GuardedSql {
     pub referenced_live_connections: Vec<String>,
     /// `true` when SQL-level `PolicyContext` column/row governance was evaluated during rewrite.
     pub sql_policy_applied: bool,
+    /// Dataset UUIDs whose `DatasetPolicySpec` column policies were evaluated during SQL rewrite.
+    pub sql_policy_datasets: HashSet<Uuid>,
     /// Lowercased column names masked directly inside `DuckDB` SQL via `ax_mask_*` UDFs.
     pub sql_masked_columns: HashSet<String>,
 }
@@ -574,6 +576,7 @@ fn guard_with_unclamped_ceiling(
         uses_platform_views: visitor.uses_platform_views,
         referenced_live_connections: visitor.referenced_live_connections,
         sql_policy_applied: visitor.sql_policy_applied,
+        sql_policy_datasets: visitor.sql_policy_datasets,
         sql_masked_columns: visitor.sql_masked_columns,
     })
 }
@@ -670,6 +673,7 @@ pub fn guard_for_materialize(sql: &str, catalog: &TenantCatalog) -> Result<Guard
         uses_platform_views: false,
         referenced_live_connections: Vec::new(),
         sql_policy_applied: false,
+        sql_policy_datasets: HashSet::new(),
         sql_masked_columns: HashSet::new(),
     })
 }
@@ -1073,6 +1077,7 @@ struct GuardVisitor<'a> {
     referenced_live_connections: Vec<String>,
     referenced_live_set: HashSet<String>,
     sql_policy_applied: bool,
+    sql_policy_datasets: HashSet<Uuid>,
     sql_masked_columns: HashSet<String>,
 }
 
@@ -1100,6 +1105,7 @@ impl<'a> GuardVisitor<'a> {
             referenced_live_connections: Vec::new(),
             referenced_live_set: HashSet::new(),
             sql_policy_applied: false,
+            sql_policy_datasets: HashSet::new(),
             sql_masked_columns: HashSet::new(),
         }
     }
@@ -1185,6 +1191,7 @@ impl<'a> GuardVisitor<'a> {
             return PendingTableRewrite::None;
         };
         self.sql_policy_applied = true;
+        self.sql_policy_datasets.insert(ds.id);
 
         let row_filter = if pol.bypass_row_policies {
             None

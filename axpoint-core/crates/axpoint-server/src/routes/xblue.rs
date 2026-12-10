@@ -2873,31 +2873,68 @@ async fn query_subgraph_handler(
 
 async fn run_algorithm_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     principal: AuthPrincipal,
     ApiPath(algo_raw): ApiPath<String>,
     ApiJson(req): ApiJson<AlgoRunRequest>,
 ) -> Result<Json<AlgoRunResponse>, HttpError> {
+    principal.enforce_no_prod_mutation()?;
     principal.require(Permission::DataRead)?;
     let algo = GraphAlgo::from_str(algo_raw.trim())?;
-    let resp = state
+    let mut resp = state
         .store
         .run_algorithm(&principal.tenant_id, algo, req)
         .await?;
+    let client_ip = crate::routes::auth::extract_client_ip(&headers);
+    let policy = axpoint_server::policy::build_policy_context_for_store(
+        &state.store,
+        &state.cedar,
+        &principal,
+        false,
+        &client_ip,
+    )
+    .await?;
+    if !policy.bypass_row_policies && !policy.node_types.is_empty() && !resp.top.is_empty() {
+        let ids: Vec<Uuid> = resp.top.iter().map(|e| e.node_id).collect();
+        let visible = state
+            .store
+            .filter_visible_node_ids(&principal.tenant_id, &ids, &policy.node_types)
+            .await?;
+        resp.top.retain(|e| visible.contains(&e.node_id));
+    }
     Ok(Json(resp))
 }
 
 async fn list_algorithm_results_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     principal: AuthPrincipal,
     ApiPath(algo_raw): ApiPath<String>,
     ApiQuery(query): ApiQuery<AlgoResultsQuery>,
 ) -> Result<Json<AlgoResultsResponse>, HttpError> {
     principal.require(Permission::DataRead)?;
     let algo = GraphAlgo::from_str(algo_raw.trim())?;
-    let resp = state
+    let mut resp = state
         .store
         .list_algorithm_results(&principal.tenant_id, algo, query)
         .await?;
+    let client_ip = crate::routes::auth::extract_client_ip(&headers);
+    let policy = axpoint_server::policy::build_policy_context_for_store(
+        &state.store,
+        &state.cedar,
+        &principal,
+        false,
+        &client_ip,
+    )
+    .await?;
+    if !policy.bypass_row_policies && !policy.node_types.is_empty() && !resp.items.is_empty() {
+        let ids: Vec<Uuid> = resp.items.iter().map(|r| r.node_id).collect();
+        let visible = state
+            .store
+            .filter_visible_node_ids(&principal.tenant_id, &ids, &policy.node_types)
+            .await?;
+        resp.items.retain(|r| visible.contains(&r.node_id));
+    }
     Ok(Json(resp))
 }
 

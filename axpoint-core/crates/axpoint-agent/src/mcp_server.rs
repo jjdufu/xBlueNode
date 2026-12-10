@@ -563,6 +563,10 @@ where
             return Ok(Some(out));
         }
 
+        if principal.token_profile == axpoint_domain::enums::TokenProfile::Builder {
+            return Err(AppError::Forbidden("BUILDER_TOKEN_PROD_FORBIDDEN"));
+        }
+
         if tool_name.starts_with("action_")
             && let Some(out) = self
                 .try_execute_object_action_mcp(principal, tool_name, &arguments, meta)

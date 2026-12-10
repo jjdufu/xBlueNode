@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use axpoint_domain::enums::{JobKind, OutboxTopic, PiiCategory};
+use axpoint_domain::enums::{JobKind, MaskRule, OutboxTopic, PiiCategory};
 use axpoint_domain::graph::normalize_name;
 use axpoint_domain::platform::{NewJob, NewOutboxEvent};
 use axpoint_domain::ports::TextEmbedderPort;
@@ -385,10 +385,17 @@ fn render_node_dossier_markdown(
         }
         let spec_opt = prop_specs.get(k.as_str()).copied();
         let label = spec_opt.map_or(k.as_str(), |p| p.display_name.as_str());
-        let rendered_val = if spec_opt.is_some_and(|p| p.pii_category == PiiCategory::Secret) {
-            String::from("[REDACTED]")
-        } else {
-            format_json_cell(v)
+        let rendered_val = match spec_opt.map(|p| p.pii_category) {
+            Some(PiiCategory::Secret) => String::from("[REDACTED]"),
+            Some(cat) if cat != PiiCategory::None => {
+                let raw_cell = format_json_cell(v);
+                axpoint_security::masking::apply_mask_rule(
+                    MaskRule::from_pii_category(cat),
+                    &raw_cell,
+                    &[0_u8; 32],
+                )
+            }
+            _ => format_json_cell(v),
         };
         let _fmt_ok = writeln!(md, "| {label} | `{k}` | {rendered_val} |");
         attr_count = attr_count.saturating_add(1);
@@ -931,11 +938,34 @@ mod tests {
     use axpoint_domain::enums::DataType;
     use chrono::Utc;
 
+    fn make_test_attr(name: &str, display_name: &str, pii_category: PiiCategory) -> PropertySpec {
+        PropertySpec {
+            name: String::from(name),
+            display_name: String::from(display_name),
+            description: String::new(),
+            unit: None,
+            data_type: DataType::String,
+            kind: PropertyKind::Attribute,
+            required: false,
+            pii_category,
+            allowed_values: None,
+            maturity: axpoint_domain::enums::DesignMaturity::Confirmed,
+        }
+    }
+
     #[test]
     fn knowledge_sync_renders_dossier_and_redacts_secret_properties() {
         let mut props = serde_json::Map::new();
         props.insert(String::from("city"), serde_json::json!("苏州"));
         props.insert(String::from("api_secret"), serde_json::json!("s3cr3t"));
+        props.insert(
+            String::from("contact_phone"),
+            serde_json::json!("13812345678"),
+        );
+        props.insert(
+            String::from("contact_email"),
+            serde_json::json!("alice@example.com"),
+        );
 
         let node = BlueNode {
             id: Uuid::new_v4(),
@@ -961,30 +991,10 @@ mod tests {
             color: String::from("#2563eb"),
             title_template: String::from("{node_key}"),
             properties: vec![
-                PropertySpec {
-                    name: String::from("city"),
-                    display_name: String::from("城市"),
-                    description: String::new(),
-                    unit: None,
-                    data_type: DataType::String,
-                    kind: PropertyKind::Attribute,
-                    required: false,
-                    pii_category: PiiCategory::None,
-                    allowed_values: None,
-                    maturity: axpoint_domain::enums::DesignMaturity::Confirmed,
-                },
-                PropertySpec {
-                    name: String::from("api_secret"),
-                    display_name: String::from("密钥"),
-                    description: String::new(),
-                    unit: None,
-                    data_type: DataType::String,
-                    kind: PropertyKind::Attribute,
-                    required: false,
-                    pii_category: PiiCategory::Secret,
-                    allowed_values: None,
-                    maturity: axpoint_domain::enums::DesignMaturity::Confirmed,
-                },
+                make_test_attr("city", "城市", PiiCategory::None),
+                make_test_attr("api_secret", "密钥", PiiCategory::Secret),
+                make_test_attr("contact_phone", "联系电话", PiiCategory::Phone),
+                make_test_attr("contact_email", "邮箱", PiiCategory::Email),
             ],
             agg_rules: Vec::new(),
             derived_rules: Vec::new(),
@@ -1002,6 +1012,9 @@ mod tests {
         assert!(md.contains("苏州"));
         assert!(!md.contains("s3cr3t"));
         assert!(md.contains("[REDACTED]"));
+        assert!(!md.contains("13812345678"));
+        assert!(md.contains("138****5678"));
+        assert!(!md.contains("alice@example.com"));
 
         let types = vec![(String::from("Warehouse"), String::from("仓库"))];
         assert_eq!(

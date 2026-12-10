@@ -729,6 +729,7 @@ impl TenantDb {
             uses_platform_views: false,
             referenced_live_connections: Vec::new(),
             sql_policy_applied: false,
+            sql_policy_datasets: HashSet::new(),
             sql_masked_columns: HashSet::new(),
         };
 

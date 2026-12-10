@@ -1,6 +1,6 @@
 //! Pure port traits decoupling domain consumers from concrete storage and AI adapters.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 
 use uuid::Uuid;
@@ -74,12 +74,12 @@ use crate::guard::{
     AuditLogEntry, AuditQueryFilter, AuditStatsResponse, AuditVerifyQuery, AuditVerifyResponse,
     AuthSource, CedarPolicyRecord, ColumnPolicyRecord, CreateGrantRequest, CreateGuardRoleRequest,
     CreateGuardUserRequest, DepartmentRecord, GrantRecord, GrantResourceKind,
-    GuardPrincipalProfile, GuardRoleRecord, GuardUserRecord, LoginLookupRow, OidcLoginState,
-    PatchGuardRoleRequest, PatchGuardUserRequest, PiiAnalyzeRequest, PiiAnalyzeResponse,
-    PiiAnonymizeRequest, PiiAnonymizeResponse, PolicyContext, PutCedarPolicyRequest,
-    PutColumnPolicyRequest, PutRowPolicyDefaultRequest, ResolvedSessionRow, ResourceRef,
-    RowPolicyDefaultRecord, RowPolicyRecord, SaveRowPolicyRequest, SessionSummaryRecord,
-    UpsertDepartmentRequest, UpsertOidcUserParams,
+    GuardPrincipalProfile, GuardRoleRecord, GuardUserRecord, LoginLookupRow, NodeTypePolicySpec,
+    OidcLoginState, PatchGuardRoleRequest, PatchGuardUserRequest, PiiAnalyzeRequest,
+    PiiAnalyzeResponse, PiiAnonymizeRequest, PiiAnonymizeResponse, PolicyContext,
+    PutCedarPolicyRequest, PutColumnPolicyRequest, PutRowPolicyDefaultRequest, ResolvedSessionRow,
+    ResourceRef, RowPolicyDefaultRecord, RowPolicyRecord, SaveRowPolicyRequest,
+    SessionSummaryRecord, UpsertDepartmentRequest, UpsertOidcUserParams,
 };
 use crate::im::{
     ConsumedImBindChallenge, HydratedImPrincipal, ImBindChallengePreview, ImConnectorRecord,
@@ -1152,6 +1152,15 @@ pub trait GraphQueryPort: Send + Sync {
         algo: GraphAlgo,
         query: AlgoResultsQuery,
     ) -> impl Future<Output = Result<AlgoResultsResponse, AppError>> + Send;
+
+    /// Evaluates compiled PostgreSQL row-policy predicates against `node_ids`,
+    /// returning the subset visible to the caller.
+    fn filter_visible_node_ids(
+        &self,
+        tenant_id: &str,
+        node_ids: &[Uuid],
+        node_type_policies: &BTreeMap<String, NodeTypePolicySpec>,
+    ) -> impl Future<Output = Result<HashSet<Uuid>, AppError>> + Send;
 }
 
 /// Persistence port for `AxAnalytics` semantic metrics, saved queries, history, ask turns, and transform drafts (`05-STEP04`).

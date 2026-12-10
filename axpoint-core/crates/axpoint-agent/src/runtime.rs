@@ -979,44 +979,56 @@ where
         bypassed_call_ids: &HashSet<String>,
         event_tx: Option<&mpsc::Sender<AgentEvent>>,
     ) -> Result<BatchToolOutcome, AppError> {
-        let mut ready_slice = calls;
-        let mut gated_call: Option<&ToolCallSpec> = None;
+        let mut cursor = 0_usize;
+        while cursor < calls.len() {
+            let remaining = calls.get(cursor..).unwrap_or(&[]);
+            let mut gated_offset: Option<usize> = None;
 
-        for (idx, call) in calls.iter().enumerate() {
-            if !bypassed_call_ids.contains(&call.id)
-                && ctx
-                    .spec
-                    .approval_required_tools
-                    .iter()
-                    .any(|t| t == &call.name)
-            {
-                ready_slice = calls.get(..idx).unwrap_or(&[]);
-                gated_call = Some(call);
+            for (offset, call) in remaining.iter().enumerate() {
+                if !bypassed_call_ids.contains(&call.id)
+                    && ctx
+                        .spec
+                        .approval_required_tools
+                        .iter()
+                        .any(|t| t == &call.name)
+                {
+                    gated_offset = Some(offset);
+                    break;
+                }
+            }
+
+            let Some(offset) = gated_offset else {
+                if !remaining.is_empty() {
+                    self.run_concurrent_tool_slice(ctx, table, remaining, event_tx)
+                        .await?;
+                }
                 break;
-            }
-        }
+            };
 
-        if !ready_slice.is_empty() {
-            self.run_concurrent_tool_slice(ctx, table, ready_slice, event_tx)
-                .await?;
-        }
-
-        if let Some(call) = gated_call {
-            send_event(
-                event_tx,
-                AgentEvent::ToolCall {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    arguments: call.arguments.clone(),
-                    agent_name: Some(ctx.agent_name.clone()),
-                },
-            )
-            .await;
-            if let Some(approval_id) = self.gate_on_human_approval(ctx, call, event_tx).await? {
-                return Ok(BatchToolOutcome::Paused { approval_id });
+            let ready_slice = remaining.get(..offset).unwrap_or(&[]);
+            if !ready_slice.is_empty() {
+                self.run_concurrent_tool_slice(ctx, table, ready_slice, event_tx)
+                    .await?;
             }
-            self.run_concurrent_tool_slice(ctx, table, std::slice::from_ref(call), event_tx)
-                .await?;
+
+            if let Some(call) = remaining.get(offset) {
+                send_event(
+                    event_tx,
+                    AgentEvent::ToolCall {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        arguments: call.arguments.clone(),
+                        agent_name: Some(ctx.agent_name.clone()),
+                    },
+                )
+                .await;
+                if let Some(approval_id) = self.gate_on_human_approval(ctx, call, event_tx).await? {
+                    return Ok(BatchToolOutcome::Paused { approval_id });
+                }
+                self.run_concurrent_tool_slice(ctx, table, std::slice::from_ref(call), event_tx)
+                    .await?;
+            }
+            cursor = cursor.saturating_add(offset).saturating_add(1);
         }
 
         Ok(BatchToolOutcome::AllExecuted)
@@ -1245,7 +1257,11 @@ where
             let prompt = format_sub_agent_prompt(arguments)?;
             let mut capped_spec = sub_spec.clone();
             capped_spec.max_steps = capped_spec.max_steps.clamp(1, 10);
-            capped_spec.approval_required_tools.clear();
+            for tool_name in &parent_ctx.spec.approval_required_tools {
+                if !capped_spec.approval_required_tools.contains(tool_name) {
+                    capped_spec.approval_required_tools.push(tool_name.clone());
+                }
+            }
 
             let child_ctx = LoopContext {
                 principal: parent_ctx.principal,
@@ -1326,6 +1342,17 @@ where
                 content: turn.content,
                 tool_calls: turn.tool_calls.clone(),
             });
+
+            for call in &turn.tool_calls {
+                if ctx
+                    .spec
+                    .approval_required_tools
+                    .iter()
+                    .any(|t| t == &call.name)
+                {
+                    return Err(AppError::Forbidden("PERMISSION_DENIED"));
+                }
+            }
 
             let call_ids: HashSet<String> = turn.tool_calls.iter().map(|c| c.id.clone()).collect();
             let empty_bypass = HashSet::new();

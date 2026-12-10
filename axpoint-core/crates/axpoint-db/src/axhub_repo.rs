@@ -2636,7 +2636,8 @@ async fn update_dataset_impl(
         "SELECT id, connection_id, name, display_name, description, source_kind, source_ref,
                 sync_mode, primary_key, cursor_column, cursor_value, delete_column, schema_policy,
                 lake_schema, lake_table, schema_json, schema_version, row_count, last_snapshot_id,
-                last_synced_at, schedule_cron, tags, owner_user_id, status, created_at, updated_at
+                last_synced_at, schedule_cron, continuous_stream, cdc_slot_meta, tags,
+                owner_user_id, status, created_at, updated_at
            FROM ds_datasets
           WHERE id = $1
           FOR UPDATE",

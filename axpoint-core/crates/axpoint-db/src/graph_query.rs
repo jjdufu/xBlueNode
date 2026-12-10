@@ -525,6 +525,15 @@ impl GraphQueryPort for PgStore {
 
         Ok(AlgoResultsResponse { items, next_cursor })
     }
+
+    async fn filter_visible_node_ids(
+        &self,
+        tenant_id: &str,
+        node_ids: &[Uuid],
+        node_type_policies: &BTreeMap<String, axpoint_domain::guard::NodeTypePolicySpec>,
+    ) -> Result<HashSet<Uuid>, AppError> {
+        Self::filter_visible_node_ids(self, tenant_id, node_ids, node_type_policies).await
+    }
 }
 
 struct PatternSubgraphFilter<'a> {

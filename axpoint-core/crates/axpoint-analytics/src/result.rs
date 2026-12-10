@@ -185,7 +185,32 @@ fn build_columns_and_plans(
             pii_category = lookup_wildcard_pii(field.name(), catalog, guarded);
         }
 
-        let (masked, plan) = if guarded.sql_policy_applied {
+        let dataset_sql_governed = match origin {
+            Some(OutputColumnOrigin::Direct { dataset_id, .. }) => {
+                guarded.sql_policy_datasets.contains(dataset_id)
+            }
+            Some(OutputColumnOrigin::DerivedFromPii { .. }) => {
+                !guarded.sql_policy_datasets.is_empty()
+                    && guarded.referenced_live_connections.is_empty()
+                    && guarded
+                        .referenced_datasets
+                        .iter()
+                        .all(|id| guarded.sql_policy_datasets.contains(id))
+            }
+            _ => {
+                guarded
+                    .sql_masked_columns
+                    .contains(&field.name().to_ascii_lowercase())
+                    || (!guarded.sql_policy_datasets.is_empty()
+                        && guarded.referenced_live_connections.is_empty()
+                        && guarded
+                            .referenced_datasets
+                            .iter()
+                            .all(|id| guarded.sql_policy_datasets.contains(id)))
+            }
+        };
+
+        let (masked, plan) = if dataset_sql_governed {
             let sql_masked = match origin {
                 Some(OutputColumnOrigin::Direct { column_name, .. }) => guarded
                     .sql_masked_columns
@@ -923,6 +948,62 @@ mod tests {
         };
         assert_eq!(cte_row.get("p"), Some(&json!("139****1111")));
         assert_eq!(cte_row.get("loud_p"), Some(&json!("[REDACTED]")));
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_platform_view_row_policy_keeps_fallback_dataset_pii_masking() -> Result<(), AppError> {
+        let catalog = pii_demo_catalog();
+        let mut pol = axpoint_domain::guard::PolicyContext::default();
+        pol.node_types.insert(
+            String::from("Warehouse"),
+            axpoint_domain::guard::NodeTypePolicySpec {
+                duckdb_row_filter: Some(String::from("TRUE")),
+                pg_row_filter: Some(String::from("TRUE")),
+                property_masks: BTreeMap::new(),
+            },
+        );
+        let guarded = guard(
+            "SELECT n.title, o.phone FROM ax.nodes n JOIN demo_orders o ON n.node_key = o.status",
+            &catalog,
+            &GuardOptions {
+                policy: Some(pol),
+                ..GuardOptions::default()
+            },
+        )?;
+        assert!(guarded.sql_policy_applied);
+        assert!(guarded.sql_policy_datasets.is_empty());
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("title", ArrowDataType::Utf8, true),
+            Field::new("phone", ArrowDataType::Utf8, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(StringArray::from(vec![Some("W1")])),
+                Arc::new(StringArray::from(vec![Some("13812345678")])),
+            ],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        let out = batches_to_query_result(
+            &schema,
+            &[batch],
+            ResultSerializeOptions {
+                effective_max_rows: 100,
+                sql: guarded.sql.clone(),
+                duration_ms: 1,
+                reveal_pii: false,
+                has_pii_raw_read: false,
+                catalog: &catalog,
+                guarded: &guarded,
+            },
+        )?;
+        let Some(row0) = out.result.rows.first() else {
+            return Err(AppError::bad("TEST_FAIL", "expected mixed query row"));
+        };
+        assert_eq!(row0.get("phone"), Some(&json!("138****5678")));
         Ok(())
     }
 }

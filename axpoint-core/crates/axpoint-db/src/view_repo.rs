@@ -767,15 +767,12 @@ fn validate_node_dept_abac(
     caller_dept_id: &str,
 ) -> Result<(), AppError> {
     let caller_dept = caller_dept_id.trim();
-    if caller_dept.is_empty() {
-        return Ok(());
-    }
     if let Some(node_dept) = props
         .get("dept_id")
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        && node_dept != caller_dept
+        && (caller_dept.is_empty() || node_dept != caller_dept)
     {
         return Err(AppError::Forbidden("PERMISSION_DENIED"));
     }

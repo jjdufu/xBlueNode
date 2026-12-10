@@ -1090,7 +1090,7 @@ fn extract_row_header(
                 dim,
                 col_masked_flags,
                 revealed_pii,
-                compiled.guarded.sql_policy_applied,
+                !compiled.guarded.sql_policy_datasets.is_empty(),
             );
             dim_values.push(formatted.clone());
             header.push(formatted);
@@ -1122,7 +1122,7 @@ fn extract_col_tuple(
                 dim,
                 col_masked_flags,
                 revealed_pii,
-                compiled.guarded.sql_policy_applied,
+                !compiled.guarded.sql_policy_datasets.is_empty(),
             )
         })
         .collect()
