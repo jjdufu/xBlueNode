@@ -4,7 +4,10 @@ import {
   Award,
   BarChart3,
   Code2,
+  FileSearch,
   Globe,
+  Network,
+  Play,
   Sparkles,
   TableProperties,
   Wand2,
@@ -15,6 +18,8 @@ import { MODULE_META } from "@/modules/meta";
 import {
   analyticsApi,
   type AnalyticsCatalogResponse,
+  type AxqlCompilePlan,
+  type AxqlGraphPayload,
   type CatalogDatasetNode,
   type ExplainResult,
   type MetricDef,
@@ -24,7 +29,9 @@ import {
   type QueryParamSpec,
   type SavedQuery,
 } from "@/lib/api/analytics";
+import { AxqlGraphSurface } from "@/components/analytics/AxqlGraphSurface";
 import { ChartPanel } from "@/components/analytics/ChartPanel";
+import { FederatedFacetBadge } from "@/components/analytics/FederatedFacetBadge";
 import { registerAnalyticsCopilotContext } from "@/lib/copilotBridge";
 import {
   ChartStudioPanel,
@@ -43,16 +50,48 @@ import { SqlEditor } from "@/components/analytics/SqlEditor";
 import { TransformWizard } from "@/components/analytics/TransformWizard";
 import { ResizableWorkspace } from "@/components/ui/ResizableWorkspace";
 import {
+  Button,
   Card,
+  Input,
   PageHeader,
   SegmentedControl,
+  Textarea,
 } from "@/components/ui/primitives";
 import { AxQueryPage } from "@/pages/AxQueryPage";
 
-type StudioTab = "ask" | "sql" | "chart" | "pivot" | "metrics" | "transform" | "data-api";
+type StudioTab =
+  | "ask"
+  | "sql"
+  | "axql"
+  | "chart"
+  | "pivot"
+  | "metrics"
+  | "transform"
+  | "data-api";
+
+type AxqlResultViewMode = "table" | "graph" | "split";
+
+function extractAxqlParamNames(axql: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const re = /(?:^|[^:]):([a-zA-Z_][a-zA-Z0-9_]*)|\$([a-zA-Z_][a-zA-Z0-9_]*)/g;
+  let m: RegExpExecArray | null = re.exec(axql);
+  while (m !== null) {
+    const name = m[1] ?? m[2] ?? "";
+    if (name && !seen.has(name)) {
+      seen.add(name);
+      out.push(name);
+    }
+    m = re.exec(axql);
+  }
+  return out;
+}
 
 function resolveAnalyticsTab(rawTab: string | null): StudioTab {
   const normalized = (rawTab ?? "").trim().toLowerCase();
+  if (normalized === "axql") {
+    return "axql";
+  }
   if (normalized === "ask" || normalized === "query" || normalized === "qa") {
     return "ask";
   }
@@ -135,6 +174,24 @@ export function AnalyticsStudioPage() {
     useState<ChartStudioSeed | null>(null);
   const [pinDraft, setPinDraft] = useState<PinChartDraftSpec | null>(null);
   const [dataApiSeedSql, setDataApiSeedSql] = useState<string | null>(null);
+
+  // AxQL 2.0 federated + topology state
+  const [axqlText, setAxqlText] = useState<string>(
+    "SELECT GRAPH\nFROM MATCH (a)-[r]->(b)\nLIMIT 100"
+  );
+  const [axqlSubgraph, setAxqlSubgraph] = useState<string>("main");
+  const [axqlParams, setAxqlParams] = useState<Record<string, string>>({});
+  const [axqlRunning, setAxqlRunning] = useState<boolean>(false);
+  const [axqlCompiling, setAxqlCompiling] = useState<boolean>(false);
+  const [axqlPlan, setAxqlPlan] = useState<AxqlCompilePlan | null>(null);
+  const [axqlGraph, setAxqlGraph] = useState<AxqlGraphPayload | null>(null);
+  const [axqlColumns, setAxqlColumns] = useState<QueryColumn[]>([]);
+  const [axqlRows, setAxqlRows] = useState<Record<string, unknown>[]>([]);
+  const [axqlRowCount, setAxqlRowCount] = useState<number>(0);
+  const [axqlDurationMs, setAxqlDurationMs] = useState<number | null>(null);
+  const [axqlViewMode, setAxqlViewMode] =
+    useState<AxqlResultViewMode>("split");
+  const [axqlError, setAxqlError] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveTab(resolveAnalyticsTab(tabParam));
@@ -337,10 +394,91 @@ export function AnalyticsStudioPage() {
     }
   };
 
+  const axqlParamNames = extractAxqlParamNames(axqlText);
+
+  const buildResolvedAxqlParams = (): Record<string, unknown> | undefined => {
+    if (axqlParamNames.length === 0) return undefined;
+    const out: Record<string, unknown> = {};
+    for (const key of axqlParamNames) {
+      const raw = (axqlParams[key] ?? "").trim();
+      if (raw === "true") out[key] = true;
+      else if (raw === "false") out[key] = false;
+      else if (raw !== "" && /^-?\d+(\.\d+)?$/.test(raw)) out[key] = Number(raw);
+      else out[key] = raw;
+    }
+    return out;
+  };
+
+  const handleCompileAxql = async () => {
+    if (!axqlText.trim() || axqlCompiling) return;
+    setAxqlCompiling(true);
+    setAxqlError(null);
+    try {
+      const params = buildResolvedAxqlParams();
+      const plan = await analyticsApi.compileAxql({
+        axql: axqlText,
+        ...(params ? { params } : {}),
+        ...(axqlSubgraph.trim() ? { subgraph_slug: axqlSubgraph.trim() } : {}),
+      });
+      setAxqlPlan(plan);
+    } catch (err) {
+      setAxqlError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAxqlCompiling(false);
+    }
+  };
+
+  const handleRunAxql = async () => {
+    if (!axqlText.trim() || axqlRunning) return;
+    setAxqlRunning(true);
+    setAxqlError(null);
+    try {
+      const params = buildResolvedAxqlParams();
+      const res = await analyticsApi.runAxql({
+        axql: axqlText,
+        ...(params ? { params } : {}),
+        max_rows: 200,
+        ...(axqlSubgraph.trim() ? { subgraph_slug: axqlSubgraph.trim() } : {}),
+      });
+      setAxqlPlan(res.plan ?? null);
+      setAxqlColumns(Array.isArray(res.columns) ? res.columns : []);
+      setAxqlRows(Array.isArray(res.rows) ? res.rows : []);
+      setAxqlRowCount(
+        typeof res.row_count === "number"
+          ? res.row_count
+          : Array.isArray(res.rows)
+            ? res.rows.length
+            : 0
+      );
+      setAxqlDurationMs(
+        typeof res.duration_ms === "number" ? res.duration_ms : null
+      );
+      const nextGraph =
+        res.graph &&
+        (Array.isArray(res.graph.nodes) || Array.isArray(res.graph.links))
+          ? res.graph
+          : null;
+      setAxqlGraph(nextGraph);
+      if (nextGraph && nextGraph.nodes.length > 0) {
+        setAxqlViewMode((prev) => (prev === "table" ? "split" : prev));
+      }
+    } catch (err) {
+      setAxqlError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAxqlRunning(false);
+    }
+  };
+
   const handleInsertIdentifier = (identifier: string) => {
     if (activeTab === "sql") {
       userEditedSqlRef.current = true;
       setSqlText((prev) => {
+        const trimmed = prev.trimEnd();
+        if (!trimmed) return identifier;
+        return `${trimmed} ${identifier}`;
+      });
+    } else if (activeTab === "axql") {
+      setAxqlText((prev) => {
         const trimmed = prev.trimEnd();
         if (!trimmed) return identifier;
         return `${trimmed} ${identifier}`;
@@ -382,6 +520,12 @@ export function AnalyticsStudioPage() {
                   label: "SQL",
                   icon: <Code2 className="h-3.5 w-3.5" />,
                   testId: "analytics-tab-sql",
+                },
+                {
+                  key: "axql",
+                  label: "AxQL",
+                  icon: <Network className="h-3.5 w-3.5 text-xblue" />,
+                  testId: "analytics-tab-axql",
                 },
                 {
                   key: "ask",
@@ -631,6 +775,199 @@ export function AnalyticsStudioPage() {
                           },
                         ]}
                       />
+                    )}
+
+                    {activeTab === "axql" && (
+                      <div
+                        className="flex flex-1 min-h-0 flex-col gap-2.5 h-full"
+                        data-testid="analytics-axql-workbench"
+                      >
+                        <Card className="p-2.5 space-y-2 shrink-0">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Button
+                                type="button"
+                                variant="primary"
+                                onClick={() => void handleRunAxql()}
+                                disabled={axqlRunning || !axqlText.trim()}
+                                data-testid="axql-run-btn"
+                              >
+                                <Play className="h-3.5 w-3.5 fill-current" />
+                                {axqlRunning
+                                  ? tx("运行中…", "Running…")
+                                  : tx("运行", "Run")}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => void handleCompileAxql()}
+                                disabled={axqlCompiling || !axqlText.trim()}
+                                data-testid="axql-compile-btn"
+                              >
+                                <FileSearch className="h-3.5 w-3.5" />
+                                {axqlCompiling
+                                  ? tx("编译中…", "Compiling…")
+                                  : tx("编译计划", "Compile")}
+                              </Button>
+
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                data-testid="axql-snippet-view-btn"
+                                onClick={() => {
+                                  const firstView =
+                                    savedQueries[0]?.name || "expiring_equipment";
+                                  const safeSlug = firstView
+                                    .toLowerCase()
+                                    .replace(/[^a-z0-9_]/g, "_");
+                                  setAxqlText(
+                                    `SELECT v.*\nFROM VIEW(${safeSlug || "expiring_equipment"}, cutoff_date = $cutoff) AS v\nLIMIT 50`
+                                  );
+                                }}
+                              >
+                                {tx("参数视图模板", "FROM VIEW")}
+                              </Button>
+
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                data-testid="axql-snippet-graph-btn"
+                                onClick={() => {
+                                  setAxqlText(
+                                    "SELECT GRAPH\nFROM MATCH (s:Supplier)-[e:SUPPLIES]->(f:Factory)\nLIMIT 100"
+                                  );
+                                }}
+                              >
+                                {tx("拓扑匹配模板", "SELECT GRAPH")}
+                              </Button>
+
+                              <FederatedFacetBadge plan={axqlPlan} />
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <Input
+                                value={axqlSubgraph}
+                                onChange={(e) => setAxqlSubgraph(e.target.value)}
+                                placeholder="main"
+                                aria-label={tx("子图标识", "Subgraph")}
+                                data-testid="axql-subgraph-input"
+                                className="h-8 w-28 font-mono-tech text-xs"
+                              />
+                              <SegmentedControl<AxqlResultViewMode>
+                                value={axqlViewMode}
+                                onChange={setAxqlViewMode}
+                                items={[
+                                  {
+                                    key: "table",
+                                    label: tx("表格", "Table"),
+                                    testId: "axql-mode-table",
+                                  },
+                                  {
+                                    key: "graph",
+                                    label: tx("拓扑", "Topology"),
+                                    testId: "axql-mode-graph",
+                                  },
+                                  {
+                                    key: "split",
+                                    label: tx("表格 / 拓扑", "Split"),
+                                    testId: "axql-mode-split",
+                                  },
+                                ]}
+                              />
+                            </div>
+                          </div>
+
+                          <Textarea
+                            rows={4}
+                            value={axqlText}
+                            onChange={(e) => setAxqlText(e.target.value)}
+                            data-testid="axql-editor-textarea"
+                            placeholder="SELECT GRAPH FROM MATCH (a)-[r]->(b) LIMIT 100"
+                            className="font-mono-tech text-xs"
+                          />
+
+                          {axqlParamNames.length > 0 && (
+                            <div
+                              className="flex flex-wrap items-center gap-2 pt-0.5"
+                              data-testid="axql-params-bar"
+                            >
+                              {axqlParamNames.map((pName) => (
+                                <div
+                                  key={pName}
+                                  className="inline-flex items-center gap-1.5 text-xs"
+                                >
+                                  <span className="font-mono-tech text-muted-foreground">
+                                    ${pName}:
+                                  </span>
+                                  <Input
+                                    value={axqlParams[pName] ?? ""}
+                                    onChange={(e) =>
+                                      setAxqlParams((prev) => ({
+                                        ...prev,
+                                        [pName]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="2026-06-01"
+                                    data-testid={`axql-param-${pName}`}
+                                    className="h-7 w-32 font-mono-tech text-xs"
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {axqlPlan?.compiled_sql && (
+                            <pre
+                              data-testid="axql-compiled-sql"
+                              className="max-h-24 overflow-auto rounded border border-border bg-muted/35 px-2.5 py-1.5 font-mono-tech text-[11px] text-muted-foreground"
+                            >
+                              {axqlPlan.compiled_sql}
+                            </pre>
+                          )}
+
+                          {axqlError && (
+                            <div
+                              data-testid="axql-error-banner"
+                              className="rounded border border-red-500/35 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-600 dark:text-red-400"
+                            >
+                              {axqlError}
+                            </div>
+                          )}
+                        </Card>
+
+                        <div className="flex-1 min-h-[280px]">
+                          {axqlViewMode === "table" ? (
+                            <ResultGrid
+                              columns={axqlColumns}
+                              rows={axqlRows}
+                              rowCount={axqlRowCount}
+                              truncated={false}
+                              durationMs={axqlDurationMs}
+                              sql={axqlPlan?.compiled_sql ?? axqlText}
+                            />
+                          ) : axqlViewMode === "graph" ? (
+                            <AxqlGraphSurface graph={axqlGraph} />
+                          ) : (
+                            <div className="grid grid-cols-1 xl:grid-cols-12 gap-2.5 h-full">
+                              <div className="xl:col-span-6 min-h-[260px]">
+                                <ResultGrid
+                                  columns={axqlColumns}
+                                  rows={axqlRows}
+                                  rowCount={axqlRowCount}
+                                  truncated={false}
+                                  durationMs={axqlDurationMs}
+                                  sql={axqlPlan?.compiled_sql ?? axqlText}
+                                />
+                              </div>
+                              <div className="xl:col-span-6 min-h-[260px]">
+                                <AxqlGraphSurface graph={axqlGraph} />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     )}
 
                     {activeTab === "chart" && (

@@ -17,6 +17,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Settings2,
@@ -28,6 +29,7 @@ import {
 import { useI18n } from "@/i18n";
 import { MODULE_META } from "@/modules/meta";
 import {
+  restoreDashboardSnapshot,
   xblueviewApi,
   type CockpitZoneLayout,
   type DashboardDetail,
@@ -81,6 +83,7 @@ import {
   ShareDialog,
   type ShareDialogTarget,
 } from "@/components/xblueview/ShareDialog";
+import { ViewCopilotDrawer } from "@/components/xblueview/ViewCopilotDrawer";
 import { WidgetEditor } from "@/components/xblueview/WidgetEditor";
 import {
   DEFAULT_CANVAS,
@@ -296,6 +299,12 @@ export function XBlueViewPage() {
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [focusedWidgetId, setFocusedWidgetId] = useState<string | null>(null);
+  const [lastCopilotSnapshotId, setLastCopilotSnapshotId] = useState<
+    string | null
+  >(null);
+  const [quickRestoring, setQuickRestoring] = useState(false);
   const [editingWidget, setEditingWidget] = useState<WidgetRecord | null>(null);
   const [pendingDeleteWidgetId, setPendingDeleteWidgetId] = useState<
     string | null
@@ -432,6 +441,9 @@ export function XBlueViewPage() {
         setDrillMap({});
         setPendingLayout(null);
         setIsEditing(false);
+        setCopilotOpen(false);
+        setFocusedWidgetId(null);
+        setLastCopilotSnapshotId(null);
         for (const w of detail.widgets) {
           void fetchWidgetData(w.id, detail, initialFilters, []);
         }
@@ -444,6 +456,34 @@ export function XBlueViewPage() {
     },
     [fetchWidgetData]
   );
+
+  const reloadDraftKeepEditMode = useCallback(async () => {
+    if (!dashboard?.slug) return;
+    try {
+      const latest = await xblueviewApi.getDashboardBySlug(dashboard.slug);
+      dashboardRef.current = latest;
+      setDashboard(latest);
+      setPendingLayout(null);
+      refreshAllWidgets(latest);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String(err));
+    }
+  }, [dashboard?.slug, refreshAllWidgets]);
+
+  const handleQuickUndoCopilotPatch = async () => {
+    if (!dashboard || !lastCopilotSnapshotId || quickRestoring) return;
+    setQuickRestoring(true);
+    setDetailError(null);
+    try {
+      await restoreDashboardSnapshot(dashboard.id, lastCopilotSnapshotId);
+      setLastCopilotSnapshotId(null);
+      await reloadDraftKeepEditMode();
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQuickRestoring(false);
+    }
+  };
 
   useEffect(() => {
     if (slug) {
@@ -1565,6 +1605,31 @@ export function XBlueViewPage() {
                 </Button>
                 <Button
                   type="button"
+                  variant={copilotOpen ? "primary" : "outline"}
+                  onClick={() => setCopilotOpen((v) => !v)}
+                  data-testid="open-view-copilot-btn"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {tx("增量改稿", "AI Patch")}
+                </Button>
+                {lastCopilotSnapshotId && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={quickRestoring}
+                    onClick={() => void handleQuickUndoCopilotPatch()}
+                    data-testid="view-quick-restore-snapshot-btn"
+                  >
+                    <RotateCcw
+                      className={`h-3.5 w-3.5 text-xblue ${
+                        quickRestoring ? "animate-spin" : ""
+                      }`}
+                    />
+                    {tx("回退上一版", "Undo Patch")}
+                  </Button>
+                )}
+                <Button
+                  type="button"
                   variant="outline"
                   onClick={() => {
                     setEditingWidget(null);
@@ -1612,6 +1677,8 @@ export function XBlueViewPage() {
                   variant="ghost"
                   onClick={() => {
                     setIsEditing(false);
+                    setCopilotOpen(false);
+                    setFocusedWidgetId(null);
                     setPendingLayout(null);
                   }}
                 >
@@ -1683,6 +1750,7 @@ export function XBlueViewPage() {
               isEditing={isEditing}
               isDark={effectiveDark}
               selectedNodeId={selectedNode?.nodeId ?? null}
+              focusedWidgetId={focusedWidgetId}
               filterValues={filterValues}
               onLayoutChange={(items) => setPendingLayout(items)}
               onRefreshWidget={(wid) => void fetchWidgetData(wid)}
@@ -1691,6 +1759,16 @@ export function XBlueViewPage() {
                   ? (w) => {
                       setEditingWidget(w);
                       setEditorOpen(true);
+                    }
+                  : undefined
+              }
+              onFocusWidget={
+                canEdit
+                  ? (wid) => {
+                      setFocusedWidgetId((prev) =>
+                        prev === wid ? null : wid
+                      );
+                      setCopilotOpen(true);
                     }
                   : undefined
               }
@@ -1867,6 +1945,37 @@ export function XBlueViewPage() {
               return openPreflightModal("SHARE");
             }}
           />
+
+          {canEdit && (
+            <ViewCopilotDrawer
+              open={copilotOpen}
+              onClose={() => setCopilotOpen(false)}
+              dashboard={dashboard}
+              focusedWidgetId={focusedWidgetId}
+              onChangeFocusedWidgetId={setFocusedWidgetId}
+              onPatched={(resp) => {
+                setPendingLayout(null);
+                setLastCopilotSnapshotId(resp.snapshot_id || null);
+                setDashboard((prev) => {
+                  if (!prev) return prev;
+                  const nextWidgets = Array.isArray(resp.widgets)
+                    ? resp.widgets
+                    : prev.widgets;
+                  const nextDetail: DashboardDetail = {
+                    ...prev,
+                    widgets: nextWidgets,
+                  };
+                  dashboardRef.current = nextDetail;
+                  refreshAllWidgets(nextDetail);
+                  return nextDetail;
+                });
+              }}
+              onRestored={async () => {
+                setLastCopilotSnapshotId(null);
+                await reloadDraftKeepEditMode();
+              }}
+            />
+          )}
 
           <PublishPreflightModal
             open={preflightOpen}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Copy, KeyRound, Terminal } from "lucide-react";
+import { Check, Copy, KeyRound, ShieldCheck, Terminal } from "lucide-react";
 import type { Permission } from "@/lib/api/enums";
 import {
   createApiToken,
@@ -138,7 +138,11 @@ export function McpBuilderConfigCard({
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
   const [issuing, setIssuing] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedOauthKey, setCopiedOauthKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const oauthWellKnownUrl = `${defaultOrigin}/.well-known/oauth-authorization-server`;
+  const mcpSubscribedUrl = `${defaultOrigin}/api/mcp/subscribed`;
 
   useEffect(() => {
     return () => {
@@ -382,6 +386,92 @@ export function McpBuilderConfigCard({
             )}
             {copied ? tx("已复制", "Copied") : tx("复制配置", "Copy Config")}
           </Button>
+        </div>
+      </div>
+
+      {/* MCP OAuth 2.0 PKCE & Subscribed Capability Endpoints */}
+      <div
+        data-testid="mcp-oauth-pkce-card"
+        className="rounded-md border border-xblue/30 bg-xblue-soft/20 p-3 space-y-2 text-xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-semibold">
+            <ShieldCheck className="h-3.5 w-3.5 text-xblue" />
+            <span>{tx("免密授权与订阅端点", "OAuth 2.0 PKCE & Subscribed MCP")}</span>
+          </div>
+          <Badge variant="xblue" className="font-mono-tech">
+            OAuth 2.0 PKCE · S256
+          </Badge>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <div className="flex items-center justify-between gap-2 rounded border border-border bg-background px-2.5 py-1.5">
+            <div className="min-w-0">
+              <div className="text-[10px] text-muted-foreground">
+                {tx("授权发现元数据", "Authorization Server Metadata")}
+              </div>
+              <div
+                className="font-mono-tech text-[11px] truncate"
+                data-testid="mcp-oauth-well-known-url"
+                title={oauthWellKnownUrl}
+              >
+                {oauthWellKnownUrl}
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                void copyTextToClipboard(oauthWellKnownUrl).then((ok) => {
+                  if (!ok) return;
+                  setCopiedOauthKey("well-known");
+                  window.setTimeout(() => setCopiedOauthKey(null), 1500);
+                });
+              }}
+              data-testid="copy-mcp-oauth-well-known-btn"
+            >
+              {copiedOauthKey === "well-known" ? (
+                <Check className="h-3 w-3 text-xblue" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+            </Button>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 rounded border border-border bg-background px-2.5 py-1.5">
+            <div className="min-w-0">
+              <div className="text-[10px] text-muted-foreground">
+                {tx("已订阅能力端点", "Subscribed Capabilities MCP")}
+              </div>
+              <div
+                className="font-mono-tech text-[11px] truncate"
+                data-testid="mcp-subscribed-endpoint-url"
+                title={mcpSubscribedUrl}
+              >
+                {mcpSubscribedUrl}
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                void copyTextToClipboard(mcpSubscribedUrl).then((ok) => {
+                  if (!ok) return;
+                  setCopiedOauthKey("subscribed");
+                  window.setTimeout(() => setCopiedOauthKey(null), 1500);
+                });
+              }}
+              data-testid="copy-mcp-subscribed-url-btn"
+            >
+              {copiedOauthKey === "subscribed" ? (
+                <Check className="h-3 w-3 text-xblue" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+            </Button>
+          </div>
         </div>
       </div>
 

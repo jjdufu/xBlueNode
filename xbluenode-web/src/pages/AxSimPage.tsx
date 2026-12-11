@@ -36,6 +36,7 @@ import { PanelReplayPanel } from "@/components/axsim/PanelReplayPanel";
 import { ReplayTimeline } from "@/components/axsim/ReplayTimeline";
 import { SandboxWizard } from "@/components/axsim/SandboxWizard";
 import { ScenarioCompare } from "@/components/axsim/ScenarioCompare";
+import { SchemaDriftBanner } from "@/components/axsim/SchemaDriftBanner";
 import { SimAsk } from "@/components/axsim/SimAsk";
 import {
   Badge,
@@ -158,6 +159,7 @@ export function AxSimPage() {
   const [createdWorkItemCode, setCreatedWorkItemCode] = useState<string | null>(
     null
   );
+  const [syncingDriftBase, setSyncingDriftBase] = useState(false);
 
   const formatScopeLabel = useCallback(
     (sb: AxSandboxRecord | null): string => {
@@ -458,6 +460,23 @@ export function AxSimPage() {
     ]);
   };
 
+  const handleDriftRefreshBase = async () => {
+    if (!activeSandbox || !canSimRun) return;
+    setSyncingDriftBase(true);
+    setErrorMsg(null);
+    try {
+      const res = await axsimApi.refreshBase(activeSandbox.id);
+      if (res.sandbox) {
+        handleSandboxUpdated(res.sandbox);
+      }
+      await handleOverlayChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingDriftBase(false);
+    }
+  };
+
   const handleScenarioCreated = (scenario: ScenarioRecord) => {
     setScenarios((prev) => {
       const exists = prev.some((s) => s.id === scenario.id);
@@ -642,6 +661,15 @@ export function AxSimPage() {
         onDeleted={handleSandboxDeleted}
         onOverlayChanged={() => void handleOverlayChanged()}
       />
+
+      {activeSandbox?.schema_drifted && (
+        <SchemaDriftBanner
+          sandbox={activeSandbox}
+          canRefresh={canSimRun}
+          refreshing={syncingDriftBase}
+          onRefreshBase={() => void handleDriftRefreshBase()}
+        />
+      )}
 
       {errorMsg && (
         <Card className="p-3 border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300">
@@ -951,6 +979,7 @@ export function AxSimPage() {
               <DecisionPanel
                 scenario={activeScenario}
                 nodes={graphNodes}
+                schemaDrifted={Boolean(activeSandbox?.schema_drifted)}
                 onDecisionTracked={handleDecisionTracked}
               />
 

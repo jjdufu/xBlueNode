@@ -49,6 +49,7 @@ export function canAccessAxOpsTab(
       return false;
     case "jobs":
     case "templates":
+    case "registry":
       return permissions.includes("DATA_READ");
     case "work_items":
       return (
@@ -101,6 +102,7 @@ const VALID_AXOPS_TABS: readonly AxOpsTabKey[] = [
   "retention",
   "backups",
   "templates",
+  "registry",
   "demo",
   "work_items",
 ];

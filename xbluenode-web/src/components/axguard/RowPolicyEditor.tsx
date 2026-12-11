@@ -17,6 +17,7 @@ import {
   type GuardUserRecord,
   type PolicyTargetKind,
   type RowPolicyDefaultRecord,
+  type RowPolicyMode,
   type RowPolicyPreviewResponse,
   type RowPolicyRecord,
 } from "@/lib/api/axguard";
@@ -32,7 +33,11 @@ import {
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
-import { ROW_POLICY_PLACEHOLDER_CHIPS } from "./constants";
+import {
+  EDGE_ROW_POLICY_CHIPS,
+  type GuardEdgeTypeItem,
+  ROW_POLICY_PLACEHOLDER_CHIPS,
+} from "./constants";
 import { formatSubjectSelector } from "./logic";
 
 interface RowPolicyEditorProps {
@@ -40,6 +45,7 @@ interface RowPolicyEditorProps {
   rowDefaults: RowPolicyDefaultRecord[];
   datasets: Dataset[];
   nodeTypes: BlueNodeTypeDef[];
+  edgeTypes?: GuardEdgeTypeItem[];
   users: GuardUserRecord[];
   roles: GuardRoleRecord[];
   departments: DepartmentRecord[];
@@ -51,6 +57,7 @@ export function RowPolicyEditor({
   rowDefaults,
   datasets,
   nodeTypes,
+  edgeTypes = [],
   users,
   roles,
   departments,
@@ -66,6 +73,7 @@ export function RowPolicyEditor({
   // Editor form state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [policyName, setPolicyName] = useState("east_warehouses");
+  const [policyMode, setPolicyMode] = useState<RowPolicyMode>("STATIC_ATTR");
   const [predicate, setPredicate] = useState(
     "warehouse_code IN {{user.attr.warehouses}}"
   );
@@ -90,9 +98,11 @@ export function RowPolicyEditor({
         setTargetRef(datasets[0].id);
       } else if (targetKind === "NODE_TYPE" && nodeTypes[0]) {
         setTargetRef(nodeTypes[0].name);
+      } else if (targetKind === "EDGE_TYPE" && edgeTypes[0]) {
+        setTargetRef(edgeTypes[0].name);
       }
     }
-  }, [targetKind, targetRef, datasets, nodeTypes]);
+  }, [targetKind, targetRef, datasets, nodeTypes, edgeTypes]);
 
   useEffect(() => {
     if (!previewUserId && users[0]) {
@@ -135,6 +145,7 @@ export function RowPolicyEditor({
   const startNewPolicy = () => {
     setEditingId(null);
     setPolicyName("");
+    setPolicyMode(targetKind === "EDGE_TYPE" ? "STATE_DRIVEN" : "STATIC_ATTR");
     setPredicate("");
     setEnabled(true);
     setSelectedRoles([]);
@@ -147,6 +158,7 @@ export function RowPolicyEditor({
     setTargetKind(p.target_kind);
     setTargetRef(p.target_ref);
     setPolicyName(p.name);
+    setPolicyMode(p.policy_mode ?? "STATIC_ATTR");
     setPredicate(p.predicate);
     setEnabled(p.enabled);
     setSelectedRoles([...(p.applies_to?.roles ?? [])]);
@@ -217,6 +229,7 @@ export function RowPolicyEditor({
       },
       predicate: cleanPred,
       enabled,
+      policy_mode: policyMode,
     };
 
     try {
@@ -293,6 +306,18 @@ export function RowPolicyEditor({
     setPredicate((prev) => (prev ? `${prev} ${token}` : token));
   };
 
+  const dynamicEdgeChips = useMemo(() => {
+    if (targetKind !== "EDGE_TYPE") return EDGE_ROW_POLICY_CHIPS;
+    const selectedEdge = edgeTypes.find((et) => et.name === targetRef);
+    const propChips = (selectedEdge?.properties ?? [])
+      .slice(0, 3)
+      .map((prop) => ({
+        token: `metrics.${prop.name} > 0`,
+        hint: `${prop.display_name || prop.name} (${prop.data_type})`,
+      }));
+    return [...EDGE_ROW_POLICY_CHIPS, ...propChips];
+  }, [edgeTypes, targetKind, targetRef]);
+
   return (
     <div className="space-y-4" data-testid="axguard-row-policies-panel">
       {banner && (
@@ -307,38 +332,28 @@ export function RowPolicyEditor({
       {/* Target Selector + default_deny Toggle */}
       <Card className="p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center rounded-md border border-border p-0.5 bg-muted/40">
-            <button
-              type="button"
-              onClick={() => {
-                setTargetKind("DATASET");
+          <Select
+            value={targetKind}
+            onChange={(e) => {
+              const next = e.target.value as PolicyTargetKind;
+              setTargetKind(next);
+              if (next === "DATASET") {
                 setTargetRef(datasets[0]?.id ?? "");
-              }}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
-                targetKind === "DATASET"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground"
-              )}
-            >
-              {tx("数据集", "Dataset")}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTargetKind("NODE_TYPE");
+              } else if (next === "NODE_TYPE") {
                 setTargetRef(nodeTypes[0]?.name ?? "");
-              }}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
-                targetKind === "NODE_TYPE"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground"
-              )}
-            >
-              {tx("节点类型", "Node Type")}
-            </button>
-          </div>
+                setPolicyMode("STATE_DRIVEN");
+              } else {
+                setTargetRef(edgeTypes[0]?.name ?? "");
+                setPolicyMode("STATE_DRIVEN");
+              }
+            }}
+            data-testid="row-target-kind-select"
+            className="h-8 w-36 text-xs"
+          >
+            <option value="DATASET">{tx("数据集", "Dataset")}</option>
+            <option value="NODE_TYPE">{tx("节点类型", "Node Type")}</option>
+            <option value="EDGE_TYPE">{tx("关系类型", "Edge Type")}</option>
+          </Select>
 
           {targetKind === "DATASET" && datasets.length > 0 ? (
             <Select
@@ -364,13 +379,28 @@ export function RowPolicyEditor({
                 </option>
               ))}
             </Select>
+          ) : targetKind === "EDGE_TYPE" && edgeTypes.length > 0 ? (
+            <Select
+              value={targetRef}
+              onChange={(e) => setTargetRef(e.target.value)}
+              data-testid="row-target-edge-select"
+              className="h-8 w-56 text-xs"
+            >
+              {edgeTypes.map((et) => (
+                <option key={et.name} value={et.name}>
+                  {et.display_name || et.name} ({et.name})
+                </option>
+              ))}
+            </Select>
           ) : null}
 
           <Input
             placeholder={
               targetKind === "DATASET"
                 ? "00000000-0000-0000-0000-000000001310"
-                : "Warehouse"
+                : targetKind === "EDGE_TYPE"
+                  ? "SUPPLIES"
+                  : "Warehouse"
             }
             value={targetRef}
             onChange={(e) => setTargetRef(e.target.value)}
@@ -498,18 +528,37 @@ export function RowPolicyEditor({
             </label>
           </div>
 
-          <div className="space-y-1">
-            <label className="text-[11px] text-muted-foreground">
-              {tx("策略名称", "Policy Name")} *
-            </label>
-            <Input
-              placeholder="east_warehouses"
-              value={policyName}
-              disabled={!canWrite}
-              onChange={(e) => setPolicyName(e.target.value)}
-              data-testid="row-policy-name-input"
-              className="h-8 text-xs font-mono-tech"
-            />
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="md:col-span-2 space-y-1">
+              <label className="text-[11px] text-muted-foreground">
+                {tx("策略名称", "Policy Name")} *
+              </label>
+              <Input
+                placeholder="east_warehouses"
+                value={policyName}
+                disabled={!canWrite}
+                onChange={(e) => setPolicyName(e.target.value)}
+                data-testid="row-policy-name-input"
+                className="h-8 text-xs font-mono-tech"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] text-muted-foreground">
+                {tx("驱动模式", "Policy Mode")}
+              </label>
+              <Select
+                value={policyMode}
+                disabled={!canWrite}
+                onChange={(e) =>
+                  setPolicyMode(e.target.value as RowPolicyMode)
+                }
+                data-testid="row-policy-mode-select"
+                className="h-8 w-full text-xs"
+              >
+                <option value="STATIC_ATTR">{tEnum("STATIC_ATTR")}</option>
+                <option value="STATE_DRIVEN">{tEnum("STATE_DRIVEN")}</option>
+              </Select>
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -619,10 +668,38 @@ export function RowPolicyEditor({
               )}
             </div>
 
+            {(targetKind === "EDGE_TYPE" || policyMode === "STATE_DRIVEN") &&
+              canWrite && (
+                <div
+                  className="flex flex-wrap items-center gap-1.5 rounded-md border border-xblue/30 bg-xblue-soft/30 px-2.5 py-1.5"
+                  data-testid="row-policy-edge-hints"
+                >
+                  <span className="text-[11px] font-medium text-xblue">
+                    {tx("状态谓词提示", "State Predicate Hints")}:
+                  </span>
+                  {dynamicEdgeChips.map((chip) => (
+                    <button
+                      key={chip.token}
+                      type="button"
+                      title={chip.hint}
+                      onClick={() => appendChip(chip.token)}
+                      data-testid={`edge-predicate-chip-${chip.token}`}
+                      className="rounded border border-xblue/40 bg-background hover:bg-hover-bg px-1.5 py-0.5 text-[11px] font-mono-tech text-foreground cursor-pointer"
+                    >
+                      {chip.token}
+                    </button>
+                  ))}
+                </div>
+              )}
+
             <Textarea
               rows={3}
               disabled={!canWrite}
-              placeholder="warehouse_code IN {{user.attr.warehouses}} AND status <> 'DRAFT'"
+              placeholder={
+                targetKind === "EDGE_TYPE"
+                  ? "edge.weight >= 1.0 AND metrics.flow_load < 0.85"
+                  : "warehouse_code IN {{user.attr.warehouses}} AND status <> 'DRAFT'"
+              }
               value={predicate}
               onChange={(e) => setPredicate(e.target.value)}
               data-testid="row-policy-predicate-input"

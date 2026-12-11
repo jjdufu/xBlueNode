@@ -47,10 +47,12 @@ export interface DashboardGridProps {
   hideActionWidgets?: boolean;
   fixedWidth?: number;
   selectedNodeId?: string | null;
+  focusedWidgetId?: string | null;
   filterValues?: Record<string, unknown>;
   onLayoutChange?: (items: LayoutUpdateItem[]) => void;
   onRefreshWidget: (widgetId: string) => void;
   onEditWidget?: (widget: WidgetRecord) => void;
+  onFocusWidget?: (widgetId: string) => void;
   onDeleteWidget?: (widgetId: string) => void;
   onExportWidget?: (widget: WidgetRecord) => void;
   onDrill?: (
@@ -83,10 +85,12 @@ export function DashboardGrid({
   hideActionWidgets = false,
   fixedWidth,
   selectedNodeId,
+  focusedWidgetId,
   filterValues,
   onLayoutChange,
   onRefreshWidget,
   onEditWidget,
+  onFocusWidget,
   onDeleteWidget,
   onExportWidget,
   onDrill,
@@ -439,6 +443,7 @@ export function DashboardGrid({
                 loading={loadingMap[w.id] ?? false}
                 error={errorMap[w.id] ?? null}
                 isEditing={isEditing}
+                isFocused={focusedWidgetId === w.id}
                 isDark={isDark}
                 isScreen={isScreen}
                 readOnly={readOnly}
@@ -448,6 +453,7 @@ export function DashboardGrid({
                 knownNodes={knownNodes}
                 onRefresh={onRefreshWidget}
                 onEdit={onEditWidget}
+                onFocus={onFocusWidget}
                 onDelete={onDeleteWidget}
                 onExportWidget={onExportWidget}
                 onDrill={onDrill}

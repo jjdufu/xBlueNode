@@ -9,6 +9,7 @@ import {
   Lock,
   Package,
   ServerCog,
+  Share2,
   Sparkles,
 } from "lucide-react";
 import { api, fetchMe, getCachedMe, type MeResponse } from "@/lib/api";
@@ -19,6 +20,7 @@ import {
   type SystemInfoResponse,
 } from "@/lib/api/axops";
 import { BackupPanel } from "@/components/axops/BackupPanel";
+import { CapabilityRegistryPanel } from "@/components/axops/CapabilityRegistryPanel";
 import type { AxOpsTabKey } from "@/components/axops/constants";
 import { DemoShowcasePanel } from "@/components/axops/DemoShowcasePanel";
 import { HealthPanel } from "@/components/axops/HealthPanel";
@@ -73,6 +75,12 @@ const AXOPS_TABS: readonly AxOpsTabSpec[] = [
     zhLabel: "行业模板包",
     enLabel: "Template Packs",
     icon: Package,
+  },
+  {
+    key: "registry",
+    zhLabel: "共享货架",
+    enLabel: "Shared Registry",
+    icon: Share2,
   },
   {
     key: "demo",
@@ -346,6 +354,11 @@ export function AxOpsPage({
         {activeTab === "templates" &&
           canAccessAxOpsTab("templates", effectivePerms, effectiveRoles) && (
             <TemplateGallery canManageOps={hasOpsAdmin} />
+          )}
+
+        {activeTab === "registry" &&
+          canAccessAxOpsTab("registry", effectivePerms, effectiveRoles) && (
+            <CapabilityRegistryPanel canManageOps={hasOpsAdmin} />
           )}
 
         {activeTab === "demo" && demoTabVisible && (

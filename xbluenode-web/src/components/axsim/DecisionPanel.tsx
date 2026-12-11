@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  GitMerge,
   GitPullRequestArrow,
   RefreshCw,
   Send,
@@ -16,13 +17,22 @@ import {
   type ScenarioRecord,
 } from "@/lib/api/axsim";
 import { axflowApi, type FlowRecord } from "@/lib/api/axflow";
-import { Badge, Button, Card, Input, Select } from "@/components/ui/primitives";
+import {
+  Badge,
+  Button,
+  Card,
+  Input,
+  Select,
+  Switch,
+} from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
+import { PartialMergeModal } from "./PartialMergeModal";
 
 export interface DecisionPanelProps {
   scenario: ScenarioRecord | null;
   nodes: SandboxGraphNode[];
+  schemaDrifted?: boolean;
   onDecisionTracked?: (decision: DecisionRecord) => void;
 }
 
@@ -38,6 +48,7 @@ interface DraftChangeItem {
 export function DecisionPanel({
   scenario,
   nodes,
+  schemaDrifted = false,
   onDecisionTracked,
 }: DecisionPanelProps) {
   const { tx, tEnum, fmtNum } = useI18n();
@@ -50,6 +61,8 @@ export function DecisionPanel({
   const [flows, setFlows] = useState<FlowRecord[]>([]);
   const [draftChanges, setDraftChanges] = useState<DraftChangeItem[]>([]);
   const [useExplicitChanges, setUseExplicitChanges] = useState(false);
+  const [allowSchemaDrift, setAllowSchemaDrift] = useState(false);
+  const [partialMergeOpen, setPartialMergeOpen] = useState(false);
 
   const [decisions, setDecisions] = useState<DecisionRecord[]>([]);
   const [activeDecisionId, setActiveDecisionId] = useState<string | null>(null);
@@ -215,6 +228,7 @@ export function DecisionPanel({
           : {}),
         tolerance_ratio: Number.isFinite(tol) && tol >= 0 ? tol : 0,
         trigger_flow_id: triggerFlowId.trim() || null,
+        ...(schemaDrifted ? { allow_schema_drift: allowSchemaDrift } : {}),
       });
       upsertDecision(created);
     } catch (err) {
@@ -436,11 +450,39 @@ export function DecisionPanel({
             )}
           </div>
 
+          {schemaDrifted && (
+            <div
+              data-testid="decision-drift-guard-row"
+              className="flex items-center justify-between gap-3 rounded-md border border-amber-500/45 bg-amber-500/10 px-3 py-2 text-xs"
+            >
+              <span className="text-amber-800 dark:text-amber-300">
+                {tx(
+                  "模型结构已漂移，直接提交需确认漂移回写：",
+                  "Schema drifted; confirm drift override to submit:"
+                )}
+              </span>
+              <Switch
+                checked={allowSchemaDrift}
+                onCheckedChange={setAllowSchemaDrift}
+                data-testid="decision-allow-drift-switch"
+              />
+            </div>
+          )}
+
           {canSimApply && (
-            <div className="flex justify-end">
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setPartialMergeOpen(true)}
+                data-testid="open-partial-merge-btn"
+              >
+                <GitMerge className="h-3.5 w-3.5 text-xblue" />
+                {tx("选择性合并", "Partial Merge")}
+              </Button>
               <Button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || (schemaDrifted && !allowSchemaDrift)}
                 data-testid="create-decision-btn"
               >
                 <Send className="h-3.5 w-3.5" />
@@ -452,6 +494,19 @@ export function DecisionPanel({
           )}
         </form>
       </Card>
+
+      <PartialMergeModal
+        open={partialMergeOpen}
+        onClose={() => setPartialMergeOpen(false)}
+        scenario={scenario}
+        nodes={nodes}
+        flows={flows}
+        schemaDrifted={schemaDrifted}
+        defaultTitle={title}
+        defaultTolerance={toleranceRatio}
+        defaultFlowId={triggerFlowId}
+        onCreated={upsertDecision}
+      />
 
       {/* Active decision detail & conflict/rebase */}
       {activeDecision && (

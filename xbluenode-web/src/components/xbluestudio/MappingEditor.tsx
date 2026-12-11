@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Eye, Play, Plus, Trash2 } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
-import { axhubApi, type Dataset } from "@/lib/api/axhub";
+import { axhubApi, type Connection, type Dataset } from "@/lib/api/axhub";
+import type { MappingSourceMode } from "@/lib/api/enums";
 import {
   xblueApi,
   type EdgeTypeSpec,
@@ -21,9 +22,12 @@ import {
   Button,
   EmptyState,
   Input,
+  NumberInput,
+  SegmentedControl,
   Select,
   StatusBadge,
 } from "@/components/ui/primitives";
+import { AuthorityRankBadge } from "./AuthorityRankBadge";
 
 export interface MappingEditorProps {
   activeSubgraph: string;
@@ -50,9 +54,27 @@ export function MappingEditor({
   onChangeMappings,
   onRefreshPersistedMappings,
 }: MappingEditorProps) {
-  const { tx, fmtNum } = useI18n();
+  const { tx, tEnum, fmtNum } = useI18n();
   const { can } = usePrincipal();
   const canEdit = can("STUDIO_EDIT");
+  const [liveConnections, setLiveConnections] = useState<Connection[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void axhubApi
+      .listConnections()
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.items)) {
+          setLiveConnections(res.items);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLiveConnections([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const effectiveIndex =
     selectedMappingIndex !== null && mappings[selectedMappingIndex]
@@ -148,6 +170,8 @@ export function MappingEditor({
       links: [],
       on_source_delete: "KEEP",
       mode: "INCREMENTAL",
+      source_mode: "LAKE_DATASET",
+      authority_rank: 100,
     };
     const updated = [...mappings, next];
     onChangeMappings(updated);
@@ -385,33 +409,158 @@ export function MappingEditor({
             </div>
           </div>
 
-          <div>
-            <label className="block font-medium mb-1">
-              {tx("源数据集", "Source Dataset")}
-            </label>
-            {datasets.length > 0 ? (
-              <Select
-                value={currentMapping.dataset}
-                disabled={!canEdit}
-                onChange={(e) => updateCurrent({ dataset: e.target.value })}
-                className="h-8 w-full font-mono-tech"
-              >
-                <option value="">{tx("未指定", "None")}</option>
-                {datasets.map((ds) => (
-                  <option key={ds.id} value={ds.name}>
-                    {ds.name} ({ds.display_name})
-                  </option>
-                ))}
-              </Select>
-            ) : (
-              <Input
-                value={currentMapping.dataset}
-                disabled={!canEdit}
-                onChange={(e) => updateCurrent({ dataset: e.target.value })}
-                placeholder="demo_orders"
-                className="h-8 text-xs font-mono-tech"
+          <div className="space-y-2 rounded-md border border-border bg-background/60 p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium">
+                {tx("数据源模式", "Source Mode")}
+              </span>
+              <SegmentedControl<MappingSourceMode>
+                value={currentMapping.source_mode ?? "LAKE_DATASET"}
+                onChange={(nextMode) =>
+                  updateCurrent({
+                    source_mode: nextMode,
+                    ...(nextMode === "FEDERATED_LIVE"
+                      ? {
+                          live_connection_id:
+                            currentMapping.live_connection_id ??
+                            liveConnections[0]?.id ??
+                            "",
+                          live_object_ref:
+                            currentMapping.live_object_ref ?? "public.records",
+                        }
+                      : {}),
+                  })
+                }
+                items={[
+                  {
+                    key: "LAKE_DATASET",
+                    label: tEnum("LAKE_DATASET"),
+                    testId: "mapping-source-mode-lake",
+                  },
+                  {
+                    key: "FEDERATED_LIVE",
+                    label: tEnum("FEDERATED_LIVE"),
+                    testId: "mapping-source-mode-live",
+                  },
+                ]}
               />
+            </div>
+
+            {currentMapping.source_mode === "FEDERATED_LIVE" ? (
+              <div className="grid grid-cols-1 gap-2 pt-1">
+                <div>
+                  <label className="block font-medium mb-1">
+                    {tx("直连连接器", "Live Connection")}
+                  </label>
+                  {liveConnections.length > 0 ? (
+                    <Select
+                      data-testid="mapping-live-connection-input"
+                      value={currentMapping.live_connection_id ?? ""}
+                      disabled={!canEdit}
+                      onChange={(e) =>
+                        updateCurrent({
+                          live_connection_id: e.target.value || null,
+                        })
+                      }
+                      className="h-8 w-full font-mono-tech"
+                    >
+                      <option value="">{tx("未指定", "None")}</option>
+                      {liveConnections.map((conn) => (
+                        <option key={conn.id} value={conn.id}>
+                          {conn.name} ({conn.connector_type})
+                        </option>
+                      ))}
+                    </Select>
+                  ) : (
+                    <Input
+                      data-testid="mapping-live-connection-input"
+                      value={currentMapping.live_connection_id ?? ""}
+                      disabled={!canEdit}
+                      onChange={(e) =>
+                        updateCurrent({
+                          live_connection_id: e.target.value || null,
+                        })
+                      }
+                      placeholder="conn_erp_readonly"
+                      className="h-8 text-xs font-mono-tech"
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">
+                    {tx("外部表路径", "Live Object Ref")}
+                  </label>
+                  <Input
+                    data-testid="mapping-live-object-ref-input"
+                    value={currentMapping.live_object_ref ?? ""}
+                    disabled={!canEdit}
+                    onChange={(e) =>
+                      updateCurrent({
+                        live_object_ref: e.target.value || null,
+                      })
+                    }
+                    placeholder="public.maint_logs"
+                    className="h-8 text-xs font-mono-tech"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div>
+                <label className="block font-medium mb-1">
+                  {tx("源数据集", "Source Dataset")}
+                </label>
+                {datasets.length > 0 ? (
+                  <Select
+                    value={currentMapping.dataset}
+                    disabled={!canEdit}
+                    onChange={(e) =>
+                      updateCurrent({ dataset: e.target.value })
+                    }
+                    className="h-8 w-full font-mono-tech"
+                  >
+                    <option value="">{tx("未指定", "None")}</option>
+                    {datasets.map((ds) => (
+                      <option key={ds.id} value={ds.name}>
+                        {ds.name} ({ds.display_name})
+                      </option>
+                    ))}
+                  </Select>
+                ) : (
+                  <Input
+                    value={currentMapping.dataset}
+                    disabled={!canEdit}
+                    onChange={(e) =>
+                      updateCurrent({ dataset: e.target.value })
+                    }
+                    placeholder="demo_orders"
+                    className="h-8 text-xs font-mono-tech"
+                  />
+                )}
+              </div>
             )}
+
+            <div className="flex items-center justify-between gap-2 border-t border-border/70 pt-2">
+              <div className="flex items-center gap-1.5">
+                <span className="font-medium">
+                  {tx("权威等级", "Authority")}
+                </span>
+                <AuthorityRankBadge rank={currentMapping.authority_rank} />
+              </div>
+              <div className="w-28">
+                <NumberInput
+                  min={1}
+                  max={1000}
+                  step={10}
+                  disabled={!canEdit}
+                  value={currentMapping.authority_rank ?? 100}
+                  onChange={(nextRank) =>
+                    updateCurrent({ authority_rank: nextRank })
+                  }
+                  aria-label={tx("权威等级", "Authority Rank")}
+                  data-testid="mapping-authority-rank-input"
+                />
+              </div>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2">

@@ -512,6 +512,7 @@ export interface NodeTypeCardProps {
   onConfirmNode?: (nodeName: string) => void;
   onOpenLineage?: (nodeName: string) => void;
   onOpenAppPackaging?: (nodeName: string) => void;
+  onOpenStateMachine?: () => void;
 }
 
 /** Sidebar basic metadata inspector for a selected `NodeTypeSpec`. */
@@ -523,6 +524,7 @@ export function NodeTypeCard({
   onConfirmNode,
   onOpenLineage,
   onOpenAppPackaging,
+  onOpenStateMachine,
 }: NodeTypeCardProps) {
   const { isZh, tx, tEnum } = useI18n();
   const { can } = usePrincipal();
@@ -561,6 +563,14 @@ export function NodeTypeCard({
           {nodeType.semantic_layer_tier && (
             <Badge variant="xblue">{tEnum(nodeType.semantic_layer_tier)}</Badge>
           )}
+          {nodeType.state_machine && (
+            <Badge variant="outline" data-testid="inspector-node-fsm-badge">
+              {tx(
+                `状态机 ${nodeType.state_machine.states.length} 态`,
+                `FSM ${nodeType.state_machine.states.length}`
+              )}
+            </Badge>
+          )}
           {isProposed && (
             <Badge variant="warning" data-testid="inspector-node-proposed-badge">
               {tx("待确认", "Proposed")}
@@ -580,6 +590,18 @@ export function NodeTypeCard({
             >
               <Check className="h-3 w-3" />
               {tx("确认", "Confirm")}
+            </Button>
+          )}
+          {onOpenStateMachine && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="inspector-open-state-machine-btn"
+              onClick={onOpenStateMachine}
+              className="h-6 px-2"
+            >
+              {tx("状态机", "States")}
             </Button>
           )}
           {onOpenLineage && nodeType.name.trim().length > 0 && (

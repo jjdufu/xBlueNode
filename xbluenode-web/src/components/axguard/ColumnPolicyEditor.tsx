@@ -23,13 +23,18 @@ import {
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
-import { MASK_RULE_OPTIONS, PII_CATEGORY_LABELS } from "./constants";
+import {
+  type GuardEdgeTypeItem,
+  MASK_RULE_OPTIONS,
+  PII_CATEGORY_LABELS,
+} from "./constants";
 import { formatSubjectSelector, resolveEffectiveMaskRule } from "./logic";
 
 interface ColumnPolicyEditorProps {
   columnPolicies: ColumnPolicyRecord[];
   datasets: Dataset[];
   nodeTypes: BlueNodeTypeDef[];
+  edgeTypes?: GuardEdgeTypeItem[];
   roles: GuardRoleRecord[];
   departments: DepartmentRecord[];
   onReload: () => Promise<void>;
@@ -46,6 +51,7 @@ export function ColumnPolicyEditor({
   columnPolicies,
   datasets,
   nodeTypes,
+  edgeTypes = [],
   roles,
   departments,
   onReload,
@@ -77,9 +83,11 @@ export function ColumnPolicyEditor({
         setTargetRef(datasets[0].id);
       } else if (targetKind === "NODE_TYPE" && nodeTypes[0]) {
         setTargetRef(nodeTypes[0].name);
+      } else if (targetKind === "EDGE_TYPE" && edgeTypes[0]) {
+        setTargetRef(edgeTypes[0].name);
       }
     }
-  }, [targetKind, targetRef, datasets, nodeTypes]);
+  }, [targetKind, targetRef, datasets, nodeTypes, edgeTypes]);
 
   const loadDatasetCols = useCallback(async (dsId: string) => {
     if (!dsId) {
@@ -134,6 +142,22 @@ export function ColumnPolicyEditor({
           confidenceRatio: prev?.confidenceRatio ?? null,
         });
       }
+    } else if (targetKind === "EDGE_TYPE") {
+      const et = edgeTypes.find((e) => e.name === targetRef);
+      items.set("weight", {
+        name: "weight",
+        dataType: "DOUBLE",
+        piiCategory: "NONE",
+        confidenceRatio: null,
+      });
+      for (const prop of et?.properties ?? []) {
+        items.set(prop.name, {
+          name: prop.name,
+          dataType: prop.data_type,
+          piiCategory: prop.pii_category ?? "NONE",
+          confidenceRatio: null,
+        });
+      }
     } else {
       const nt = nodeTypes.find((n) => n.name === targetRef);
       for (const prop of nt?.properties ?? []) {
@@ -158,7 +182,15 @@ export function ColumnPolicyEditor({
     }
 
     return Array.from(items.values());
-  }, [targetKind, targetRef, datasets, datasetColumns, nodeTypes, policyMap]);
+  }, [
+    targetKind,
+    targetRef,
+    datasets,
+    datasetColumns,
+    nodeTypes,
+    edgeTypes,
+    policyMap,
+  ]);
 
   const roleNames = useMemo(() => {
     const set = new Set<string>(["ADMIN", "ANALYST", "OPERATOR"]);
@@ -350,38 +382,26 @@ export function ColumnPolicyEditor({
 
       <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center rounded-md border border-border p-0.5 bg-muted/40">
-            <button
-              type="button"
-              onClick={() => {
-                setTargetKind("DATASET");
+          <Select
+            value={targetKind}
+            onChange={(e) => {
+              const next = e.target.value as PolicyTargetKind;
+              setTargetKind(next);
+              if (next === "DATASET") {
                 setTargetRef(datasets[0]?.id ?? "");
-              }}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
-                targetKind === "DATASET"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground"
-              )}
-            >
-              {tx("数据集列", "Dataset Columns")}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTargetKind("NODE_TYPE");
+              } else if (next === "NODE_TYPE") {
                 setTargetRef(nodeTypes[0]?.name ?? "");
-              }}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
-                targetKind === "NODE_TYPE"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground"
-              )}
-            >
-              {tx("节点属性", "Node Properties")}
-            </button>
-          </div>
+              } else {
+                setTargetRef(edgeTypes[0]?.name ?? "");
+              }
+            }}
+            data-testid="col-target-kind-select"
+            className="h-8 w-40 text-xs"
+          >
+            <option value="DATASET">{tx("数据集列", "Dataset Columns")}</option>
+            <option value="NODE_TYPE">{tx("节点属性", "Node Properties")}</option>
+            <option value="EDGE_TYPE">{tx("关系类型", "Edge Type")}</option>
+          </Select>
 
           {targetKind === "DATASET" && datasets.length > 0 ? (
             <Select
@@ -407,16 +427,32 @@ export function ColumnPolicyEditor({
                 </option>
               ))}
             </Select>
+          ) : targetKind === "EDGE_TYPE" && edgeTypes.length > 0 ? (
+            <Select
+              value={targetRef}
+              onChange={(e) => setTargetRef(e.target.value)}
+              data-testid="col-target-edge-select"
+              className="h-8 w-56 text-xs"
+            >
+              {edgeTypes.map((et) => (
+                <option key={et.name} value={et.name}>
+                  {et.display_name || et.name} ({et.name})
+                </option>
+              ))}
+            </Select>
           ) : null}
 
           <Input
             placeholder={
               targetKind === "DATASET"
                 ? "00000000-0000-0000-0000-000000001310"
-                : "HighRiskVehicle"
+                : targetKind === "EDGE_TYPE"
+                  ? "SUPPLIES"
+                  : "HighRiskVehicle"
             }
             value={targetRef}
             onChange={(e) => setTargetRef(e.target.value)}
+            data-testid="col-target-ref-input"
             className="h-8 w-full sm:w-80 text-xs font-mono-tech"
           />
         </div>

@@ -35,11 +35,13 @@ import {
   GRANTEE_KINDS,
   GRANT_RESOURCE_KINDS,
   GRANT_STATUS_LABELS,
+  type GuardEdgeTypeItem,
 } from "./constants";
 
 interface GrantsPanelProps {
   grants: GrantRecord[];
   datasets: Dataset[];
+  edgeTypes?: GuardEdgeTypeItem[];
   departments: DepartmentRecord[];
   roles: GuardRoleRecord[];
   users: GuardUserRecord[];
@@ -56,6 +58,7 @@ const GRANTABLE_ACTIONS = [
 export function GrantsPanel({
   grants,
   datasets,
+  edgeTypes = [],
   departments,
   roles,
   users,
@@ -516,9 +519,18 @@ export function GrantsPanel({
               </label>
               <Select
                 value={resourceKind}
-                onChange={(e) =>
-                  setResourceKind(e.target.value as GrantResourceKind)
-                }
+                onChange={(e) => {
+                  const next = e.target.value as GrantResourceKind;
+                  setResourceKind(next);
+                  if (next === "DATASET") {
+                    setResourceRef(effectiveDatasets[0]?.id ?? "");
+                  } else if (next === "EDGE_TYPE") {
+                    setResourceRef(edgeTypes[0]?.name ?? "");
+                  } else {
+                    setResourceRef("");
+                  }
+                }}
+                data-testid="grant-resource-kind-select"
                 className="h-8 w-full"
               >
                 {GRANT_RESOURCE_KINDS.map((k) => (
@@ -550,10 +562,29 @@ export function GrantsPanel({
                     </option>
                   ))}
                 </Select>
+              ) : resourceKind === "EDGE_TYPE" && edgeTypes.length > 0 ? (
+                <Select
+                  required
+                  value={resourceRef}
+                  onChange={(e) => setResourceRef(e.target.value)}
+                  data-testid="grant-resource-ref-input"
+                  className="h-8 w-full"
+                >
+                  {edgeTypes.map((et) => (
+                    <option key={et.name} value={et.name}>
+                      {et.name}
+                      {et.display_name && et.display_name !== et.name
+                        ? ` (${et.display_name})`
+                        : ""}
+                    </option>
+                  ))}
+                </Select>
               ) : (
                 <Input
                   required
-                  placeholder="demo_orders"
+                  placeholder={
+                    resourceKind === "EDGE_TYPE" ? "SUPPLIES" : "demo_orders"
+                  }
                   value={resourceRef}
                   onChange={(e) => setResourceRef(e.target.value)}
                   data-testid="grant-resource-ref-input"
@@ -670,11 +701,33 @@ export function GrantsPanel({
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-medium">
-              {tx("附加行过滤条件", "Row Predicate")}
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <label className="text-xs font-medium">
+                {tx("附加行过滤条件", "Row Predicate")}
+              </label>
+              {resourceKind === "EDGE_TYPE" && (
+                <div className="flex flex-wrap gap-1">
+                  {["edge.weight >= 1.0", "metrics.flow_load < 0.85"].map(
+                    (hint) => (
+                      <button
+                        key={hint}
+                        type="button"
+                        onClick={() => setRowPredicate(hint)}
+                        className="rounded border border-xblue/40 bg-xblue-soft/40 px-1.5 py-0.5 text-[10px] font-mono-tech text-xblue cursor-pointer"
+                      >
+                        {hint}
+                      </button>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
             <Input
-              placeholder="warehouse_code = 'W-2'"
+              placeholder={
+                resourceKind === "EDGE_TYPE"
+                  ? "edge.weight >= 1.0"
+                  : "warehouse_code = 'W-2'"
+              }
               value={rowPredicate}
               onChange={(e) => setRowPredicate(e.target.value)}
               data-testid="grant-row-predicate-input"

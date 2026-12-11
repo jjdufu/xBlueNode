@@ -46,6 +46,7 @@ const ALL_PURPOSES: readonly LlmPurpose[] = [
   "SUMMARIZE",
   "EXTRACT",
   "EMBED",
+  "RERANK",
 ];
 
 const STRUCTURED_MODES: readonly StructuredOutputMode[] = [
@@ -1033,12 +1034,14 @@ export function ProviderTable({
             {ALL_PURPOSES.map((p) => (
               <label
                 key={p}
+                data-testid={`provider-purpose-option-${p}`}
                 className="inline-flex items-center gap-1.5 rounded border border-border px-2.5 py-1 font-mono-tech text-[11px] cursor-pointer"
               >
                 <input
                   type="checkbox"
                   checked={purposes.includes(p)}
                   onChange={() => togglePurpose(p)}
+                  data-testid={`provider-purpose-checkbox-${p}`}
                   className="accent-xblue"
                 />
                 {p}

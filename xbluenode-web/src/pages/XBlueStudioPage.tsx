@@ -13,11 +13,13 @@ import {
   ChevronUp,
   Code2,
   Database,
+  FlaskConical,
   GitCompare,
   History,
   ListChecks,
   Minimize2,
   Plus,
+  Radar,
   RefreshCw,
   Save,
   ShieldAlert,
@@ -27,13 +29,15 @@ import {
 import { useI18n } from "@/i18n";
 import { MODULE_META } from "@/modules/meta";
 import { usePrincipal } from "@/lib/permissions";
-import { ApiError } from "@/lib/api/client";
+import { ApiError, requestJson } from "@/lib/api/client";
+import type { MappingSourceMode } from "@/lib/api/enums";
 import { axhubApi, type Dataset } from "@/lib/api/axhub";
 import { api, type TopologyNode } from "@/lib/api/rag";
 import {
   computeLocalPassCount,
   confirmProposalsLocally,
   countUnconfirmedProposals,
+  sanitizeSchemaDocForWire,
   xblueApi,
   type AiDraftRequest,
   type BlueNode,
@@ -47,6 +51,8 @@ import {
   type SchemaDoc,
   type SchemaDraft,
   type SchemaVersionSummary,
+  type StateMachineSpec,
+  type StateTransitionSpec,
   type SubgraphConsumptionResponse,
   type SubgraphInfo,
   type TypeMergeResolution,
@@ -70,10 +76,12 @@ import { ResizableWorkspace } from "@/components/ui/ResizableWorkspace";
 import { CanvasEdgeToggle } from "@/components/canvas/CanvasEdgeToggle";
 import { useCanvasHistory } from "@/components/canvas/useCanvasHistory";
 import { cn } from "@/lib/utils";
+import { AblationReportDrawer } from "@/components/xbluestudio/AblationReportDrawer";
 import { AiDraftWizard } from "@/components/xbluestudio/AiDraftWizard";
 import { CompetencySuiteModal } from "@/components/xbluestudio/CompetencySuiteModal";
 import { DomainApiDrawer } from "@/components/xbluestudio/DomainApiDrawer";
 import { EdgeTypeEditor } from "@/components/xbluestudio/EdgeTypeEditor";
+import { ImpactScanDrawer } from "@/components/xbluestudio/ImpactScanDrawer";
 import { IssueList } from "@/components/xbluestudio/IssueList";
 import { KnowledgeCandidatesModal } from "@/components/xbluestudio/KnowledgeCandidatesModal";
 import { MappingEditor } from "@/components/xbluestudio/MappingEditor";
@@ -85,6 +93,8 @@ import {
 } from "@/components/xbluestudio/NodeTypeCard";
 import { PropertyTable } from "@/components/xbluestudio/PropertyTable";
 import { RuleEditor } from "@/components/xbluestudio/RuleEditor";
+import { SdkDownloadModal } from "@/components/xbluestudio/SdkDownloadModal";
+import { StateMachineEditor } from "@/components/xbluestudio/StateMachineEditor";
 import {
   registerStudioCopilotContext,
   setFloatingCopilotOpen,
@@ -95,7 +105,13 @@ import { StudioSubgraphBar } from "@/components/xbluestudio/StudioSubgraphBar";
 import { SubgraphMergeDialog } from "@/components/xbluestudio/SubgraphMergeDialog";
 import { VersionPanel } from "@/components/xbluestudio/VersionPanel";
 
-type InspectorTab = "basic" | "properties" | "rules" | "edge" | "mappings";
+type InspectorTab =
+  | "basic"
+  | "properties"
+  | "rules"
+  | "state"
+  | "edge"
+  | "mappings";
 type DockTab = "issues" | "nodes";
 
 const EMPTY_DOC: SchemaDoc = {
@@ -217,6 +233,9 @@ export function XBlueStudioPage() {
     useState<SubgraphConsumptionResponse | null>(null);
   const [aiWizardOpen, setAiWizardOpen] = useState<boolean>(false);
   const [competencyModalOpen, setCompetencyModalOpen] = useState<boolean>(false);
+  const [impactScanOpen, setImpactScanOpen] = useState<boolean>(false);
+  const [ablationDrawerOpen, setAblationDrawerOpen] = useState<boolean>(false);
+  const [sdkModalOpen, setSdkModalOpen] = useState<boolean>(false);
   const [knowledgeCandidatesOpen, setKnowledgeCandidatesOpen] =
     useState<boolean>(false);
   const [headerMenu, setHeaderMenu] = useState<"ai" | "delivery" | null>(null);
@@ -249,16 +268,182 @@ export function XBlueStudioPage() {
   const [merging, setMerging] = useState<boolean>(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
 
+const skipNextValidationPlaceholder = null;
+void skipNextValidationPlaceholder;
+
+function parseRawStateMachine(raw: unknown): StateMachineSpec | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.state_property !== "string" || !Array.isArray(rec.states)) {
+    return null;
+  }
+  const states = rec.states.filter(
+    (s): s is string => typeof s === "string" && s.trim().length > 0
+  );
+  const protectedStates = Array.isArray(rec.sim_protected_states)
+    ? rec.sim_protected_states.filter((s): s is string => typeof s === "string")
+    : [];
+  const transitions: StateTransitionSpec[] = Array.isArray(rec.transitions)
+    ? rec.transitions
+        .filter(
+          (t): t is Record<string, unknown> =>
+            typeof t === "object" && t !== null && !Array.isArray(t)
+        )
+        .map((t) => ({
+          from_states: Array.isArray(t.from_states)
+            ? t.from_states.filter((s): s is string => typeof s === "string")
+            : [],
+          to_state: typeof t.to_state === "string" ? t.to_state : "",
+          via_action: typeof t.via_action === "string" ? t.via_action : "",
+        }))
+    : [];
+  return {
+    state_property: rec.state_property,
+    states,
+    initial_state:
+      typeof rec.initial_state === "string"
+        ? rec.initial_state
+        : (states[0] ?? ""),
+    sim_protected_states: protectedStates,
+    transitions,
+  };
+}
+
+function enrichSchemaDocV6Fields(
+  parsedDoc: SchemaDoc,
+  rawContainer: unknown
+): SchemaDoc {
+  if (
+    typeof rawContainer !== "object" ||
+    rawContainer === null ||
+    Array.isArray(rawContainer)
+  ) {
+    return parsedDoc;
+  }
+  const containerRec = rawContainer as Record<string, unknown>;
+  const docRec =
+    typeof containerRec.schema_doc === "object" &&
+    containerRec.schema_doc !== null &&
+    !Array.isArray(containerRec.schema_doc)
+      ? (containerRec.schema_doc as Record<string, unknown>)
+      : containerRec;
+
+  const rawNodes = Array.isArray(docRec.node_types) ? docRec.node_types : [];
+  const smByNodeName = new Map<string, StateMachineSpec>();
+  for (const item of rawNodes) {
+    if (typeof item === "object" && item !== null && !Array.isArray(item)) {
+      const r = item as Record<string, unknown>;
+      if (typeof r.name === "string" && r.state_machine) {
+        const sm = parseRawStateMachine(r.state_machine);
+        if (sm) smByNodeName.set(r.name, sm);
+      }
+    }
+  }
+
+  const rawMappings = Array.isArray(docRec.mappings) ? docRec.mappings : [];
+  const v6ByMapName = new Map<
+    string,
+    {
+      source_mode?: MappingSourceMode;
+      live_connection_id?: string | null;
+      live_object_ref?: string | null;
+      authority_rank?: number;
+    }
+  >();
+  for (const item of rawMappings) {
+    if (typeof item === "object" && item !== null && !Array.isArray(item)) {
+      const r = item as Record<string, unknown>;
+      if (typeof r.name === "string") {
+        const sourceMode: MappingSourceMode | undefined =
+          r.source_mode === "FEDERATED_LIVE" || r.source_mode === "LAKE_DATASET"
+            ? r.source_mode
+            : undefined;
+        v6ByMapName.set(r.name, {
+          ...(sourceMode ? { source_mode: sourceMode } : {}),
+          ...(typeof r.live_connection_id === "string" ||
+          r.live_connection_id === null
+            ? { live_connection_id: r.live_connection_id }
+            : {}),
+          ...(typeof r.live_object_ref === "string" ||
+          r.live_object_ref === null
+            ? { live_object_ref: r.live_object_ref }
+            : {}),
+          ...(typeof r.authority_rank === "number" &&
+          Number.isFinite(r.authority_rank)
+            ? { authority_rank: r.authority_rank }
+            : {}),
+        });
+      }
+    }
+  }
+
+  return {
+    node_types: parsedDoc.node_types.map((nt) => {
+      const sm = nt.state_machine ?? smByNodeName.get(nt.name);
+      return sm ? { ...nt, state_machine: sm } : nt;
+    }),
+    edge_types: parsedDoc.edge_types,
+    mappings: parsedDoc.mappings.map((m) => {
+      const extra = v6ByMapName.get(m.name);
+      return extra ? { ...m, ...extra } : m;
+    }),
+  };
+}
+
+function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
+  const base = sanitizeSchemaDocForWire(doc);
+  const origNodeByName = new Map<string, NodeTypeSpec>();
+  for (const nt of doc.node_types) {
+    origNodeByName.set(nt.name.trim(), nt);
+  }
+  const origMapByName = new Map<string, MappingSpec>();
+  for (const m of doc.mappings) {
+    origMapByName.set(m.name.trim(), m);
+  }
+  return {
+    node_types: base.node_types.map((nt) => {
+      const orig = origNodeByName.get(nt.name);
+      return orig?.state_machine
+        ? { ...nt, state_machine: orig.state_machine }
+        : nt;
+    }),
+    edge_types: base.edge_types,
+    mappings: base.mappings.map((m) => {
+      const orig = origMapByName.get(m.name);
+      if (!orig) return m;
+      return {
+        ...m,
+        ...(orig.source_mode ? { source_mode: orig.source_mode } : {}),
+        ...(orig.live_connection_id !== undefined
+          ? { live_connection_id: orig.live_connection_id }
+          : {}),
+        ...(orig.live_object_ref !== undefined
+          ? { live_object_ref: orig.live_object_ref }
+          : {}),
+        ...(typeof orig.authority_rank === "number"
+          ? { authority_rank: orig.authority_rank }
+          : {}),
+      };
+    }),
+  };
+}
+
   const skipNextValidationRef = useRef<boolean>(true);
 
   const loadSubgraphWorkspace = useCallback(
     async (slug: string, preferredDraftId?: string | null) => {
       skipNextValidationRef.current = true;
+      const sgQuery =
+        slug && slug !== "main" ? `?subgraph=${encodeURIComponent(slug)}` : "";
       const [
         sgList,
         pubSchema,
+        rawPubSchema,
         verList,
         draftList,
+        rawDraftsRes,
         mapList,
         nodeSnap,
         mainSchemaOpt,
@@ -272,10 +457,12 @@ export function XBlueStudioPage() {
           edge_types: [],
           mappings: [],
         })),
+        requestJson<unknown>(`/api/xblue/schema${sgQuery}`).catch(() => null),
         xblueApi
           .listSchemaVersions(slug)
           .catch(() => [] as SchemaVersionSummary[]),
         xblueApi.listDrafts(slug).catch(() => [] as SchemaDraft[]),
+        requestJson<unknown>(`/api/xblue/drafts${sgQuery}`).catch(() => null),
         xblueApi.listMappings(slug).catch(() => [] as MappingRecord[]),
         xblueApi.listNodes({ subgraph: slug }).catch(() => ({
           nodes: [] as BlueNode[],
@@ -302,14 +489,41 @@ export function XBlueStudioPage() {
           : [];
       setRuntimeNodes(resolvedNodes);
 
-      const openDrafts = draftList.filter((d) => d.status === "DRAFT");
+      const rawDraftItems: unknown[] = Array.isArray(rawDraftsRes)
+        ? rawDraftsRes
+        : typeof rawDraftsRes === "object" &&
+            rawDraftsRes !== null &&
+            "items" in rawDraftsRes &&
+            Array.isArray((rawDraftsRes as { items?: unknown }).items)
+          ? (rawDraftsRes as { items: unknown[] }).items
+          : [];
+      const rawDraftById = new Map<string, unknown>();
+      for (const item of rawDraftItems) {
+        if (typeof item === "object" && item !== null && "id" in item) {
+          const rid = (item as { id?: unknown }).id;
+          if (typeof rid === "string") rawDraftById.set(rid, item);
+        }
+      }
+
+      const openDrafts = draftList
+        .filter((d) => d.status === "DRAFT")
+        .map((d) => ({
+          ...d,
+          schema_doc: enrichSchemaDocV6Fields(
+            d.schema_doc,
+            rawDraftById.get(d.id)
+          ),
+        }));
       setDrafts(openDrafts);
 
-      const schemaDoc: SchemaDoc = {
-        node_types: pubSchema.node_types,
-        edge_types: pubSchema.edge_types,
-        mappings: pubSchema.mappings,
-      };
+      const schemaDoc: SchemaDoc = enrichSchemaDocV6Fields(
+        {
+          node_types: pubSchema.node_types,
+          edge_types: pubSchema.edge_types,
+          mappings: pubSchema.mappings,
+        },
+        rawPubSchema
+      );
 
       if (slug === "main") {
         setMainDoc(schemaDoc);
@@ -722,22 +936,72 @@ export function XBlueStudioPage() {
     setStatusBanner(null);
     try {
       let saved: SchemaDraft;
+      const wireDoc = serializeSchemaDocV6ForWire(workingDoc);
       if (activeDraft?.id) {
-        saved = await xblueApi.updateDraft(activeDraft.id, {
-          title: draftTitle,
-          schema_doc: workingDoc,
-        });
-      } else {
-        saved = await xblueApi.createDraft(
+        const rawSaved = await requestJson<unknown>(
+          `/api/xblue/drafts/${encodeURIComponent(activeDraft.id)}`,
           {
-            title:
-              draftTitle ||
-              tx(`${activeSubgraph} 草案`, `${activeSubgraph} Draft`),
-            schema_doc: workingDoc,
-            base_version: baseVersion,
-          },
-          activeSubgraph
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: draftTitle, schema_doc: wireDoc }),
+          }
         );
+        const baseSaved = await xblueApi
+          .getDraft(activeDraft.id)
+          .catch(() => ({ ...activeDraft, title: draftTitle, schema_doc: wireDoc }));
+        saved = {
+          ...baseSaved,
+          schema_doc: enrichSchemaDocV6Fields(
+            baseSaved.schema_doc,
+            rawSaved ?? { schema_doc: wireDoc }
+          ),
+        };
+      } else {
+        const sgQs =
+          activeSubgraph && activeSubgraph !== "main"
+            ? `?subgraph=${encodeURIComponent(activeSubgraph)}`
+            : "";
+        const nextTitle =
+          draftTitle ||
+          tx(`${activeSubgraph} 草案`, `${activeSubgraph} Draft`);
+        const rawCreated = await requestJson<Record<string, unknown>>(
+          `/api/xblue/drafts${sgQs}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: nextTitle,
+              schema_doc: wireDoc,
+              base_version: baseVersion,
+            }),
+          }
+        );
+        const createdId =
+          typeof rawCreated?.id === "string" ? rawCreated.id : "";
+        const baseCreated = createdId
+          ? await xblueApi.getDraft(createdId).catch(() => null)
+          : null;
+        saved = baseCreated
+          ? {
+              ...baseCreated,
+              schema_doc: enrichSchemaDocV6Fields(
+                baseCreated.schema_doc,
+                rawCreated
+              ),
+            }
+          : {
+              id: createdId,
+              subgraph_slug: activeSubgraph,
+              title: nextTitle,
+              source: "MANUAL",
+              base_version: baseVersion,
+              schema_doc: wireDoc,
+              ai_context: {},
+              issues: [],
+              status: "DRAFT",
+              created_at: "",
+              updated_at: "",
+            };
       }
       setActiveDraft(saved);
       setIssues(saved.issues);
@@ -746,7 +1010,11 @@ export function XBlueStudioPage() {
       const latestDrafts = await xblueApi
         .listDrafts(activeSubgraph)
         .catch(() => [saved]);
-      setDrafts(latestDrafts.filter((d) => d.status === "DRAFT"));
+      setDrafts(
+        latestDrafts
+          .filter((d) => d.status === "DRAFT")
+          .map((d) => (d.id === saved.id ? saved : d))
+      );
       setStatusBanner(
         tx(
           `草案「${saved.title}」已保存 (基线 v${saved.base_version})`,
@@ -769,24 +1037,73 @@ export function XBlueStudioPage() {
     if (activeDraft?.id && !isDirty) {
       return activeDraft;
     }
+    const wireDoc = serializeSchemaDocV6ForWire(workingDoc);
     let saved: SchemaDraft;
     if (activeDraft?.id) {
-      saved = await xblueApi.updateDraft(activeDraft.id, {
-        title: draftTitle,
-        schema_doc: workingDoc,
-      });
-    } else {
-      saved = await xblueApi.createDraft(
+      const rawSaved = await requestJson<unknown>(
+        `/api/xblue/drafts/${encodeURIComponent(activeDraft.id)}`,
         {
-          subgraph_slug: activeSubgraph,
-          title:
-            draftTitle ||
-            tx(`${activeSubgraph} 草案`, `${activeSubgraph} Draft`),
-          schema_doc: workingDoc,
-          base_version: baseVersion,
-        },
-        activeSubgraph
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: draftTitle, schema_doc: wireDoc }),
+        }
       );
+      const baseSaved = await xblueApi
+        .getDraft(activeDraft.id)
+        .catch(() => ({ ...activeDraft, title: draftTitle, schema_doc: wireDoc }));
+      saved = {
+        ...baseSaved,
+        schema_doc: enrichSchemaDocV6Fields(
+          baseSaved.schema_doc,
+          rawSaved ?? { schema_doc: wireDoc }
+        ),
+      };
+    } else {
+      const sgQs =
+        activeSubgraph && activeSubgraph !== "main"
+          ? `?subgraph=${encodeURIComponent(activeSubgraph)}`
+          : "";
+      const nextTitle =
+        draftTitle || tx(`${activeSubgraph} 草案`, `${activeSubgraph} Draft`);
+      const rawCreated = await requestJson<Record<string, unknown>>(
+        `/api/xblue/drafts${sgQs}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            subgraph_slug: activeSubgraph,
+            title: nextTitle,
+            schema_doc: wireDoc,
+            base_version: baseVersion,
+          }),
+        }
+      );
+      const createdId =
+        typeof rawCreated?.id === "string" ? rawCreated.id : "";
+      const baseCreated = createdId
+        ? await xblueApi.getDraft(createdId).catch(() => null)
+        : null;
+      saved = baseCreated
+        ? {
+            ...baseCreated,
+            schema_doc: enrichSchemaDocV6Fields(
+              baseCreated.schema_doc,
+              rawCreated
+            ),
+          }
+        : {
+            id: createdId,
+            subgraph_slug: activeSubgraph,
+            title: nextTitle,
+            source: "MANUAL",
+            base_version: baseVersion,
+            schema_doc: wireDoc,
+            ai_context: {},
+            issues: [],
+            status: "DRAFT",
+            created_at: "",
+            updated_at: "",
+          };
     }
     skipNextValidationRef.current = true;
     setActiveDraft(saved);
@@ -796,7 +1113,11 @@ export function XBlueStudioPage() {
     const latestDrafts = await xblueApi
       .listDrafts(activeSubgraph)
       .catch(() => [saved]);
-    setDrafts(latestDrafts.filter((d) => d.status === "DRAFT"));
+    setDrafts(
+      latestDrafts
+        .filter((d) => d.status === "DRAFT")
+        .map((d) => (d.id === saved.id ? saved : d))
+    );
     return saved;
   }, [
     canEdit,
@@ -1486,6 +1807,11 @@ export function XBlueStudioPage() {
             testId: "inspector-tab-rules",
           },
           {
+            key: "state",
+            label: tx("状态机", "States"),
+            testId: "inspector-tab-state",
+          },
+          {
             key: "edge",
             label: `${tx("关系", "Links")}(${workingDoc.edge_types.length})`,
             testId: "inspector-tab-edge",
@@ -1500,7 +1826,8 @@ export function XBlueStudioPage() {
 
       {(inspectorTab === "basic" ||
         inspectorTab === "properties" ||
-        inspectorTab === "rules") &&
+        inspectorTab === "rules" ||
+        inspectorTab === "state") &&
         workingDoc.node_types.length > 0 && (
           <div className="shrink-0 flex items-center gap-2 rounded-md bg-muted/35 px-2.5 py-1.5 text-xs">
             <span className="text-[11px] text-muted-foreground shrink-0">
@@ -1537,6 +1864,7 @@ export function XBlueStudioPage() {
                 setAppDrawerFilterNode(name);
                 setAppDrawerOpen(true);
               }}
+              onOpenStateMachine={() => setInspectorTab("state")}
             />
           ) : (
             <EmptyState
@@ -1580,6 +1908,23 @@ export function XBlueStudioPage() {
                 handleUpdateSelectedNode({
                   ...selectedNode,
                   derived_rules: nextDerived,
+                })
+              }
+            />
+          ) : (
+            <EmptyState
+              title={tx("未选中节点类型", "No node type selected")}
+            />
+          ))}
+
+        {inspectorTab === "state" &&
+          (selectedNode ? (
+            <StateMachineEditor
+              nodeType={selectedNode}
+              onChange={(nextSm) =>
+                handleUpdateSelectedNode({
+                  ...selectedNode,
+                  state_machine: nextSm,
                 })
               }
             />
@@ -1777,6 +2122,36 @@ export function XBlueStudioPage() {
                     )}
                   </div>
                 )}
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="open-impact-scan-btn"
+                  onClick={() => setImpactScanOpen(true)}
+                >
+                  <Radar className="h-3.5 w-3.5 text-xblue" />
+                  {tx("影响检查", "Impact")}
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="open-ablation-drawer-btn"
+                  onClick={() => setAblationDrawerOpen(true)}
+                >
+                  <FlaskConical className="h-3.5 w-3.5 text-xblue" />
+                  {tx("消融体检", "Ablation")}
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="open-sdk-modal-btn"
+                  onClick={() => setSdkModalOpen(true)}
+                >
+                  <Code2 className="h-3.5 w-3.5 text-xblue" />
+                  {tx("客户端 SDK", "SDK")}
+                </Button>
 
                 <div className="relative">
                   <Button
@@ -2456,6 +2831,28 @@ export function XBlueStudioPage() {
         activeDraftId={activeDraft?.id ?? null}
         canEdit={canEdit}
         onClose={() => setCompetencyModalOpen(false)}
+      />
+
+      <ImpactScanDrawer
+        open={impactScanOpen}
+        subgraphSlug={activeSubgraph}
+        activeDraftId={activeDraft?.id ?? null}
+        onClose={() => setImpactScanOpen(false)}
+      />
+
+      <AblationReportDrawer
+        open={ablationDrawerOpen}
+        subgraphSlug={activeSubgraph}
+        activeDraftId={activeDraft?.id ?? null}
+        nodeTypes={workingDoc.node_types}
+        canEdit={canEdit}
+        onClose={() => setAblationDrawerOpen(false)}
+      />
+
+      <SdkDownloadModal
+        open={sdkModalOpen}
+        subgraphSlug={activeSubgraph}
+        onClose={() => setSdkModalOpen(false)}
       />
 
       <SubgraphMergeDialog

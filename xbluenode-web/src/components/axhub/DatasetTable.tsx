@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-table";
 import {
   Clock,
+  GitFork,
   Network,
   Plus,
   RefreshCw,
@@ -53,6 +54,7 @@ import {
   Switch,
   Tabs,
 } from "@/components/ui/primitives";
+import { WideTableDecomposeModal } from "./WideTableDecomposeModal";
 
 const SOURCE_KINDS: SourceKind[] = [
   "FILE_TABLE",
@@ -147,6 +149,7 @@ export function DatasetTable({
 
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [pendingDeleteDs, setPendingDeleteDs] = useState<Dataset | null>(null);
+  const [decomposeTarget, setDecomposeTarget] = useState<Dataset | null>(null);
   const [deletingDs, setDeletingDs] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -443,6 +446,17 @@ export function DatasetTable({
                   data-testid={`preview-dataset-btn-${ds.name}`}
                 >
                   {tx("详情", "Details")}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDecomposeTarget(ds);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-xblue hover:bg-xblue-soft-hover transition-colors cursor-pointer"
+                  data-testid={`decompose-dataset-btn-${ds.name}`}
+                >
+                  {tx("宽表拆分", "Decompose")}
                 </button>
                 <button
                   type="button"
@@ -1002,6 +1016,19 @@ export function DatasetTable({
                   #{fmtNum(selectedDataset.last_snapshot_id, 0)}
                 </span>
               )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDecomposeTarget(selectedDataset);
+                }}
+                data-testid="inspector-decompose-btn"
+              >
+                <GitFork className="h-3.5 w-3.5 text-xblue" />
+                {tx("宽表拆分", "Decompose")}
+              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -1717,6 +1744,12 @@ export function DatasetTable({
           </div>
         )}
       </Modal>
+
+      <WideTableDecomposeModal
+        open={Boolean(decomposeTarget)}
+        dataset={decomposeTarget}
+        onClose={() => setDecomposeTarget(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(pendingDeleteDs)}

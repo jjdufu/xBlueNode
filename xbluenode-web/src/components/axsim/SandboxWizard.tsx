@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
+import { AsOfPicker } from "./AsOfPicker";
 
 export interface SandboxWizardProps {
   open: boolean;
@@ -74,6 +75,7 @@ export function SandboxWizard({
   const [maxDepth, setMaxDepth] = useState("3");
   const [direction, setDirection] = useState<GraphDirection>("BOTH");
   const [maxNodes, setMaxNodes] = useState("50000");
+  const [asOf, setAsOf] = useState<string>("");
 
   const [seedQuery, setSeedQuery] = useState("");
   const [seedCandidates, setSeedCandidates] = useState<BlueNode[]>([]);
@@ -459,8 +461,10 @@ export function SandboxWizard({
       const created = await axsimApi.createSandbox({
         name: trimmedName,
         ...(scope ? { scope } : {}),
+        ...(asOf.trim() ? { as_of: asOf.trim() } : {}),
       });
       setName("");
+      setAsOf("");
       setSelectedSeeds([]);
       setSelectedTypes([]);
       setSelectedLinkTypes([]);
@@ -577,6 +581,11 @@ export function SandboxWizard({
                   `模型 v${activeSandbox.schema_version}`,
                   `Schema v${activeSandbox.schema_version}`
                 )}
+              </Badge>
+            )}
+            {activeSandbox.as_of_ts && (
+              <Badge variant="xblue" data-testid="sandbox-as-of-badge">
+                {tx("历史时点", "As-Of")}: {fmtTime(activeSandbox.as_of_ts)}
               </Badge>
             )}
           </div>
@@ -736,6 +745,8 @@ export function SandboxWizard({
                 </Select>
               </div>
             </div>
+
+            <AsOfPicker value={asOf} onChange={setAsOf} />
 
             {/* Scope params */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

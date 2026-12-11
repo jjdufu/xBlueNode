@@ -3,6 +3,7 @@ import {
   GripVertical,
   Pencil,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
@@ -27,6 +28,7 @@ export interface WidgetFrameProps {
   loading?: boolean;
   error?: string | null;
   isEditing?: boolean;
+  isFocused?: boolean;
   isDark?: boolean;
   isScreen?: boolean;
   readOnly?: boolean;
@@ -36,6 +38,7 @@ export interface WidgetFrameProps {
   knownNodes?: Readonly<Record<string, KnownNodeSummary>>;
   onRefresh: (widgetId: string) => void;
   onEdit?: (widget: WidgetRecord) => void;
+  onFocus?: (widgetId: string) => void;
   onDelete?: (widgetId: string) => void;
   onExportWidget?: (widget: WidgetRecord) => void;
   onDrill?: (
@@ -56,6 +59,7 @@ export function WidgetFrame({
   loading = false,
   error = null,
   isEditing = false,
+  isFocused = false,
   isDark = false,
   isScreen = false,
   readOnly = false,
@@ -65,6 +69,7 @@ export function WidgetFrame({
   knownNodes,
   onRefresh,
   onEdit,
+  onFocus,
   onDelete,
   onExportWidget,
   onDrill,
@@ -87,7 +92,9 @@ export function WidgetFrame({
       className={`h-full w-full flex flex-col rounded-md border overflow-hidden ${
         isScreen
           ? "border-zinc-800 bg-zinc-950/90 text-zinc-100"
-          : "border-border bg-card text-card-foreground"
+          : isEditing && isFocused
+            ? "border-xblue ring-2 ring-xblue/40 bg-card text-card-foreground"
+            : "border-border bg-card text-card-foreground"
       }`}
       data-testid={`widget-frame-${widget.id}`}
       data-widget-kind={widget.widget_kind}
@@ -173,6 +180,23 @@ export function WidgetFrame({
                   loading ? "animate-spin text-xblue" : ""
                 }`}
               />
+            </button>
+          )}
+          {isEditing && canEdit && onFocus && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => onFocus(widget.id)}
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover-bg cursor-pointer ${
+                isFocused
+                  ? "text-xblue bg-xblue-soft"
+                  : "text-muted-foreground hover:text-xblue"
+              }`}
+              title={tx("聚焦改稿", "Focus for AI Patch")}
+              aria-label={tx("聚焦改稿", "Focus for AI Patch")}
+              data-testid={`focus-copilot-widget-${widget.id}`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
             </button>
           )}
           {isEditing && canEdit && onEdit && (

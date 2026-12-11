@@ -15,6 +15,7 @@ import {
 import { fetchMe, getCachedMe, requestJson, type MeResponse } from "@/lib/api";
 import { axhubApi, type Dataset } from "@/lib/api/axhub";
 import type { BlueNodeTypeDef } from "@/lib/api/xblue";
+import type { GuardEdgeTypeItem } from "@/components/axguard/constants";
 import {
   axguardApi,
   type CedarPolicyRecord,
@@ -201,6 +202,7 @@ export function AxGuardPage({
   const [grants, setGrants] = useState<GrantRecord[]>([]);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [nodeTypes, setNodeTypes] = useState<BlueNodeTypeDef[]>([]);
+  const [edgeTypes, setEdgeTypes] = useState<GuardEdgeTypeItem[]>([]);
 
   const effectivePerms = useMemo<readonly string[]>(() => {
     if (!me || !Array.isArray(me.permissions)) {
@@ -314,7 +316,10 @@ export function AxGuardPage({
         axguardApi.listColumnPolicies(),
         axguardApi.listGrants(),
         axhubApi.listDatasets({ limit: 100 }),
-        requestJson<{ node_types?: BlueNodeTypeDef[] }>("/api/xblue/schema"),
+        requestJson<{
+          node_types?: BlueNodeTypeDef[];
+          edge_types?: GuardEdgeTypeItem[];
+        }>("/api/xblue/schema"),
       ]);
 
       if (uRes.status === "fulfilled") setUsers(uRes.value);
@@ -334,19 +339,34 @@ export function AxGuardPage({
       ) {
         setNodeTypes(schemaRes.value.node_types);
       }
+      if (
+        schemaRes.status === "fulfilled" &&
+        Array.isArray(schemaRes.value?.edge_types)
+      ) {
+        setEdgeTypes(schemaRes.value.edge_types);
+      }
     } else if (hasGrantsAccess || hasAuditRead) {
-      const [gRes, dsRes, dRes] = await Promise.allSettled([
+      const [gRes, dsRes, dRes, schemaRes] = await Promise.allSettled([
         hasGrantsAccess ? axguardApi.listGrants() : Promise.resolve([]),
         hasGrantsAccess
           ? axhubApi.listDatasets({ limit: 100 })
           : Promise.resolve({ items: [], next_cursor: null }),
         hasGrantsAccess ? axguardApi.listDepartments() : Promise.resolve([]),
+        hasGrantsAccess
+          ? requestJson<{ edge_types?: GuardEdgeTypeItem[] }>("/api/xblue/schema")
+          : Promise.resolve({ edge_types: [] }),
       ]);
       if (gRes.status === "fulfilled") setGrants(gRes.value);
       if (dsRes.status === "fulfilled" && Array.isArray(dsRes.value?.items)) {
         setDatasets(dsRes.value.items);
       }
       if (dRes.status === "fulfilled") setDepartments(dRes.value);
+      if (
+        schemaRes.status === "fulfilled" &&
+        Array.isArray(schemaRes.value?.edge_types)
+      ) {
+        setEdgeTypes(schemaRes.value.edge_types);
+      }
     }
   }, [hasAuditRead, hasGuardAdmin, hasGrantsAccess]);
 
@@ -527,6 +547,7 @@ export function AxGuardPage({
             rowDefaults={rowDefaults}
             datasets={datasets}
             nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
             users={users}
             roles={roles}
             departments={departments}
@@ -539,6 +560,7 @@ export function AxGuardPage({
             columnPolicies={columnPolicies}
             datasets={datasets}
             nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
             roles={roles}
             departments={departments}
             onReload={loadCoreGovernanceData}
@@ -549,6 +571,7 @@ export function AxGuardPage({
           <GrantsPanel
             grants={grants}
             datasets={datasets}
+            edgeTypes={edgeTypes}
             departments={departments}
             roles={roles}
             users={users}

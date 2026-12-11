@@ -6,6 +6,7 @@ import {
   Copy,
   FileCode2,
   Loader2,
+  RefreshCw,
   Send,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
@@ -16,7 +17,7 @@ import type {
   FlowStepRecord,
 } from "@/lib/api/axflow";
 import type { StepStatus } from "@/lib/api/enums";
-import { Badge } from "@/components/ui/primitives";
+import { Badge, Button } from "@/components/ui/primitives";
 import { cn, copyTextToClipboard } from "@/lib/utils";
 import { formatDurationMs, renderRunStatusBadge } from "./RunHistory";
 
@@ -66,6 +67,8 @@ export interface RunTimelineProps {
   actions: ActionLogRecord[];
   nodes: FlowNodeDef[];
   polling: boolean;
+  retryingSyncId?: number | null;
+  onRetryActionSync?: (actionLogId: number) => void;
 }
 
 export function RunTimeline({
@@ -74,6 +77,8 @@ export function RunTimeline({
   actions,
   nodes,
   polling,
+  retryingSyncId = null,
+  onRetryActionSync,
 }: RunTimelineProps) {
   const { tx, tEnum, fmtNum } = useI18n();
   const [expandedStepIds, setExpandedStepIds] = useState<
@@ -366,7 +371,42 @@ export function RunTimeline({
                         )}
                       </button>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {act.sync_status &&
+                        act.sync_status !== "NOT_APPLICABLE" && (
+                          <Badge
+                            variant={
+                              act.sync_status === "EXT_SYNC_FAILED"
+                                ? "danger"
+                                : act.sync_status === "SYNCED"
+                                  ? "success"
+                                  : "outline"
+                            }
+                            data-testid={`timeline-action-sync-status-${act.id}`}
+                          >
+                            {tEnum(act.sync_status)}
+                          </Badge>
+                        )}
+                      {act.sync_status === "EXT_SYNC_FAILED" &&
+                        onRetryActionSync && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2 text-[10px] border-red-500/45 text-red-600 dark:text-red-400"
+                            disabled={retryingSyncId === act.id}
+                            onClick={() => onRetryActionSync(act.id)}
+                            data-testid={`timeline-retry-action-sync-btn-${act.id}`}
+                          >
+                            <RefreshCw
+                              className={cn(
+                                "h-2.5 w-2.5",
+                                retryingSyncId === act.id && "animate-spin"
+                              )}
+                            />
+                            {tx("重试同步", "Retry")}
+                          </Button>
+                        )}
                       {payloadEntries.map(([pk, pv]) => (
                         <Badge key={pk} variant="outline">
                           {pk}:{" "}

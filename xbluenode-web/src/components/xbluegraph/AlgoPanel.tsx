@@ -37,6 +37,21 @@ const ALGO_OPTIONS: readonly {
     zh: "强连通分量",
     en: "Strongly Connected",
   },
+  {
+    value: "LOUVAIN",
+    zh: "Louvain 社区",
+    en: "Louvain Community",
+  },
+  {
+    value: "BETWEENNESS_CENTRALITY",
+    zh: "介数中心性",
+    en: "Betweenness Centrality",
+  },
+  {
+    value: "KCORE",
+    zh: "K-Core 核数",
+    en: "K-Core Coreness",
+  },
 ];
 
 export type AlgoVisualMode = "NONE" | "SCORE_SIZE" | "COMMUNITY_COLOR";
@@ -60,6 +75,9 @@ export function AlgoPanel({
   const [seed, setSeed] = useState("42");
   const [degreeDir, setDegreeDir] = useState<TraversalDirection>("BOTH");
   const [weakMode, setWeakMode] = useState(false);
+  const [resolution, setResolution] = useState("1.0");
+  const [normalizedBtw, setNormalizedBtw] = useState(true);
+  const [minK, setMinK] = useState("2");
 
   const [running, setRunning] = useState(false);
   const [runResult, setRunResult] = useState<AlgoRunResponse | null>(null);
@@ -86,6 +104,22 @@ export function AlgoPanel({
     if (algo === "CONNECTED_COMPONENTS") {
       return { weak: weakMode };
     }
+    if (algo === "LOUVAIN") {
+      return {
+        resolution: Number(resolution) || 1.0,
+        max_iter: Number(maxIter) || 50,
+      };
+    }
+    if (algo === "BETWEENNESS_CENTRALITY") {
+      return {
+        normalized: normalizedBtw,
+      };
+    }
+    if (algo === "KCORE") {
+      return {
+        min_k: Math.max(1, Number.parseInt(minK, 10) || 1),
+      };
+    }
     return {};
   };
 
@@ -110,7 +144,10 @@ export function AlgoPanel({
       setRunResult(normalized);
 
       const defaultMode: AlgoVisualMode =
-        algo === "PAGERANK" || algo === "DEGREE"
+        algo === "PAGERANK" ||
+        algo === "DEGREE" ||
+        algo === "BETWEENNESS_CENTRALITY" ||
+        algo === "KCORE"
           ? "SCORE_SIZE"
           : "COMMUNITY_COLOR";
       setVisualMode(defaultMode);
@@ -231,6 +268,60 @@ export function AlgoPanel({
               checked={weakMode}
               onCheckedChange={setWeakMode}
               aria-label={tx("无向弱连通模式", "Weakly Connected Mode")}
+            />
+          </div>
+        )}
+
+        {algo === "LOUVAIN" && (
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <label className="text-muted-foreground block">
+                {tx("分辨率", "Resolution")}
+              </label>
+              <Input
+                value={resolution}
+                onChange={(e) => setResolution(e.target.value)}
+                data-testid="algo-louvain-resolution"
+                className="h-8 font-mono-tech text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-muted-foreground block">
+                {tx("最大轮次", "Max Rounds")}
+              </label>
+              <Input
+                value={maxIter}
+                onChange={(e) => setMaxIter(e.target.value)}
+                className="h-8 font-mono-tech text-xs"
+              />
+            </div>
+          </div>
+        )}
+
+        {algo === "BETWEENNESS_CENTRALITY" && (
+          <div className="flex items-center justify-between rounded-md bg-muted/30 px-2.5 py-1.5">
+            <span>{tx("归一化得分", "Normalized Score")}</span>
+            <Switch
+              checked={normalizedBtw}
+              onCheckedChange={setNormalizedBtw}
+              data-testid="algo-betweenness-normalized"
+              aria-label={tx("归一化得分", "Normalized Score")}
+            />
+          </div>
+        )}
+
+        {algo === "KCORE" && (
+          <div className="space-y-1">
+            <label className="text-muted-foreground block">
+              {tx("最小核阶", "Min Core K")}
+            </label>
+            <Input
+              type="number"
+              min={1}
+              value={minK}
+              onChange={(e) => setMinK(e.target.value)}
+              data-testid="algo-kcore-min-k"
+              className="h-8 font-mono-tech text-xs"
             />
           </div>
         )}
