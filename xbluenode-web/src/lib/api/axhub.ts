@@ -713,4 +713,48 @@ export const axhubApi = {
       `/api/axhub/reference-datasets/${encodeURIComponent(key)}/install`,
       { method: "POST" }
     ),
+
+  decomposeDatasetPreview: (
+    datasetId: string,
+    payload?: DecomposePreviewRequest
+  ) =>
+    requestJson<DecomposePreviewResponse>(
+      `/api/axhub/datasets/${encodeURIComponent(datasetId)}/decompose-preview`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload ?? {}),
+      }
+    ),
 };
+
+export interface DecomposeEntitySuggestion {
+  entity_name: string;
+  key_column: string;
+  tier: "STATIC_FACT" | "EVENT_DYNAMIC";
+  columns: string[];
+  distinct_keys: number;
+  functional_purity: number;
+  derived_sql: string;
+}
+
+export interface DecomposeLinkSuggestion {
+  link_name: string;
+  src_entity: string;
+  dst_entity: string;
+  src_key_column: string;
+  fk_column: string;
+}
+
+export interface DecomposePreviewRequest {
+  sample_rows?: number;
+  purity_threshold?: number;
+}
+
+export interface DecomposePreviewResponse {
+  lake_table: string;
+  sampled_rows: number;
+  total_columns: number;
+  suggested_entities: DecomposeEntitySuggestion[];
+  suggested_links: DecomposeLinkSuggestion[];
+}

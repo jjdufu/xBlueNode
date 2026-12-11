@@ -264,6 +264,9 @@ export interface ActionLogRecord {
   status: ActionLogStatus;
   idempotency_key: string;
   error_message: string | null;
+  sync_status?: "NOT_APPLICABLE" | "PENDING_EXT_SYNC" | "SYNCED" | "EXT_SYNC_FAILED";
+  sync_flow_run_id?: string | null;
+  sync_error?: string | null;
   created_at: string;
 }
 
@@ -2978,5 +2981,12 @@ export function formatConditionSummary(
     case "EVENT_MATCH":
       return isZh ? "事件主题匹配" : "Event Topic Match";
   }
+}
+
+export function retryActionSync(actionLogId: number): Promise<ActionLogRecord> {
+  return requestJson<ActionLogRecord>(
+    `/api/axflow/actions/${encodeURIComponent(String(actionLogId))}/retry-sync`,
+    { method: "POST" }
+  );
 }
 

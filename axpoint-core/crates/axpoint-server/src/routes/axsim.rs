@@ -1795,6 +1795,7 @@ async fn resolve_or_create_tool_sandbox(
                     depth: 6,
                     ..SandboxScope::default()
                 }),
+                as_of: None,
             },
             policy_ctx,
         )

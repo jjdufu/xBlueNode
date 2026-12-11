@@ -218,11 +218,15 @@ export interface AxSandboxRecord {
   sim_result: AxSimQuickResult | null;
   created_at: string;
   updated_at?: string;
+  as_of_ts?: string | null;
+  base_schema_hash?: string;
+  schema_drifted?: boolean;
 }
 
 export interface CreateSandboxRequest {
   name: string;
   scope?: SandboxScope;
+  as_of?: string | null;
 }
 
 export interface SandboxGraphNode {
@@ -455,6 +459,9 @@ export interface CreateDecisionRequest {
   changes?: DecisionChangeInput[];
   tolerance_ratio?: number;
   trigger_flow_id?: string | null;
+  selected_node_ids?: string[];
+  selected_metrics?: string[];
+  allow_schema_drift?: boolean;
 }
 
 export interface DecisionRecord {

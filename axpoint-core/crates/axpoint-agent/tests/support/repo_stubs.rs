@@ -1893,6 +1893,9 @@ impl FlowRepository for MockStep09Store {
             status: input.status,
             idempotency_key: input.idempotency_key,
             error_message: input.error_message,
+            sync_status: Default::default(),
+            sync_flow_run_id: None,
+            sync_error: None,
             created_at: Utc::now(),
         };
         guard.action_logs.push(rec.clone());

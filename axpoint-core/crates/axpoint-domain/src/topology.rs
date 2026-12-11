@@ -447,7 +447,7 @@ pub struct AxSimAction {
 }
 
 /// Request to create a new isolated `AxSim` sandbox (`09-STEP10` §10.2.1).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateAxSandboxRequest {
     /// Sandbox name.
@@ -455,6 +455,9 @@ pub struct CreateAxSandboxRequest {
     /// Optional scope filter for bounded subgraph cloning.
     #[serde(default)]
     pub scope: Option<crate::sim::SandboxScope>,
+    /// Optional historical point-in-time timestamp (`xb_node_history` / `xb_link_history`, `03-STEP43` §43.0).
+    #[serde(default)]
+    pub as_of: Option<DateTime<Utc>>,
 }
 
 /// Request to run quick causal simulation inside `AxSim` (`09-STEP10` §10.9 & `06-STEP28` §28.0).
@@ -560,6 +563,15 @@ pub struct AxSandboxRecord {
     /// Last modification timestamp.
     #[serde(default = "Utc::now")]
     pub updated_at: DateTime<Utc>,
+    /// Historical point-in-time timestamp when cloned from `xb_node_history` (`03-STEP43` §43.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of_ts: Option<DateTime<Utc>>,
+    /// SHA-256 digest of published `SchemaDoc` captured at sandbox creation (`03-STEP43` §43.0).
+    #[serde(default)]
+    pub base_schema_hash: String,
+    /// `true` when current published production `SchemaDoc` differs from `base_schema_hash` (`03-STEP43` §43.0).
+    #[serde(default)]
+    pub schema_drifted: bool,
 }
 
 const fn default_sim_converged() -> bool {

@@ -396,7 +396,10 @@ async fn resolve_filter_deps_for_event<G: GraphStorePort + ?Sized>(
             });
             Ok(Some((deps, None)))
         }
-        OutboxTopic::ApprovalDecided | OutboxTopic::ExportFinished => Ok(None),
+        OutboxTopic::ApprovalDecided
+        | OutboxTopic::ExportFinished
+        | OutboxTopic::ObjectActionTriggered
+        | OutboxTopic::ActionSyncFailed => Ok(None),
     }
 }
 

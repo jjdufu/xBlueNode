@@ -9,10 +9,11 @@ use axpoint_domain::analytics::{
     SidecarScoreTrainRequest, SidecarScoreTrainResponse,
 };
 use axpoint_domain::axhub::{
-    CommitStagingRequest, ConnectionTestResult, ConnectorSpecDto, DiscoveredObject,
-    LakeMaintenanceRequest, LakeMaintenanceResult, LakePreviewRequest, LakeSnapshotInfo,
-    PreviewResponse, SidecarConnectorRequest, SidecarParseByPathRequest, SidecarPreviewRequest,
-    SidecarSyncRequest, SidecarSyncResult, UnifiedParseResponse,
+    CommitStagingRequest, ConnectionTestResult, ConnectorSpecDto, DecomposePreviewResponse,
+    DiscoveredObject, LakeMaintenanceRequest, LakeMaintenanceResult, LakePreviewRequest,
+    LakeSnapshotInfo, PreviewResponse, SidecarConnectorRequest, SidecarDecomposePreviewRequest,
+    SidecarParseByPathRequest, SidecarPreviewRequest, SidecarSyncRequest, SidecarSyncResult,
+    UnifiedParseResponse,
 };
 use axpoint_domain::enums::ExportFormat;
 use axpoint_domain::export::{RenderChartRequest, SidecarExportRequest, SidecarExportResponse};
@@ -665,6 +666,31 @@ impl SidecarPort for HttpSidecarClient {
                     AppError::Timeout("UPSTREAM_TIMEOUT")
                 } else {
                     AppError::Parser(format!("sidecar /scoring/train failed: {err}"))
+                }
+            })?;
+
+        Self::decode_response(resp).await
+    }
+
+    async fn decompose_lake_preview(
+        &self,
+        tenant_id: &str,
+        req: &SidecarDecomposePreviewRequest,
+    ) -> Result<DecomposePreviewResponse, AppError> {
+        let resp = self
+            .http
+            .post(self.endpoint("/lake/decompose_preview"))
+            .header("X-AxPoint-Tenant", tenant_id)
+            .header("traceparent", outbound_traceparent())
+            .timeout(SIDECAR_SCORING_TIMEOUT)
+            .json(req)
+            .send()
+            .await
+            .map_err(|err| {
+                if err.is_timeout() {
+                    AppError::Timeout("UPSTREAM_TIMEOUT")
+                } else {
+                    AppError::Parser(format!("sidecar /lake/decompose_preview failed: {err}"))
                 }
             })?;
 

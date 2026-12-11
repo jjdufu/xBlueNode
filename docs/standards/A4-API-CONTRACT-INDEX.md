@@ -40,7 +40,7 @@
 | `POST /connections/{id}/preview` | `DATA_READ` | 同上 |
 | `POST /credentials/rotate` | `DATA_ADMIN` | §02.2 |
 | `GET /datasets`、`POST /datasets`、`GET /datasets/{id}`、`PATCH /datasets/{id}`、`DELETE /datasets/{id}` | `DATA_READ` / `DATA_SYNC` / `DATA_ADMIN` | §02.9.5 |
-| `POST /datasets/{id}/sync`、`GET /datasets/{id}/sync-jobs`、`GET /datasets/{id}/preview`、`GET /datasets/{id}/snapshots` | `DATA_SYNC` / `DATA_READ` | 同上 |
+| `POST /datasets/{id}/sync`、`GET /datasets/{id}/sync-jobs`、`GET /datasets/{id}/preview`、`POST /datasets/{id}/decompose-preview`、`GET /datasets/{id}/snapshots` | `DATA_SYNC` / `DATA_READ` | 同上、[01-STEP41](../../plans/v6-federated-runtime-and-app-factory-step41-46/federated-and-runtime/01-STEP41-TRUE-LOG-CDC-DURABLE-STREAMS-AND-WIDE-TABLE-DECOMPOSE.md) §41.2 |
 | `GET /datasets/{id}/columns`、`PUT /datasets/{id}/columns/{column}` | `DATA_READ` / `DATA_ADMIN` | 同上 |
 | `GET /datasets/{id}/quality-rules`、`POST /datasets/{id}/quality-rules`、`DELETE /quality-rules/{rule_id}` | `DATA_READ` / `DATA_ADMIN` | §02.9.4 |
 | `GET /datasets/{id}/lineage` | `DATA_READ` | §02.9.5 |

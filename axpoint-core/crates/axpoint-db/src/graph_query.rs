@@ -1271,6 +1271,20 @@ fn execute_graph_algorithm(
                 Ok(run_strongly_connected(metas, graph))
             }
         }
+        GraphAlgo::Louvain | GraphAlgo::BetweennessCentrality | GraphAlgo::Kcore => {
+            let title_by_id: BTreeMap<Uuid, String> =
+                metas.iter().map(|m| (m.id, m.title.clone())).collect();
+            let raw = axpoint_domain::algo::execute_algorithm_on_graph(algo, graph, params)?;
+            Ok(raw
+                .into_iter()
+                .map(|o| ComputedNodeOutcome {
+                    node_id: o.node_id,
+                    title: title_by_id.get(&o.node_id).cloned().unwrap_or_default(),
+                    score: o.score,
+                    community: o.community,
+                })
+                .collect())
+        }
     }
 }
 

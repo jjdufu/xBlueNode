@@ -280,6 +280,7 @@ impl SyncDatasetHandler {
         )
         .await?;
         let pending_webhook_ids = src.pending_webhook_ids;
+        let geo_line_merge = src.source_ref.get("geo_line_merge").cloned();
         let sync_req = SidecarSyncRequest {
             tenant_id: job.tenant_id.clone(),
             dataset_id: ds.id.to_string(),
@@ -303,6 +304,7 @@ impl SyncDatasetHandler {
             continuous_stream: ds.continuous_stream,
             cdc_slot_meta: ds.cdc_slot_meta.clone(),
             enabled_pack,
+            geo_line_merge,
         };
 
         let result = self

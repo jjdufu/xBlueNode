@@ -1207,6 +1207,8 @@ mod tests {
                     semantic_layer_tier: None,
                     domain_group: None,
                     actions: Vec::new(),
+                    state_machine: None,
+                    authoritative_mappings: Default::default(),
                 },
                 NodeTypeSpec {
                     id: None,
@@ -1226,6 +1228,8 @@ mod tests {
                     semantic_layer_tier: None,
                     domain_group: None,
                     actions: Vec::new(),
+                    state_machine: None,
+                    authoritative_mappings: Default::default(),
                 },
             ],
             edge_types: vec![EdgeTypeSpec {

@@ -1276,3 +1276,65 @@ export const xblueviewShareApi = {
     triggerBlobDownload(blob, resolvedName);
   },
 };
+
+export interface DashboardSnapshotRecord {
+  id: string;
+  dashboard_id: string;
+  reason: string;
+  snapshot_json: Record<string, unknown>;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface DashboardPatchOp {
+  op: "ADD_WIDGET" | "UPDATE_WIDGET" | "REMOVE_WIDGET" | "REFLOW_LAYOUT";
+  widget_id?: string | null;
+  widget_kind?: string | null;
+  title?: string | null;
+  sql?: string | null;
+  position?: WidgetPosition | null;
+}
+
+export interface ViewCopilotRequest {
+  prompt: string;
+  focused_widget_id?: string | null;
+}
+
+export interface ViewCopilotResponse {
+  snapshot_id: string;
+  applied_ops: DashboardPatchOp[];
+  summary: string;
+  widgets: WidgetRecord[];
+}
+
+export function runDashboardCopilot(
+  dashboardId: string,
+  req: ViewCopilotRequest
+): Promise<ViewCopilotResponse> {
+  return requestJson<ViewCopilotResponse>(
+    `/api/xblueview/dashboards/${encodeURIComponent(dashboardId)}/copilot`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    }
+  );
+}
+
+export function listDashboardSnapshots(
+  dashboardId: string
+): Promise<{ items: DashboardSnapshotRecord[] }> {
+  return requestJson<{ items: DashboardSnapshotRecord[] }>(
+    `/api/xblueview/dashboards/${encodeURIComponent(dashboardId)}/snapshots`
+  );
+}
+
+export function restoreDashboardSnapshot(
+  dashboardId: string,
+  snapshotId: string
+): Promise<DashboardRecord> {
+  return requestJson<DashboardRecord>(
+    `/api/xblueview/dashboards/${encodeURIComponent(dashboardId)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+    { method: "POST" }
+  );
+}

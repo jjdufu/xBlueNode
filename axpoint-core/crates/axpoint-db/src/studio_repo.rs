@@ -184,6 +184,16 @@ fn decode_published_node_type(r: &sqlx::postgres::PgRow) -> NodeTypeSpec {
     let semantic_layer_tier = raw_tier
         .as_deref()
         .and_then(|s| SemanticLayerTier::from_str(s).ok());
+    let state_machine: Option<axpoint_domain::studio::StateMachineSpec> = r
+        .try_get::<Option<serde_json::Value>, _>("state_machine")
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok());
+    let authoritative_mappings: BTreeMap<String, String> = r
+        .try_get::<serde_json::Value, _>("authoritative_mappings")
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
     NodeTypeSpec {
         id: Some(r.get("id")),
         name: r.get("name"),
@@ -202,6 +212,8 @@ fn decode_published_node_type(r: &sqlx::postgres::PgRow) -> NodeTypeSpec {
         semantic_layer_tier,
         domain_group: r.get("domain_group"),
         actions,
+        state_machine,
+        authoritative_mappings,
     }
 }
 
@@ -245,7 +257,7 @@ pub(crate) async fn load_schema_doc_tx(
     let node_rows = sqlx::query(
         "SELECT id, name, display_name, description, icon, color, title_template,
                 properties, agg_rules, derived_rules, sync_to_knowledge, pos_x, pos_y,
-                semantic_layer_tier, domain_group, actions
+                semantic_layer_tier, domain_group, actions, state_machine, authoritative_mappings
            FROM xb_node_types
           WHERE tenant_id = $1 AND subgraph_slug = $2
           ORDER BY created_at ASC, name ASC",
@@ -531,6 +543,9 @@ fn decode_mapping_run_row(row: &sqlx::postgres::PgRow) -> Result<MappingRunRecor
         points_written: row.get("points_written"),
         rows_rejected: row.get("rows_rejected"),
         reject_samples,
+        skipped_lower_authority_fields: row
+            .try_get("skipped_lower_authority_fields")
+            .unwrap_or(0),
         status,
         error_message: row.get("error_message"),
         started_at: row.get("started_at"),

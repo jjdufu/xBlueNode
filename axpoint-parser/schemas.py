@@ -92,7 +92,7 @@ SourceKind = Literal[
     "DERIVED_VIEW",
 ]
 
-SyncMode = Literal["SNAPSHOT", "APPEND", "UPSERT", "LOG_CDC"]
+SyncMode = Literal["SNAPSHOT", "APPEND", "UPSERT", "LOG_CDC", "SNAPSHOT_PK_DIFF"]
 DesignMaturityLiteral = Literal["PROPOSED", "CONFIRMED"]
 ReplayOriginModeLiteral = Literal["SINGLE_ORIGIN", "ALL_ORIGINS"]
 TemplatePackKindLiteral = Literal["STANDARD", "EXTENSION"]
@@ -316,6 +316,7 @@ class SyncRequest(BaseModel):
     continuous_stream: bool = False
     cdc_slot_meta: dict[str, Any] = Field(default_factory=dict)
     enabled_pack: str | None = None
+    geo_line_merge: dict[str, Any] | None = None
     lake_table: str
     schema_policy: SchemaPolicy = "ADDITIVE"
     expected_schema: list[ColumnProfile] = Field(default_factory=list)
@@ -593,3 +594,44 @@ class PiiAnonymizeResponse(BaseModel):
     """Response body for POST /pii/anonymize (Step 13 §13.8.1)."""
 
     texts: list[str]
+
+
+class DecomposeEntitySuggestion(BaseModel):
+    """Suggested normalized entity table extracted from a wide lake table (Step 41 §41.2)."""
+
+    entity_name: str
+    key_column: str
+    tier: Literal["STATIC_FACT", "EVENT_DYNAMIC"] = "STATIC_FACT"
+    columns: list[str] = Field(default_factory=list)
+    distinct_keys: int = 0
+    functional_purity: float = Field(default=1.0, ge=0.0, le=1.0)
+    derived_sql: str = ""
+
+
+class DecomposeLinkSuggestion(BaseModel):
+    """Suggested foreign-key relationship link between decomposed entities (Step 41 §41.2)."""
+
+    link_name: str
+    src_entity: str
+    dst_entity: str
+    src_key_column: str
+    fk_column: str
+
+
+class DecomposePreviewRequest(BaseModel):
+    """Request body for POST /lake/decompose_preview (Step 41 §41.2)."""
+
+    tenant_id: str
+    lake_table: str
+    sample_rows: int = Field(default=5_000, ge=10, le=20_000)
+    purity_threshold: float = Field(default=0.98, ge=0.5, le=1.0)
+
+
+class DecomposePreviewResponse(BaseModel):
+    """Response body for POST /lake/decompose_preview (Step 41 §41.2)."""
+
+    lake_table: str
+    sampled_rows: int
+    total_columns: int
+    suggested_entities: list[DecomposeEntitySuggestion] = Field(default_factory=list)
+    suggested_links: list[DecomposeLinkSuggestion] = Field(default_factory=list)

@@ -246,6 +246,8 @@ define_str_enum! {
         Upsert => "UPSERT",
         /// Log-based change data capture (`pgoutput` / MySQL `ROW` binlog) capturing physical deletes (`07-STEP29` §29.1).
         LogCdc => "LOG_CDC",
+        /// Explicit opt-in bounded primary-key snapshot diff (`<= 200,000` rows) when logical replication slots are unavailable (`01-STEP41` §41.2).
+        SnapshotPkDiff => "SNAPSHOT_PK_DIFF",
     }
 }
 
@@ -344,6 +346,10 @@ define_str_enum! {
         AlertResolved => "alert.resolved",
         /// Document export job finished.
         ExportFinished => "export.finished",
+        /// Domain object `ActionSpec` committed with `trigger_flow_slug` (`03-STEP43` §43.0).
+        ObjectActionTriggered => "object.action_triggered",
+        /// Downstream external `AxFlow` sync failed after object action commit (`03-STEP43` §43.0).
+        ActionSyncFailed => "action.sync_failed",
     }
 }
 
@@ -418,6 +424,12 @@ define_str_enum! {
         LabelPropagation => "LABEL_PROPAGATION",
         /// Connected components unified endpoint identifier.
         ConnectedComponents => "CONNECTED_COMPONENTS",
+        /// Modularity-optimizing community detection (`02-STEP42` §42.0).
+        Louvain => "LOUVAIN",
+        /// Exact Brandes shortest-path betweenness centrality (`02-STEP42` §42.0).
+        BetweennessCentrality => "BETWEENNESS_CENTRALITY",
+        /// Iterative `k`-core decomposition degeneracy coreness (`02-STEP42` §42.0).
+        Kcore => "KCORE",
     }
 }
 
@@ -877,6 +889,22 @@ define_str_enum! {
         ScoreModelPromote => "SCORE_MODEL_PROMOTE",
         /// Constrained panel-slot strategy replay executed (`01-STEP36` / `03-STEP38`).
         SimReplayRun => "SIM_REPLAY_RUN",
+        /// Subgraph `.axpack.zip` secret-stripped archive exported (`04-STEP44` §44.1).
+        PackExport => "PACK_EXPORT",
+        /// Subgraph `.axpack.zip` archive imported (`04-STEP44` §44.1).
+        PackImport => "PACK_IMPORT",
+        /// Shared capability listing published or reviewed (`04-STEP44` §44.1).
+        RegistryPublish => "REGISTRY_PUBLISH",
+        /// Tenant subscribed to a shared capability listing (`04-STEP44` §44.1).
+        RegistrySubscribe => "REGISTRY_SUBSCRIBE",
+        /// Shared capability listing suspended, unlisted, or unsubscribed (`04-STEP44` §44.1).
+        RegistryRevoke => "REGISTRY_REVOKE",
+        /// Conversational incremental widget patch applied to an `xBlueView` dashboard (`04-STEP44` §44.1).
+        ViewCopilotPatch => "VIEW_COPILOT_PATCH",
+        /// Scoped `axp_` token granted via MCP OAuth 2.0 PKCE exchange (`04-STEP44` §44.1).
+        McpOauthGrant => "MCP_OAUTH_GRANT",
+        /// Failed external action synchronization compensated via retry (`03-STEP43` / `04-STEP44`).
+        ActionSyncRetry => "ACTION_SYNC_RETRY",
     }
 }
 
@@ -911,6 +939,8 @@ define_str_enum! {
         Agent => "AGENT",
         /// Grounded synthesis and summarization.
         Summarize => "SUMMARIZE",
+        /// Cross-encoder passage reranking after hybrid retrieval (`04-STEP44` §44.0).
+        Rerank => "RERANK",
     }
 }
 
@@ -1331,6 +1361,92 @@ define_str_enum! {
         Standard => "STANDARD",
         /// Controlled optional extension pack with external feeds or scheduled flows (`enabled = false` by default).
         Extension => "EXTENSION",
+    }
+}
+
+define_str_enum! {
+    /// Data source binding mode on an `xBlueStudio` `MappingSpec` (`02-STEP42` §42.0).
+    #[derive(Default)]
+    pub enum MappingSourceMode {
+        /// Materializes or queries a `DuckLake` dataset (`ds_datasets`).
+        #[default]
+        LakeDataset => "LAKE_DATASET",
+        /// Zero-copy live federated query against an attached `ds_connections` table/view.
+        FederatedLive => "FEDERATED_LIVE",
+    }
+}
+
+define_str_enum! {
+    /// External downstream flow synchronization status on `ax_action_log.sync_status` (`03-STEP43` §43.0).
+    #[derive(Default)]
+    pub enum ActionSyncStatus {
+        /// Action has no bound `trigger_flow_slug` external synchronization.
+        #[default]
+        NotApplicable => "NOT_APPLICABLE",
+        /// Outbox event emitted and awaiting `AxFlow` completion.
+        PendingExtSync => "PENDING_EXT_SYNC",
+        /// Downstream external synchronization `AxFlow` succeeded.
+        Synced => "SYNCED",
+        /// Downstream external synchronization `AxFlow` failed and awaits `/retry-sync` compensation.
+        ExtSyncFailed => "EXT_SYNC_FAILED",
+    }
+}
+
+define_str_enum! {
+    /// Verification outcome of an isolated copy-on-write ablation and holdout run (`03-STEP43` §43.0).
+    #[derive(Default)]
+    pub enum AblationRunStatus {
+        /// Double-run byte reproducibility, ablation invariants, and holdout assertions all passed.
+        #[default]
+        Pass => "PASS",
+        /// Removing a declared rule/mapping/type failed to change expected target outputs.
+        AblationInvariantViolated => "ABLATION_INVARIANT_VIOLATED",
+        /// Two identical materialization & propagation runs produced divergent SHA-256 digests.
+        ReproducibilityFailed => "REPRODUCIBILITY_FAILED",
+        /// Holdout assertion precision/recall fell below required thresholds.
+        HoldoutFailed => "HOLDOUT_FAILED",
+    }
+}
+
+define_str_enum! {
+    /// Asset category published into the two-tier Capability Registry (`04-STEP44` §44.1).
+    #[derive(Default)]
+    pub enum SharedAssetKind {
+        /// Full-subgraph `.axpack.zip` template pack clonable into an isolated subgraph.
+        #[default]
+        AppPack => "APP_PACK",
+        /// Live published `AxAgent` invoked against publisher data using caller LLM quota.
+        LiveAgent => "LIVE_AGENT",
+        /// Zero-copy read-only subscribed hypergraph document collection.
+        KnowledgeBase => "KNOWLEDGE_BASE",
+    }
+}
+
+define_str_enum! {
+    /// Visibility tier of a Capability Registry listing (`04-STEP44` §44.1).
+    #[derive(Default)]
+    pub enum SharedVisibility {
+        /// Visible only within the publishing tenant.
+        #[default]
+        Tenant => "TENANT",
+        /// Visible across authenticated platform tenants once `review_status == APPROVED`.
+        Platform => "PLATFORM",
+    }
+}
+
+define_str_enum! {
+    /// Governance lifecycle status of a Capability Registry listing (`04-STEP44` §44.1).
+    #[derive(Default)]
+    pub enum SharedReviewStatus {
+        /// Awaiting platform administrator review before cross-tenant exposure.
+        PendingReview => "PENDING_REVIEW",
+        /// Approved and active for discovery and subscription.
+        #[default]
+        Approved => "APPROVED",
+        /// Administratively suspended with immediate cross-tenant circuit-breaking.
+        Suspended => "SUSPENDED",
+        /// Unlisted by publisher with immediate cross-tenant circuit-breaking.
+        Unlisted => "UNLISTED",
     }
 }
 

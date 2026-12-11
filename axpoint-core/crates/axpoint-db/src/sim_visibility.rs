@@ -865,6 +865,9 @@ fn decode_governed_sandbox_row(row: &sqlx::postgres::PgRow) -> Result<AxSandboxR
         sim_result,
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
+        as_of_ts: row.try_get("as_of_ts").unwrap_or(None),
+        base_schema_hash: row.try_get("base_schema_hash").unwrap_or_default(),
+        schema_drifted: false,
     })
 }
 
@@ -1152,6 +1155,9 @@ impl SimVisibilityPort for PgStore {
             sim_result: None,
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
+            as_of_ts: row.try_get("as_of_ts").unwrap_or(None),
+            base_schema_hash: row.try_get("base_schema_hash").unwrap_or_default(),
+            schema_drifted: false,
         })
     }
 

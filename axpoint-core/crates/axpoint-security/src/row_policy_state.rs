@@ -189,7 +189,7 @@ fn compile_compound_ident(
     allowed_columns: Option<&BTreeSet<String>>,
     ctx: ScalarContext,
 ) -> Result<CompiledPredicate, AppError> {
-    if target_kind != PolicyTargetKind::NodeType {
+    if target_kind == PolicyTargetKind::Dataset {
         return Err(invalid_pred(
             "table-qualified columns are forbidden in dataset row predicates",
         ));
@@ -208,7 +208,7 @@ fn compile_compound_ident(
                     check_whitelist(clean_col, false, allowed_columns)?;
                     Ok(compile_node_metric_access(clean_col))
                 }
-                "node" => {
+                "node" if target_kind == PolicyTargetKind::NodeType => {
                     let lower = clean_col.to_ascii_lowercase();
                     if matches!(
                         lower.as_str(),
@@ -224,12 +224,29 @@ fn compile_compound_ident(
                         )))
                     }
                 }
+                "edge" if target_kind == PolicyTargetKind::EdgeType => {
+                    let lower = clean_col.to_ascii_lowercase();
+                    if matches!(lower.as_str(), "link_type" | "weight" | "updated_at") {
+                        Ok(CompiledPredicate {
+                            duckdb_sql: format!("\"{lower}\""),
+                            pg_sql: lower,
+                        })
+                    } else {
+                        Err(invalid_pred(format!(
+                            "unknown edge core field 'edge.{clean_col}'; use edge.prop.<k> or edge.metric.<k>"
+                        )))
+                    }
+                }
                 _ => Err(invalid_pred(format!(
-                    "unsupported qualifier '{ns}' in node row predicate; use properties.<k> or metrics.<k>"
+                    "unsupported qualifier '{ns}' in row predicate; use properties.<k> or metrics.<k>"
                 ))),
             }
         }
-        [root, ns, col] if root.eq_ignore_ascii_case("node") => {
+        [root, ns, col]
+            if (target_kind == PolicyTargetKind::NodeType && root.eq_ignore_ascii_case("node"))
+                || (target_kind == PolicyTargetKind::EdgeType
+                    && root.eq_ignore_ascii_case("edge")) =>
+        {
             let ns_lower = ns.to_ascii_lowercase();
             let clean_col = ensure_valid_ident_chars(col)?;
             check_whitelist(clean_col, false, allowed_columns)?;
@@ -237,12 +254,12 @@ fn compile_compound_ident(
                 "prop" | "properties" => Ok(compile_node_property_access(clean_col, ctx)),
                 "metric" | "metrics" => Ok(compile_node_metric_access(clean_col)),
                 _ => Err(invalid_pred(format!(
-                    "unsupported node state namespace 'node.{ns}'; expected node.prop.<k> or node.metric.<k>"
+                    "unsupported state namespace '{root}.{ns}'; expected {root}.prop.<k> or {root}.metric.<k>"
                 ))),
             }
         }
         _ => Err(invalid_pred(
-            "invalid compound identifier in node row predicate",
+            "invalid compound identifier in row predicate",
         )),
     }
 }
@@ -255,8 +272,10 @@ fn compile_column_ident(
 ) -> Result<CompiledPredicate, AppError> {
     let trimmed = ensure_valid_ident_chars(col_raw)?;
     let lower = trimmed.to_ascii_lowercase();
-    let is_core_node_col = target_kind == PolicyTargetKind::NodeType
-        && matches!(lower.as_str(), "node_key" | "title" | "type_name");
+    let is_core_node_col = (target_kind == PolicyTargetKind::NodeType
+        && matches!(lower.as_str(), "node_key" | "title" | "type_name"))
+        || (target_kind == PolicyTargetKind::EdgeType
+            && matches!(lower.as_str(), "link_type" | "weight"));
 
     check_whitelist(trimmed, is_core_node_col, allowed_columns)?;
 
@@ -268,7 +287,7 @@ fn compile_column_ident(
                 pg_sql: quoted,
             })
         }
-        PolicyTargetKind::NodeType => {
+        PolicyTargetKind::NodeType | PolicyTargetKind::EdgeType => {
             if is_core_node_col {
                 Ok(CompiledPredicate {
                     duckdb_sql: format!("\"{lower}\""),
@@ -359,7 +378,7 @@ pub(crate) fn compile_ttl_clause(
                 ),
             }))
         }
-        PolicyTargetKind::NodeType => {
+        PolicyTargetKind::NodeType | PolicyTargetKind::EdgeType => {
             compile_node_ttl_clause(clean_field, hours, allowed_columns).map(Some)
         }
     }

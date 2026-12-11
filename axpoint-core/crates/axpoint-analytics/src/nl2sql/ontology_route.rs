@@ -1399,6 +1399,7 @@ mod tests {
                     }],
                     on_source_delete: axpoint_domain::studio::OnSourceDelete::Keep,
                     mode: axpoint_domain::studio::MappingMode::Full,
+                    ..Default::default()
                 },
                 MappingSpec {
                     name: String::from("wh_map"),
@@ -1414,6 +1415,7 @@ mod tests {
                     links: Vec::new(),
                     on_source_delete: axpoint_domain::studio::OnSourceDelete::Keep,
                     mode: axpoint_domain::studio::MappingMode::Full,
+                    ..Default::default()
                 },
             ],
         }

@@ -361,6 +361,7 @@ async fn step28_scenario_events_deadline_and_sandbox_geo_persistence() -> TestRe
             CreateAxSandboxRequest {
                 name: String::from("Step28 Sandbox"),
                 scope: None,
+                as_of: None,
             },
         )
         .await?;

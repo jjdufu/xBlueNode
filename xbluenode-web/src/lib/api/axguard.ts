@@ -7,8 +7,14 @@ export type { RowPolicyMode } from "./enums";
 export type Sensitivity = "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "SECRET";
 export type AuthSource = "LOCAL" | "OIDC";
 export type UserAccountStatus = "ACTIVE" | "DISABLED";
-export type PolicyTargetKind = "DATASET" | "NODE_TYPE";
-export type GrantResourceKind = "DATASET" | "NODE_TYPE" | "SUBGRAPH" | "DASHBOARD" | "AGENT";
+export type PolicyTargetKind = "DATASET" | "NODE_TYPE" | "EDGE_TYPE";
+export type GrantResourceKind =
+  | "DATASET"
+  | "NODE_TYPE"
+  | "EDGE_TYPE"
+  | "SUBGRAPH"
+  | "DASHBOARD"
+  | "AGENT";
 export type GranteeKind = "DEPT" | "ROLE" | "USER";
 export type GrantStatus = "PENDING" | "ACTIVE" | "REJECTED" | "REVOKED" | "EXPIRED";
 

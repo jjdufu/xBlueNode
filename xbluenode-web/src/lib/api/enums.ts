@@ -85,7 +85,12 @@ export type SourceKind =
   | "WEBHOOK_STREAM"
   | "DERIVED_VIEW";
 
-export type SyncMode = "SNAPSHOT" | "APPEND" | "UPSERT" | "LOG_CDC";
+export type SyncMode =
+  | "SNAPSHOT"
+  | "APPEND"
+  | "UPSERT"
+  | "LOG_CDC"
+  | "SNAPSHOT_PK_DIFF";
 
 export type QualityRuleKind =
   | "NOT_NULL"
@@ -130,7 +135,9 @@ export type OutboxTopic =
   | "sim.applied"
   | "alert.opened"
   | "alert.resolved"
-  | "export.finished";
+  | "export.finished"
+  | "object.action_triggered"
+  | "action.sync_failed";
 
 export type RetentionTarget =
   | "METRIC_SERIES"
@@ -163,7 +170,10 @@ export type GraphAlgo =
   | "STRONGLY_CONNECTED"
   | "WEAKLY_CONNECTED"
   | "CONNECTED_COMPONENTS"
-  | "LABEL_PROPAGATION";
+  | "LABEL_PROPAGATION"
+  | "LOUVAIN"
+  | "BETWEENNESS_CENTRALITY"
+  | "KCORE";
 
 export type AggFn =
   | "SUM"
@@ -348,7 +358,15 @@ export type AuditAction =
   | "HARNESS_VERIFY_RUN"
   | "PACK_STATE_CHANGE"
   | "SCORE_MODEL_PROMOTE"
-  | "SIM_REPLAY_RUN";
+  | "SIM_REPLAY_RUN"
+  | "PACK_EXPORT"
+  | "PACK_IMPORT"
+  | "REGISTRY_PUBLISH"
+  | "REGISTRY_SUBSCRIBE"
+  | "REGISTRY_REVOKE"
+  | "VIEW_COPILOT_PATCH"
+  | "MCP_OAUTH_GRANT"
+  | "ACTION_SYNC_RETRY";
 
 export type TokenKind =
   | "ACCESS"
@@ -451,3 +469,36 @@ export type HarnessGapKind =
 export type ReplayOriginMode = "SINGLE_ORIGIN" | "ALL_ORIGINS";
 
 export type TemplatePackKind = "STANDARD" | "EXTENSION";
+
+export type Purpose =
+  | "CHAT"
+  | "EMBED"
+  | "NL2SQL"
+  | "EXTRACT"
+  | "AGENT"
+  | "SUMMARIZE"
+  | "RERANK";
+
+export type MappingSourceMode = "LAKE_DATASET" | "FEDERATED_LIVE";
+
+export type ActionSyncStatus =
+  | "NOT_APPLICABLE"
+  | "PENDING_EXT_SYNC"
+  | "SYNCED"
+  | "EXT_SYNC_FAILED";
+
+export type AblationRunStatus =
+  | "PASS"
+  | "ABLATION_INVARIANT_VIOLATED"
+  | "REPRODUCIBILITY_FAILED"
+  | "HOLDOUT_FAILED";
+
+export type SharedAssetKind = "APP_PACK" | "LIVE_AGENT" | "KNOWLEDGE_BASE";
+
+export type SharedVisibility = "TENANT" | "PLATFORM";
+
+export type SharedReviewStatus =
+  | "PENDING_REVIEW"
+  | "APPROVED"
+  | "SUSPENDED"
+  | "UNLISTED";

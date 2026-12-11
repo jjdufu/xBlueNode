@@ -83,7 +83,7 @@ fn golden_row_policy_cases_json_passes_100_percent() -> Result<(), AppError> {
     for vc in &fixture.valid_cases {
         let allowed = match vc.target_kind {
             PolicyTargetKind::Dataset => &ds_cols,
-            PolicyTargetKind::NodeType => &node_props,
+            PolicyTargetKind::NodeType | PolicyTargetKind::EdgeType => &node_props,
         };
         if vc.target_kind == PolicyTargetKind::Dataset {
             validate_predicate_syntax(&vc.predicate, Some(allowed))?;
@@ -108,7 +108,7 @@ fn golden_row_policy_cases_json_passes_100_percent() -> Result<(), AppError> {
     for ic in &fixture.invalid_cases {
         let allowed = match ic.target_kind {
             PolicyTargetKind::Dataset => &ds_cols,
-            PolicyTargetKind::NodeType => &node_props,
+            PolicyTargetKind::NodeType | PolicyTargetKind::EdgeType => &node_props,
         };
         let res = compile_predicate(&ic.predicate, ic.target_kind, Some(allowed), &profile);
         assert!(

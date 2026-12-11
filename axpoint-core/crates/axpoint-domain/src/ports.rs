@@ -29,14 +29,15 @@ use crate::analytics::{
 use crate::axhub::{
     CatalogSearchHit, ColumnMeta, CommitStagingRequest, Connection, ConnectionStatus,
     ConnectionTestResult, ConnectorSpecDto, CreateDatasetRequest, CreateGlossaryTermRequest,
-    CreateQualityRuleRequest, CreateWebhookRequest, Dataset, DatasetListQuery, DiscoveredObject,
-    GlossaryTerm, InstallReferenceSidecarRequest, LakeMaintenanceRequest, LakeMaintenanceResult,
-    LakePreviewRequest, LakeSnapshotInfo, LeasedStreamDataset, LineageEdge, NewConnectionInput,
-    NewUploadInput, PaginatedList, PreviewResponse, QualityReport, QualityRule,
-    ReferenceDatasetSpec, ResolvedWebhook, ScheduledDataset, SealedCredential,
-    SidecarConnectorRequest, SidecarPreviewRequest, SidecarSyncRequest, SidecarSyncResult,
-    SyncDatasetResponse, SyncJob, UnifiedParseResponse, UpdateColumnMetaRequest,
-    UpdateConnectionInput, UpdateDatasetRequest, UploadRecord, WebhookBufferItem, WebhookConfig,
+    CreateQualityRuleRequest, CreateWebhookRequest, Dataset, DatasetListQuery,
+    DecomposePreviewResponse, DiscoveredObject, GlossaryTerm, InstallReferenceSidecarRequest,
+    LakeMaintenanceRequest, LakeMaintenanceResult, LakePreviewRequest, LakeSnapshotInfo,
+    LeasedStreamDataset, LineageEdge, NewConnectionInput, NewUploadInput, PaginatedList,
+    PreviewResponse, QualityReport, QualityRule, ReferenceDatasetSpec, ResolvedWebhook,
+    ScheduledDataset, SealedCredential, SidecarConnectorRequest, SidecarDecomposePreviewRequest,
+    SidecarPreviewRequest, SidecarSyncRequest, SidecarSyncResult, SyncDatasetResponse, SyncJob,
+    UnifiedParseResponse, UpdateColumnMetaRequest, UpdateConnectionInput, UpdateDatasetRequest,
+    UploadRecord, WebhookBufferItem, WebhookConfig,
 };
 use crate::builder::{
     BuilderAxqlPlan, BuilderCertReport, BuilderDashboardBrief, BuilderDashboardPreflight,
@@ -1001,6 +1002,15 @@ pub trait SidecarPort: Send + Sync {
         _req: &SidecarScoreTrainRequest,
     ) -> impl Future<Output = Result<SidecarScoreTrainResponse, AppError>> + Send {
         std::future::ready(Err(AppError::Unsupported("TABULAR_SCORE_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /lake/decompose_preview` on the Sidecar to analyze wide-table normalization (`01-STEP41` §41.2).
+    fn decompose_lake_preview(
+        &self,
+        _tenant_id: &str,
+        _req: &SidecarDecomposePreviewRequest,
+    ) -> impl Future<Output = Result<DecomposePreviewResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("DECOMPOSE_PREVIEW_UNSUPPORTED")))
     }
 }
 

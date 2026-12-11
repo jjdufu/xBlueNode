@@ -285,6 +285,39 @@ async fn validate_row_policy_target(
                 allowed_opt,
             )
         }
+        PolicyTargetKind::EdgeType => {
+            let published = state.store.get_published_schema(tenant_id, "main").await?;
+            let allowed_set = if let Some(et) = published
+                .doc
+                .edge_types
+                .iter()
+                .find(|e| e.name.eq_ignore_ascii_case(clean_ref))
+            {
+                let mut set: BTreeSet<String> = et
+                    .properties
+                    .iter()
+                    .map(|p| p.name.to_ascii_lowercase())
+                    .collect();
+                set.insert(String::from("link_type"));
+                set.insert(String::from("weight"));
+                set.insert(String::from("updated_at"));
+                set
+            } else {
+                BTreeSet::new()
+            };
+            let allowed_opt = (!allowed_set.is_empty()).then_some(&allowed_set);
+            validate_predicate_syntax_for_target(
+                &req.predicate,
+                PolicyTargetKind::EdgeType,
+                allowed_opt,
+            )?;
+            validate_ttl_config(
+                PolicyTargetKind::EdgeType,
+                ttl_field,
+                ttl_hours,
+                allowed_opt,
+            )
+        }
     }
 }
 

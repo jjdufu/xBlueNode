@@ -1061,7 +1061,7 @@ pub struct DecisionChangeInput {
 }
 
 /// Request payload for `POST /api/axsim/scenarios/{id}/decisions` (`§10.8`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateDecisionRequest {
     /// Human-readable decision proposal title.
@@ -1075,6 +1075,15 @@ pub struct CreateDecisionRequest {
     /// Optional `ax_flows.id` (`PROD` deployment) launched once changes are applied.
     #[serde(default)]
     pub trigger_flow_id: Option<Uuid>,
+    /// Optional node UUID subset for partial merge (`03-STEP43` §43.0).
+    #[serde(default)]
+    pub selected_node_ids: Option<Vec<Uuid>>,
+    /// Optional metric key subset for partial merge (`03-STEP43` §43.0).
+    #[serde(default)]
+    pub selected_metrics: Option<Vec<String>>,
+    /// Explicit acknowledgement permitting merge despite `schema_drifted == true` (`03-STEP43` §43.1).
+    #[serde(default)]
+    pub allow_schema_drift: bool,
 }
 
 /// Conflict entry recorded in `ax_sim_decisions.conflict_report` when production drifted (`§10.8`).

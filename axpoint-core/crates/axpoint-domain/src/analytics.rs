@@ -1723,13 +1723,60 @@ pub struct AxqlCompilePlan {
     /// `true` when 1:1 pre-aggregated CTE folding or `*_BY_ENTITY` deduplication was applied to prevent fanout inflation.
     #[serde(default)]
     pub fanout_protected: bool,
+    /// Parameterized `SavedQuery` / `Data API` view slugs expanded via `FROM VIEW(...)` (`02-STEP42` §42.0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_views: Vec<String>,
+    /// Attached `live.<conn>.<table>` sources bound via `FEDERATED_LIVE` mappings (`02-STEP42` §42.0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub federated_live_sources: Vec<String>,
+    /// `true` when compiled from `SELECT GRAPH FROM MATCH (...)` (`02-STEP42` §42.0).
+    #[serde(default)]
+    pub returns_graph: bool,
 }
 
-/// Combined compilation plan and masked tabular execution result returned by `POST /api/analytics/axql/run` (`05-STEP27` §27.2).
+/// Node vertex item returned inside [`AxqlGraphPayload`] for `SELECT GRAPH` queries (`02-STEP42` §42.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AxqlGraphNode {
+    /// Vertex identifier (`type_name:node_key` or `xb_nodes.id` string).
+    pub id: String,
+    /// Domain `NodeTypeSpec.name`.
+    pub type_name: String,
+    /// Business `node_key`.
+    pub node_key: String,
+    /// Masked display label.
+    pub title: String,
+    /// Matched `FROM MATCH` variable alias (e.g., `"a"`, `"b"`).
+    pub alias: String,
+}
+
+/// Directed edge item returned inside [`AxqlGraphPayload`] for `SELECT GRAPH` queries (`02-STEP42` §42.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AxqlGraphLink {
+    /// Source [`AxqlGraphNode::id`].
+    pub source: String,
+    /// Destination [`AxqlGraphNode::id`].
+    pub target: String,
+    /// Domain `EdgeTypeSpec.name`.
+    pub link_type: String,
+}
+
+/// Dual-modal graph topology payload emitted alongside tabular rows for `SELECT GRAPH FROM MATCH (...)` (`02-STEP42` §42.0).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AxqlGraphPayload {
+    /// Deduplicated matched vertices.
+    pub nodes: Vec<AxqlGraphNode>,
+    /// Deduplicated matched directed edges.
+    pub links: Vec<AxqlGraphLink>,
+}
+
+/// Combined compilation plan and masked tabular execution result returned by `POST /api/analytics/axql/run` (`05-STEP27` §27.2 & `02-STEP42` §42.0).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AxqlQueryResponse {
     /// Compilation plan metadata (`compiled_sql`, referenced ontology elements, fanout protection).
     pub plan: AxqlCompilePlan,
+    /// Optional dual-modal graph topology when `plan.returns_graph == true` (`02-STEP42` §42.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<AxqlGraphPayload>,
     /// Guarded `DuckDB` tabular result (flattened so `.columns` and `.rows` are accessible at top level as well as `.plan`).
     #[serde(flatten)]
     pub result: QueryResult,

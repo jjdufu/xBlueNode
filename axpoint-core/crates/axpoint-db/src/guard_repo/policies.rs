@@ -22,6 +22,7 @@ fn parse_target_kind(raw: &str) -> Result<PolicyTargetKind, AppError> {
     match raw {
         "DATASET" => Ok(PolicyTargetKind::Dataset),
         "NODE_TYPE" => Ok(PolicyTargetKind::NodeType),
+        "EDGE_TYPE" => Ok(PolicyTargetKind::EdgeType),
         other => Err(AppError::Database(format!(
             "unexpected target_kind: {other}"
         ))),
@@ -557,6 +558,18 @@ pub(crate) async fn resolve_resource_ref_tx(
                 "SELECT name AS res_id, owner_dept, sensitivity
                    FROM xb_node_types
                   WHERE subgraph_slug = 'main' AND name = $1",
+            )
+            .bind(trimmed)
+            .fetch_optional(&mut **tx)
+            .await
+        }
+        GrantResourceKind::EdgeType => {
+            sqlx::query(
+                "SELECT e.name AS res_id, s.owner_dept AS owner_dept, s.sensitivity AS sensitivity
+                   FROM xb_edge_types e
+                   JOIN xb_subgraphs s ON s.tenant_id = e.tenant_id AND s.slug = e.subgraph_slug
+                  WHERE e.subgraph_slug = 'main' AND e.name = $1
+                  LIMIT 1",
             )
             .bind(trimmed)
             .fetch_optional(&mut **tx)

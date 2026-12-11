@@ -10,9 +10,10 @@ use axpoint_domain::axhub::{
     CatalogSearchHit, ColumnMeta, Connection, ConnectionPreviewRequest, ConnectionStatus,
     ConnectionTestResult, ConnectorSpecDto, CreateConnectionRequest, CreateDatasetRequest,
     CreateGlossaryTermRequest, CreateQualityRuleRequest, CreateWebhookRequest,
-    CreateWebhookResponse, Dataset, DatasetListQuery, DiscoveredObject, GlossaryTerm,
-    LakePreviewRequest, LakeSnapshotInfo, LineageEdge, NewConnectionInput, PaginatedList,
-    PreviewResponse, QualityRule, SealedCredential, SidecarConnectorRequest, SidecarPreviewRequest,
+    CreateWebhookResponse, Dataset, DatasetListQuery, DecomposePreviewRequest,
+    DecomposePreviewResponse, DiscoveredObject, GlossaryTerm, LakePreviewRequest, LakeSnapshotInfo,
+    LineageEdge, NewConnectionInput, PaginatedList, PreviewResponse, QualityRule, SealedCredential,
+    SidecarConnectorRequest, SidecarDecomposePreviewRequest, SidecarPreviewRequest,
     SyncDatasetRequest, SyncDatasetResponse, SyncJob, UpdateColumnMetaRequest,
     UpdateConnectionInput, UpdateConnectionRequest, UpdateDatasetRequest, WebhookAuthScheme,
     WebhookConfig,
@@ -476,6 +477,10 @@ pub(crate) fn router() -> Router<AppState> {
         )
         .route("/axhub/datasets/{id}/preview", get(preview_dataset_handler))
         .route(
+            "/axhub/datasets/{id}/decompose-preview",
+            post(decompose_dataset_preview_handler),
+        )
+        .route(
             "/axhub/datasets/{id}/snapshots",
             get(list_snapshots_handler),
         )
@@ -826,10 +831,14 @@ async fn create_dataset_handler(
     ApiJson(req): ApiJson<CreateDatasetRequest>,
 ) -> Result<Json<Dataset>, HttpError> {
     principal.require(Permission::DataSync)?;
-    if matches!(req.sync_mode, SyncMode::Upsert | SyncMode::LogCdc) && req.primary_key.is_empty() {
+    if matches!(
+        req.sync_mode,
+        SyncMode::Upsert | SyncMode::LogCdc | SyncMode::SnapshotPkDiff
+    ) && req.primary_key.is_empty()
+    {
         return Err(HttpError(AppError::bad(
             "INVALID_ARGUMENT",
-            "UPSERT or LOG_CDC sync_mode requires non-empty primary_key",
+            "UPSERT, LOG_CDC, or SNAPSHOT_PK_DIFF sync_mode requires non-empty primary_key",
         )));
     }
     if let Some(ref cron_expr) = req.schedule_cron {
@@ -1400,6 +1409,51 @@ async fn list_glossary_handler(
         items,
         next_cursor: None,
     }))
+}
+
+async fn decompose_dataset_preview_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(id): ApiPath<Uuid>,
+    body: Bytes,
+) -> Result<Json<DecomposePreviewResponse>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let req: DecomposePreviewRequest = if body.is_empty() || body.iter().all(u8::is_ascii_whitespace)
+    {
+        DecomposePreviewRequest::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|err| {
+            AppError::bad("INVALID_ARGUMENT", format!("invalid decompose body: {err}"))
+        })?
+    };
+    if !(10..=20_000).contains(&req.sample_rows) {
+        return Err(HttpError(AppError::bad(
+            "LIMIT_OUT_OF_RANGE",
+            "sample_rows must be in 10..=20000",
+        )));
+    }
+    if !(0.5..=1.0).contains(&req.purity_threshold) || !req.purity_threshold.is_finite() {
+        return Err(HttpError(AppError::bad(
+            "INVALID_ARGUMENT",
+            "purity_threshold must be in [0.5, 1.0]",
+        )));
+    }
+    let ds = state
+        .store
+        .get_dataset(&principal.tenant_id, id)
+        .await?
+        .ok_or(AppError::NotFound("DATASET_NOT_FOUND"))?;
+    let sidecar_req = SidecarDecomposePreviewRequest {
+        tenant_id: principal.tenant_id.clone(),
+        lake_table: ds.lake_table,
+        sample_rows: req.sample_rows,
+        purity_threshold: req.purity_threshold,
+    };
+    let resp = state
+        .sidecar
+        .decompose_lake_preview(&principal.tenant_id, &sidecar_req)
+        .await?;
+    Ok(Json(resp))
 }
 
 async fn create_glossary_handler(

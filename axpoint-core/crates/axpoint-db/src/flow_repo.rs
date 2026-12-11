@@ -329,6 +329,11 @@ fn decode_action_log_record(row: &sqlx::postgres::PgRow) -> Result<ActionLogReco
     let source_kind_raw: String = row.get("source_kind");
     let action_kind_raw: String = row.get("action_kind");
     let status_raw: String = row.get("status");
+    let sync_status = row
+        .try_get::<String, _>("sync_status")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_default();
     Ok(ActionLogRecord {
         id: row.get("id"),
         run_id: row.get("run_id"),
@@ -340,6 +345,9 @@ fn decode_action_log_record(row: &sqlx::postgres::PgRow) -> Result<ActionLogReco
         status: parse_action_log_status(&status_raw)?,
         idempotency_key: row.get("idempotency_key"),
         error_message: row.get("error_message"),
+        sync_status,
+        sync_flow_run_id: row.try_get("sync_flow_run_id").unwrap_or(None),
+        sync_error: row.try_get("sync_error").unwrap_or(None),
         created_at: row.get("created_at"),
     })
 }

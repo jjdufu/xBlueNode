@@ -2145,6 +2145,8 @@ async fn load_subgraph_model_lookup_tx(
             semantic_layer_tier: None,
             domain_group: None,
             actions: Vec::new(),
+            state_machine: None,
+            authoritative_mappings: Default::default(),
         };
         node_types.insert(nt.name.clone(), nt);
     }
@@ -2403,6 +2405,9 @@ fn decode_mapping_run_row(row: &sqlx::postgres::PgRow) -> Result<MappingRunRecor
         points_written: row.get("points_written"),
         rows_rejected: row.get("rows_rejected"),
         reject_samples,
+        skipped_lower_authority_fields: row
+            .try_get("skipped_lower_authority_fields")
+            .unwrap_or(0),
         status: MappingRunStatus::from_str(&status_raw)?,
         error_message: row.get("error_message"),
         started_at: row.get("started_at"),
@@ -2467,6 +2472,7 @@ mod tests {
             links: Vec::new(),
             on_source_delete: OnSourceDelete::Keep,
             mode: MappingMode::Full,
+            ..Default::default()
         };
         let cols_ok = BTreeSet::from([
             String::from("order_id"),
@@ -2548,6 +2554,7 @@ mod tests {
             links: Vec::new(),
             on_source_delete: OnSourceDelete::Keep,
             mode: MappingMode::Full,
+            ..Default::default()
         };
 
         let mut ok_row = JsonRow::new();

@@ -367,6 +367,7 @@ async fn sim_repo_scope_clone_limits_and_rls_isolation() -> TestResult {
                     depth: 7,
                     ..SandboxScope::default()
                 }),
+                as_of: None,
             },
         )
         .await;
@@ -388,6 +389,7 @@ async fn sim_repo_scope_clone_limits_and_rls_isolation() -> TestResult {
                     max_nodes: 2,
                     ..SandboxScope::default()
                 }),
+                as_of: None,
             },
         )
         .await;
@@ -413,6 +415,7 @@ async fn sim_repo_scope_clone_limits_and_rls_isolation() -> TestResult {
                     link_types: Vec::new(),
                     max_nodes: 50_000,
                 }),
+                as_of: None,
             },
         )
         .await?;
@@ -557,6 +560,7 @@ async fn sim_repo_overlay_cow_isolation_refresh_and_quick_sim() -> TestResult {
                     direction: TraversalDirection::Out,
                     ..SandboxScope::default()
                 }),
+                as_of: None,
             },
         )
         .await?;
@@ -747,6 +751,7 @@ async fn sim_repo_scenarios_impacts_checkpoints_and_staleness() -> TestResult {
             CreateAxSandboxRequest {
                 name: String::from("sc-sb"),
                 scope: None,
+                as_of: None,
             },
         )
         .await?;
@@ -900,6 +905,7 @@ async fn verify_conflict_and_rebase(
                 }]),
                 tolerance_ratio: 0.0,
                 trigger_flow_id: None,
+                ..Default::default()
             },
         )
         .await?;
@@ -948,6 +954,7 @@ async fn verify_decision_reject(store: &PgStore, tenant_a: &str, scenario_id: Uu
                 changes: None,
                 tolerance_ratio: 0.0,
                 trigger_flow_id: None,
+                ..Default::default()
             },
         )
         .await?;
@@ -979,6 +986,7 @@ async fn sim_repo_decisions_approval_conflict_rebase_and_writeback() -> TestResu
             CreateAxSandboxRequest {
                 name: String::from("dec-sb"),
                 scope: None,
+                as_of: None,
             },
         )
         .await?;
@@ -1019,6 +1027,7 @@ async fn sim_repo_decisions_approval_conflict_rebase_and_writeback() -> TestResu
                 changes: None,
                 tolerance_ratio: 0.0,
                 trigger_flow_id: None,
+                ..Default::default()
             },
         )
         .await?;

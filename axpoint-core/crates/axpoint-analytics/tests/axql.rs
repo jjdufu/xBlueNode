@@ -103,6 +103,7 @@ fn step27_schema_doc(with_mappings: bool) -> SchemaDoc {
                 links: Vec::new(),
                 on_source_delete: OnSourceDelete::default(),
                 mode: MappingMode::default(),
+                ..Default::default()
             },
             MappingSpec {
                 name: String::from("map_orders"),
@@ -125,6 +126,7 @@ fn step27_schema_doc(with_mappings: bool) -> SchemaDoc {
                 }],
                 on_source_delete: OnSourceDelete::default(),
                 mode: MappingMode::default(),
+                ..Default::default()
             },
         ]
     } else {

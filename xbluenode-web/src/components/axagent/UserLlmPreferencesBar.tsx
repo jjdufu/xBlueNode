@@ -23,6 +23,7 @@ const ALL_PURPOSES: readonly LlmPurpose[] = [
   "SUMMARIZE",
   "EXTRACT",
   "EMBED",
+  "RERANK",
 ];
 
 const PURPOSE_LABELS: Record<LlmPurpose, { zh: string; en: string }> = {
@@ -32,6 +33,7 @@ const PURPOSE_LABELS: Record<LlmPurpose, { zh: string; en: string }> = {
   SUMMARIZE: { zh: "文档摘要", en: "Summarization" },
   EXTRACT: { zh: "结构化抽取", en: "Extraction" },
   EMBED: { zh: "向量嵌入", en: "Embeddings" },
+  RERANK: { zh: "检索精排", en: "Rerank" },
 };
 
 export interface UserLlmPreferencesBarProps {
@@ -88,6 +90,7 @@ export function UserLlmPreferencesBar({
       SUMMARIZE: [],
       EXTRACT: [],
       EMBED: [],
+      RERANK: [],
     };
     for (const purpose of ALL_PURPOSES) {
       const opts: SelectOptionItem[] = [

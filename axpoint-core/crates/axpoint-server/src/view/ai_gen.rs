@@ -1540,6 +1540,8 @@ mod tests {
             semantic_layer_tier: None,
             domain_group: None,
             actions: Vec::new(),
+            state_machine: None,
+            authoritative_mappings: Default::default(),
         });
 
         let bad = serde_json::json!({

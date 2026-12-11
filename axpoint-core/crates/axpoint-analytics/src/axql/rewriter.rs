@@ -222,6 +222,7 @@ fn rewrite_object_query(
         dedup_entities,
         knowledge_recall_nodes: recalled_set.len(),
         fanout_protected,
+        ..AxqlCompilePlan::default()
     };
     Ok((sql, plan))
 }
@@ -334,6 +335,7 @@ fn rewrite_match_query(
         dedup_entities,
         knowledge_recall_nodes: recalled_set.len(),
         fanout_protected,
+        ..AxqlCompilePlan::default()
     };
     Ok((sql, plan))
 }

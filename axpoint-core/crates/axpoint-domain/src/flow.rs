@@ -726,6 +726,15 @@ pub struct ActionLogRecord {
     pub idempotency_key: String,
     /// Optional error message when `status == FAILED`.
     pub error_message: Option<String>,
+    /// External `trigger_flow_slug` synchronization lifecycle status (`03-STEP43` §43.0).
+    #[serde(default)]
+    pub sync_status: crate::enums::ActionSyncStatus,
+    /// Associated external synchronization `ax_flow_runs.id`, if launched (`03-STEP43` §43.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_flow_run_id: Option<Uuid>,
+    /// Diagnostic message when `sync_status == EXT_SYNC_FAILED` (`03-STEP43` §43.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_error: Option<String>,
     /// Creation timestamp.
     pub created_at: DateTime<Utc>,
 }

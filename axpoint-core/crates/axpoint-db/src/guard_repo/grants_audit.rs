@@ -26,6 +26,7 @@ fn parse_grant_resource_kind(raw: &str) -> Result<GrantResourceKind, AppError> {
     match raw {
         "DATASET" => Ok(GrantResourceKind::Dataset),
         "NODE_TYPE" => Ok(GrantResourceKind::NodeType),
+        "EDGE_TYPE" => Ok(GrantResourceKind::EdgeType),
         "SUBGRAPH" => Ok(GrantResourceKind::Subgraph),
         "DASHBOARD" => Ok(GrantResourceKind::Dashboard),
         "AGENT" => Ok(GrantResourceKind::Agent),

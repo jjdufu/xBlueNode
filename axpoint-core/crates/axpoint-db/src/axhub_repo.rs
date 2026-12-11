@@ -2563,7 +2563,11 @@ async fn create_dataset_impl(
             format!("dataset name '{name}' must match ^[a-z][a-z0-9_]{{0,62}}$"),
         ));
     }
-    if matches!(req.sync_mode, SyncMode::Upsert | SyncMode::LogCdc) && req.primary_key.is_empty() {
+    if matches!(
+        req.sync_mode,
+        SyncMode::Upsert | SyncMode::LogCdc | SyncMode::SnapshotPkDiff
+    ) && req.primary_key.is_empty()
+    {
         return Err(AppError::bad(
             "INVALID_ARGUMENT",
             "primary_key must be non-empty when sync_mode is UPSERT or LOG_CDC",
@@ -2720,7 +2724,11 @@ async fn update_dataset_impl(
     let current = decode_dataset(&existing_row)?;
     let sync_mode = req.sync_mode.unwrap_or(current.sync_mode);
     let primary_key = req.primary_key.unwrap_or(current.primary_key);
-    if matches!(sync_mode, SyncMode::Upsert | SyncMode::LogCdc) && primary_key.is_empty() {
+    if matches!(
+        sync_mode,
+        SyncMode::Upsert | SyncMode::LogCdc | SyncMode::SnapshotPkDiff
+    ) && primary_key.is_empty()
+    {
         return Err(AppError::bad(
             "INVALID_ARGUMENT",
             "primary_key must be non-empty when sync_mode is UPSERT or LOG_CDC",
@@ -2860,10 +2868,12 @@ async fn apply_sync_job_and_dataset_stats_tx(
     let new_row_count = result.total_rows.map_or_else(
         || match sync_mode {
             SyncMode::Snapshot => result.rows_written.max(0),
-            SyncMode::Append | SyncMode::Upsert | SyncMode::LogCdc => prev_row_count
-                .saturating_add(result.rows_written)
-                .saturating_sub(result.rows_deleted)
-                .max(0),
+            SyncMode::Append | SyncMode::Upsert | SyncMode::LogCdc | SyncMode::SnapshotPkDiff => {
+                prev_row_count
+                    .saturating_add(result.rows_written)
+                    .saturating_sub(result.rows_deleted)
+                    .max(0)
+            }
         },
         |n| n.max(0),
     );

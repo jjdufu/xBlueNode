@@ -123,7 +123,11 @@ pub(crate) fn execute_duckdb_pushdown_all(
             let max_iters = resolve_pushdown_iters(params);
             solve_label_propagation_pushdown(&conn, nodes, max_iters)
         }
-        GraphAlgo::Pagerank | GraphAlgo::StronglyConnected => Err(AppError::bad(
+        GraphAlgo::Pagerank
+        | GraphAlgo::StronglyConnected
+        | GraphAlgo::Louvain
+        | GraphAlgo::BetweennessCentrality
+        | GraphAlgo::Kcore => Err(AppError::bad(
             "LIMIT_OUT_OF_RANGE",
             "algorithm is not supported by DUCKDB_PUSHDOWN",
         )),

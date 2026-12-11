@@ -179,6 +179,8 @@ fn base_supply_doc(sync_wh_knowledge: bool) -> SchemaDoc {
                 semantic_layer_tier: None,
                 domain_group: None,
                 actions: Vec::new(),
+                state_machine: None,
+                authoritative_mappings: Default::default(),
             },
             NodeTypeSpec {
                 id: None,
@@ -198,6 +200,8 @@ fn base_supply_doc(sync_wh_knowledge: bool) -> SchemaDoc {
                 semantic_layer_tier: None,
                 domain_group: None,
                 actions: Vec::new(),
+                state_machine: None,
+                authoritative_mappings: Default::default(),
             },
         ],
         edge_types: vec![EdgeTypeSpec {
@@ -259,6 +263,8 @@ fn shipment_subgraph_doc() -> SchemaDoc {
             semantic_layer_tier: None,
             domain_group: None,
             actions: Vec::new(),
+            state_machine: None,
+            authoritative_mappings: Default::default(),
         }],
         edge_types: vec![EdgeTypeSpec {
             id: None,
@@ -400,6 +406,7 @@ async fn studio_repo_main_publish_enqueues_mapping_agg_and_knowledge_jobs() -> T
         }],
         on_source_delete: OnSourceDelete::Keep,
         mode: MappingMode::Incremental,
+        ..Default::default()
     });
 
     let md = store

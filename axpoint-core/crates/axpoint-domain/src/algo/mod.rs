@@ -1,6 +1,7 @@
 //! Pure `petgraph`-backed graph algorithms (`PageRank`, degree centrality,
 //! deterministic label propagation, connected components, and shortest paths).
 
+pub mod advanced;
 pub mod components;
 pub mod label_propagation;
 pub mod pagerank;
@@ -14,6 +15,11 @@ use uuid::Uuid;
 
 use crate::AppError;
 use crate::enums::GraphAlgo;
+
+pub use self::advanced::{
+    BetweennessParams, LouvainParams, betweenness_centrality, kcore_decomposition,
+    louvain_communities,
+};
 
 pub use self::components::{strongly_connected_components, weakly_connected_components};
 pub use self::label_propagation::{LabelPropagationParams, label_propagation};
@@ -123,6 +129,15 @@ pub fn execute_algorithm_on_graph(
                 strongly_connected_components(graph)
             }
         }
+        GraphAlgo::Louvain => {
+            let lv_params = LouvainParams::from_json_map(params_map)?;
+            louvain_communities(graph, lv_params)
+        }
+        GraphAlgo::BetweennessCentrality => {
+            let bc_params = BetweennessParams::from_json_map(params_map)?;
+            betweenness_centrality(graph, bc_params)
+        }
+        GraphAlgo::Kcore => kcore_decomposition(graph),
     }
 }
 

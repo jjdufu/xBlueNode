@@ -443,6 +443,7 @@ where
                 CreateAxSandboxRequest {
                     name: String::from(preset.sandbox_name),
                     scope: Some(SandboxScope::default()),
+                    as_of: None,
                 },
             )
             .await?;

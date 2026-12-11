@@ -914,8 +914,31 @@ export interface AxqlCompilePlan {
   dedup_entities: string[];
   knowledge_recall_nodes: number;
   fanout_protected: boolean;
+  referenced_views?: string[];
+  federated_live_sources?: string[];
+  returns_graph?: boolean;
+}
+
+export interface AxqlGraphNode {
+  id: string;
+  type_name: string;
+  node_key: string;
+  title: string;
+  alias: string;
+}
+
+export interface AxqlGraphLink {
+  source: string;
+  target: string;
+  link_type: string;
+}
+
+export interface AxqlGraphPayload {
+  nodes: AxqlGraphNode[];
+  links: AxqlGraphLink[];
 }
 
 export interface AxqlQueryResponse extends QueryResult {
   plan: AxqlCompilePlan;
+  graph?: AxqlGraphPayload;
 }

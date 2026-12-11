@@ -468,6 +468,22 @@ export interface NodeTypeSpec {
   semantic_layer_tier?: SemanticLayerTier | null;
   domain_group?: string | null;
   actions?: ActionSpec[];
+  state_machine?: StateMachineSpec | null;
+  authoritative_mappings?: Record<string, string>;
+}
+
+export interface StateTransitionSpec {
+  from_states: string[];
+  to_state: string;
+  via_action: string;
+}
+
+export interface StateMachineSpec {
+  state_property: string;
+  states: string[];
+  initial_state: string;
+  sim_protected_states?: string[];
+  transitions: StateTransitionSpec[];
 }
 
 export interface EdgeTypeSpec {
@@ -514,6 +530,10 @@ export interface MappingSpec {
   links: MappingLinkSpec[];
   on_source_delete: OnSourceDelete;
   mode: MappingMode;
+  source_mode?: "LAKE_DATASET" | "FEDERATED_LIVE";
+  live_connection_id?: string | null;
+  live_object_ref?: string | null;
+  authority_rank?: number;
 }
 
 export interface SchemaDoc {
@@ -3755,4 +3775,107 @@ export const xblueApi = {
     requestJson<{ items: HarnessRunRecord[] }>(
       `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/harness-runs`
     ),
+  scanSubgraphImpact: (
+    subgraphSlug: string,
+    body?: { draft_id?: string }
+  ): Promise<SchemaImpactReport> =>
+    requestJson<SchemaImpactReport>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/impact-scan`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body ?? {}),
+      }
+    ),
+  verifySubgraphAblation: (
+    subgraphSlug: string,
+    body?: AblationVerifyRequest
+  ): Promise<AblationRunRecord> =>
+    requestJson<AblationRunRecord>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/ablation-verify`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body ?? {}),
+      }
+    ),
+  downloadTypedSdk: (
+    subgraphSlug: string,
+    lang: "typescript" | "python"
+  ): Promise<TypedSdkCodeResponse> =>
+    requestJson<TypedSdkCodeResponse>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/sdk/${lang}`
+    ),
 };
+
+export interface SchemaImpactItem {
+  asset_kind: string;
+  asset_id: string;
+  asset_name: string;
+  broken_symbol: string;
+  reason: string;
+}
+
+export interface SchemaImpactReport {
+  subgraph_slug: string;
+  draft_id?: string | null;
+  removed_symbols: string[];
+  has_breaking_impacts: boolean;
+  impacted_assets: SchemaImpactItem[];
+}
+
+export interface AblationCaseSpec {
+  case_name: string;
+  mutation_kind: "DROP_RULE" | "DISCONNECT_MAPPING" | "CLEAR_NODE_TYPE";
+  target_type: string;
+  target_member?: string | null;
+  expected_changed_metric: string;
+}
+
+export interface HoldoutAssertionSpec {
+  type_name: string;
+  node_key: string;
+  metric: string;
+  threshold: number;
+  expected_positive: boolean;
+}
+
+export interface AblationVerifyRequest {
+  draft_id?: string;
+  cases?: AblationCaseSpec[];
+  holdout_assertions?: HoldoutAssertionSpec[];
+}
+
+export interface AblationCaseOutcome {
+  case_name: string;
+  changed_nodes: number;
+  max_abs_diff: number;
+  invariant_satisfied: boolean;
+}
+
+export interface AblationRunRecord {
+  id: string;
+  subgraph_slug: string;
+  draft_id?: string | null;
+  status:
+    | "PASS"
+    | "ABLATION_INVARIANT_VIOLATED"
+    | "REPRODUCIBILITY_FAILED"
+    | "HOLDOUT_FAILED";
+  true_positives: number;
+  false_positives: number;
+  false_negatives: number;
+  abstentions: number;
+  repro_hash_run1: string;
+  repro_hash_run2: string;
+  diff_report: AblationCaseOutcome[];
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface TypedSdkCodeResponse {
+  subgraph_slug: string;
+  language: "typescript" | "python";
+  filename: string;
+  code: string;
+}

@@ -2967,10 +2967,10 @@ impl AnalyticsRepository for PgStore {
             SyncMode::Snapshot => "SNAPSHOT",
             SyncMode::Append => "APPEND",
             SyncMode::Upsert => "UPSERT",
-            SyncMode::LogCdc => {
+            SyncMode::LogCdc | SyncMode::SnapshotPkDiff => {
                 return Err(AppError::bad(
                     "INVALID_ARGUMENT",
-                    "LOG_CDC is not valid for DERIVED_VIEW transforms",
+                    "LOG_CDC / SNAPSHOT_PK_DIFF are not valid for DERIVED_VIEW transforms",
                 ));
             }
         };

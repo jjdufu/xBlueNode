@@ -205,6 +205,7 @@ pub async fn execute_compiled_axql(
         .await?;
     Ok(AxqlQueryResponse {
         plan: artifact.plan,
+        graph: None,
         result: out.result,
     })
 }
@@ -255,6 +256,7 @@ pub fn execute_axql_conn(
     )?;
     Ok(AxqlQueryResponse {
         plan: artifact.plan,
+        graph: None,
         result: serialized.result,
     })
 }

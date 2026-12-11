@@ -28,7 +28,8 @@ export type LlmPurpose =
   | "NL2SQL"
   | "EXTRACT"
   | "AGENT"
-  | "SUMMARIZE";
+  | "SUMMARIZE"
+  | "RERANK";
 
 export type OutputShape = "ROWS" | "OBJECT" | "TEXT" | "RUN";
 
