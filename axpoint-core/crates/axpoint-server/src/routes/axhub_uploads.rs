@@ -189,9 +189,10 @@ async fn stream_multipart_to_disk(
             if let Some(orig) = field.file_name() {
                 file_name = clean_client_filename(orig);
             }
-            let (digest, written) = write_multipart_field_to_file(&upload_dir, &temp_path, &mut field)
-                .await
-                .map_err(HttpError)?;
+            let (digest, written) =
+                write_multipart_field_to_file(&upload_dir, &temp_path, &mut field)
+                    .await
+                    .map_err(HttpError)?;
             streamed_sha256 = Some(digest);
             size_bytes = written;
             continue;
@@ -255,9 +256,9 @@ async fn write_multipart_field_to_file(
     temp_path: &Path,
     field: &mut axum::extract::multipart::Field<'_>,
 ) -> Result<(String, u64), AppError> {
-    tokio::fs::create_dir_all(upload_dir).await.map_err(|err| {
-        AppError::Config(format!("failed to create upload directory: {err}"))
-    })?;
+    tokio::fs::create_dir_all(upload_dir)
+        .await
+        .map_err(|err| AppError::Config(format!("failed to create upload directory: {err}")))?;
     let mut file = tokio::fs::File::create(temp_path)
         .await
         .map_err(|err| AppError::Config(format!("failed to create upload temp file: {err}")))?;
@@ -393,7 +394,8 @@ pub(crate) async fn upload_file_handler(
     multipart: Multipart,
 ) -> Result<(StatusCode, Json<EnqueueUploadResponse>), HttpError> {
     principal.require(Permission::DataSync)?;
-    let streamed = stream_multipart_to_disk(&state.data_root, &principal.tenant_id, multipart).await?;
+    let streamed =
+        stream_multipart_to_disk(&state.data_root, &principal.tenant_id, multipart).await?;
     let to_knowledge = streamed
         .to_knowledge
         .unwrap_or(streamed.size_bytes < LARGE_UPLOAD_KNOWLEDGE_OFF_BYTES);
@@ -433,11 +435,13 @@ pub(crate) async fn init_chunked_upload_handler(
     let session_id = Uuid::new_v4();
     let upload_id = Uuid::new_v4();
     let session_dir = session_dir_for(&state.data_root, &principal.tenant_id, session_id);
-    tokio::fs::create_dir_all(&session_dir).await.map_err(|err| {
-        HttpError(AppError::Config(format!(
-            "failed to create chunk session dir: {err}"
-        )))
-    })?;
+    tokio::fs::create_dir_all(&session_dir)
+        .await
+        .map_err(|err| {
+            HttpError(AppError::Config(format!(
+                "failed to create chunk session dir: {err}"
+            )))
+        })?;
 
     let default_knowledge = !is_structured_data_filename(&filename)
         && req.total_size_bytes.unwrap_or(0) < LARGE_UPLOAD_KNOWLEDGE_OFF_BYTES;
@@ -526,7 +530,9 @@ pub(crate) async fn upload_chunk_part_handler(
         }
         hasher.update(&chunk);
         file.write_all(&chunk).await.map_err(|err| {
-            HttpError(AppError::Config(format!("failed to write part file: {err}")))
+            HttpError(AppError::Config(format!(
+                "failed to write part file: {err}"
+            )))
         })?;
         written = next_total;
     }
@@ -538,9 +544,11 @@ pub(crate) async fn upload_chunk_part_handler(
             "chunk part body cannot be empty",
         )));
     }
-    file.flush()
-        .await
-        .map_err(|err| HttpError(AppError::Config(format!("failed to flush part file: {err}"))))?;
+    file.flush().await.map_err(|err| {
+        HttpError(AppError::Config(format!(
+            "failed to flush part file: {err}"
+        )))
+    })?;
     tokio::fs::rename(&tmp_part, &final_part)
         .await
         .map_err(|err| {
@@ -575,9 +583,9 @@ async fn assemble_parts_streaming(
     tokio::fs::create_dir_all(upload_dir)
         .await
         .map_err(|err| AppError::Config(format!("failed to create upload dir: {err}")))?;
-    let mut out_file = tokio::fs::File::create(dest_path)
-        .await
-        .map_err(|err| AppError::Config(format!("failed to create assembled upload file: {err}")))?;
+    let mut out_file = tokio::fs::File::create(dest_path).await.map_err(|err| {
+        AppError::Config(format!("failed to create assembled upload file: {err}"))
+    })?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0_u8; STREAM_COPY_BUF_SIZE];
     let mut total_bytes: u64 = 0;
@@ -684,7 +692,9 @@ pub(crate) async fn abort_chunked_upload_handler(
     Ok(Json(serde_json::json!({ "aborted": true })))
 }
 
-async fn read_preview_multipart(mut multipart: Multipart) -> Result<ParsedPreviewMultipart, HttpError> {
+async fn read_preview_multipart(
+    mut multipart: Multipart,
+) -> Result<ParsedPreviewMultipart, HttpError> {
     let mut file_name = String::from("upload.bin");
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut options: BTreeMap<String, String> = BTreeMap::new();

@@ -1,6 +1,6 @@
 # A7 · 需求追踪矩阵
 
-本附录把全部能力项（104 项，按 A 底座、B 设计、C 构建、D 智能、E 推演、F 可视、G 系统分组，能力范围参照对标产品官网公开的功能说明整理）与全部数据源类别（27 类）映射到负责的 Step、实现小节与可执行的验收用例。“验收”列中带引号的名称是该 Step 门禁脚本 `scripts/gate/stepNN.sh` 中的断言名；其余为测试文件或端到端用例。每一项都有唯一负责的 Step。
+本附录把全部能力项（112 项，按 A 底座、B 设计、C 构建、D 智能、E 推演、F 可视、G 系统分组，能力范围参照对标产品官网公开的功能说明整理）与全部数据源类别（28 类）映射到负责的 Step、实现小节与可执行的验收用例。“验收”列中带引号的名称是该 Step 门禁脚本 `scripts/gate/stepNN.sh` 中的断言名；其余为测试文件或端到端用例。每一项都有唯一负责的 Step。
 
 ---
 
@@ -31,6 +31,8 @@
 | C16 | 私有化部署、轻量起步、规模扩展 | 00 / 14 | §00.9、§14.2 | step14 “health-deep”；`all.sh` |
 | C17 | 备份恢复 | 14 | §14.3 | `restore-drill.sh` 输出 `restore-drill: OK` |
 | C96 | 集团授信与互保风控世界模型（1,200+ 节点、4,200+ 互保边、6 万行对公流水 VTable 透视、三道 PII 脱敏与逾期状态动态视野） | 33 | [03-STEP33](../../plans/completed/v4-modeling-console-and-industry-worlds-step31-35/industry-worlds/03-STEP33-POWER-GRID-AND-FIN-RISK-WORLDS.md) §33.2 | step33 “fin-risk-60k-lake-rows”、“fin-risk-pii-and-dynamic-rls” |
+| C105 | 真行级 Binlog / 推进式逻辑复制槽 CDC（零 WAL 泄漏）、持久会话 MQTT 流缓冲与超宽表自动拆分探查 | 41 | [01-STEP41](../../plans/v6-federated-runtime-and-app-factory-step41-46/federated-and-runtime/01-STEP41-TRUE-LOG-CDC-DURABLE-STREAMS-AND-WIDE-TABLE-DECOMPOSE.md) §41.1～§41.3 | step41 “mysql-binlog-row-cdc”、“pg-slot-lsn-advanced”、“mqtt-durable-no-drop”、“wide-table-decompose” |
+| C107 | `AxGuard` 关系边级（`EDGE_TYPE`）状态驱动动态视野剪枝与脱敏，以及 `Louvain / K-Core / DuckDB PageRank` 大图算法 | 42 | [02-STEP42](../../plans/v6-federated-runtime-and-app-factory-step41-46/federated-and-runtime/02-STEP42-FEDERATED-AXQL-EDGE-VISIBILITY-AND-GRAPH-ALGOS.md) §42.2～§42.3 | step42 “edge-state-visibility-prune”、“louvain-kcore-and-pushdown-pr” |
 
 ### B 设计
 
@@ -74,6 +76,7 @@
 | C83 | 关系边时序指标与 `V→V / V→E / E→V / E→E` 四路径动力学拓扑传播及三轨溯源 | 26 | [04-STEP26](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/04-STEP26-ACTION-CONTRACTS-EDGE-DYNAMICS-AND-L4-CERT.md) §26.3 | step26 “edge-metric-ingest”、“four-path-propagation” |
 | C79 | `AxFlow` 边中点快捷插算子与 `@antv/g6` v5 嵌套折叠因果传导及全站血缘画布 | 24 | [02-STEP24](../../plans/completed/v3-craft-and-world-runtime-step23-30/craft-ux/02-STEP24-ADVANCED-MODELING-FLOW-AND-CAUSAL-CANVASES.md) §24.2～§24.3 | step24 “flow-edge-insert”、“g6-causal-combo-hull” |
 | C91 | `AxBuilder` 22 工具工程集与黄金能力问答集（Competency QA）自治回归验收闭环 | 29 | [07-STEP29](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/07-STEP29-STREAM-WORKERS-LOG-CDC-AND-AUTONOMOUS-HARNESS.md) §29.4 | step29 “axbuilder-22-tools”、“competency-qa-harness” |
+| C108 | 显式对象状态机（`StateMachineSpec`）、多源属性级权威真相源裁决、`trigger_flow_slug` 外部流程联动与 `EXT_SYNC_FAILED` 补偿闭环 | 43 | [03-STEP43](../../plans/v6-federated-runtime-and-app-factory-step41-46/federated-and-runtime/03-STEP43-STATE-MACHINE-TRUTH-ARBITRATION-AND-BITEMPORAL-SIM.md) §43.1～§43.2 | step43 “state-machine-guard”、“truth-source-authority-rank”、“action-ext-sync-compensate” |
 
 ### D 智能
 
@@ -93,6 +96,7 @@
 | C74 | 会话级显式上下文锁定问数、五区语义驾驶舱预设与发布前全组件健康自检 | 20 | [06-STEP20](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/06-STEP20-SIM-PREFLIGHT-SCOPED-QUERY-AND-VIEW-ZONES.md) §20.2～§20.4 | step20 “scoped-ask-isolated”、“view-zone-preset”、“view-publish-preflight” |
 | C75 | 企业 IM（飞书 / 钉钉 / 企业微信）零入站端口出站长连接双向智能体网关与提问人行级权限继承 | 21 | [07-STEP21](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/07-STEP21-IM-BIDIRECTIONAL-AGENT-CONNECTORS.md) §21.1～§21.4 | step21 “im-bind-token”、“im-rls-inherited”、“im-leader-failover” |
 | C100 | 声明式横截面双栏规则评分卡、状态切换边界裕度分类器与强制 `Embargo` 隔离带防泄漏树排序引擎（`PROPOSED` 草稿隔离） | 37 | [02-STEP37](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.1 | step37 “scorecard-breakdown-exact”、“embargo-zero-leakage”、“score-model-proposed-isolated” |
+| C106 | `AxQL` 表图一体零搬迁外部直查（`FEDERATED_LIVE` 内层防旁路脱敏）、`FROM VIEW(...)` 参数化视图下推与 `SELECT GRAPH` 双模态输出 | 42 | [02-STEP42](../../plans/v6-federated-runtime-and-app-factory-step41-46/federated-and-runtime/02-STEP42-FEDERATED-AXQL-EDGE-VISIBILITY-AND-GRAPH-ALGOS.md) §42.1 | step42 “axql-federated-live-masked”、“axql-param-view-pushdown”、“axql-select-graph-branch” |
 
 ### E 推演
 
@@ -107,6 +111,7 @@
 | C73 | 推演沙盘范围静态完整度预检（因果传导覆盖率、聚合闭合度与截断边诊断） | 20 | [06-STEP20](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/06-STEP20-SIM-PREFLIGHT-SCOPED-QUERY-AND-VIEW-ZONES.md) §20.1 | step20 “sim-preflight-warn”、“sim-preflight-closed” |
 | C87 | `AxSim` 定时事件与条件触发事件队列及红线约束最晚干预步（`deadline_step`）反推 | 28 | [06-STEP28](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/06-STEP28-SIM-EVENT-QUEUE-DEADLINE-AND-RUST-GEOSHAPE.md) §28.2 | step28 “sim-scheduled-conditional-events”、“sim-deadline-step” |
 | C99 | `AxAnalytics` 安全 `ASOF JOIN` 时点防泄漏关联守卫与 `AxSim` 受约束面板分槽全起跑日并行回放（`PANEL_REPLAY`） | 36 / 38 | [01-STEP36](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/01-STEP36-PANEL-REPLAY-KERNEL-AND-ASOF-GUARD.md) §36.2～§36.3 | step36 “asof-join-guarded”、“panel-replay-all-origins”、“replay-retention-and-halt” |
+| C109 | 双时态 `as_of` 时间旅行查询与建沙盘、规则基线漂移告警、三阶段勾选式部分合并及自动化副本消融四格验证门禁 | 43 | [03-STEP43](../../plans/v6-federated-runtime-and-app-factory-step41-46/federated-and-runtime/03-STEP43-STATE-MACHINE-TRUTH-ARBITRATION-AND-BITEMPORAL-SIM.md) §43.3～§43.4 | step43 “bitemporal-asof-sandbox”、“sim-semantic-partial-merge”、“ablation-holdout-4grid” |
 
 ### F 可视
 
@@ -126,6 +131,7 @@
 | C94 | 全域运行态势脉冲接口（`/api/axops/pulse`）与真数据多行业矩阵总控看板 | 32 | [02-STEP32](../../plans/completed/v4-modeling-console-and-industry-worlds-step31-35/console-and-ia/02-STEP32-LIVE-OPERATIONAL-DASHBOARD-AND-PULSE-API.md) §32.1～§32.2 | step32 “pulse-rls-isolated”、“dashboard-live-pulse”、“dashboard-subgraph-matrix” |
 | C102 | `xBlueView` 四值区间均线打点图（`RANGE_CANDLESTICK`）、多基准状态阴影水下回撤图（`TRAJECTORY_DRAWDOWN`）与多页签沉浸运行态 | 39 | [04-STEP39](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/04-STEP39-HIGH-DENSITY-TEMPORAL-WIDGETS-AND-ROW-INSPECTOR.md) §39.1～§39.2 | step39 “candlestick-and-drawdown-render”、“view-tabs-immersive-ok” |
 | C103 | `TableWidget` 声明式行内展开归因体检抽屉（`row_inspector`：合成算式条 + 双栏正负贡献胶囊 + 关联实体时序子图 + 动作触发） | 39 | [04-STEP39](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/04-STEP39-HIGH-DENSITY-TEMPORAL-WIDGETS-AND-ROW-INSPECTOR.md) §39.1 | step39 “table-row-inspector-expand”、“inspector-action-loop” |
+| C111 | 零依赖 TypeScript/Python 强类型领域客户端生成、MCP OAuth 2.0 PKCE 免密接入、`xBlueView` 对话式增量改看板与 `RERANK` 重排路由 | 44 / 45 | [04-STEP44](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/04-STEP44-APP-PACK-EXPORT-CAPABILITY-REGISTRY-SDK-AND-MCP-OAUTH.md) §44.3～§44.4、[05-STEP45](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/05-STEP45-V6-WORKBENCH-UX-AND-INCREMENTAL-VIEW-COPILOT.md) §45.5 | step44 “typed-sdk-ts-py-compile”、“mcp-oauth-pkce-ok”；step45 “view-copilot-incremental-patch” |
 
 ### G 系统
 
@@ -144,6 +150,8 @@
 | C98 | 十万级多行业秒级向量化装载器（`< 8s`）、Phase 4 全旅程端到端验收与 98 项能力溯源总门禁 | 35 | [05-STEP35](../../plans/completed/v4-modeling-console-and-industry-worlds-step31-35/industry-worlds/05-STEP35-SHOWCASE-VECTOR-SEEDER-E2E-AND-ACCEPTANCE.md) §35.1～§35.2 | step35 “showcase-145k-seeded-fast”、“v4-journey-pass”、“traceability-98-ok” |
 | C101 | `AxOps` 租户级扩展包运行时启停治理（默认未启用、停用保数据冻结、AES-GCM 凭证绑定与审计）及 `TABULAR_SCORE` / `PANEL_REPLAY` 编排算子 | 38 | [03-STEP38](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/03-STEP38-PACK-RUNTIME-GOVERNANCE-AND-FLOW-OPS.md) §38.1～§38.2 | step38 “pack-default-disabled”、“pack-suspend-preserves-lake”、“flow-tabular-and-replay-ok” |
 | C104 | 预置可选多因子研究与复盘扩展包（`cn_equity_research`：默认静默、按需装载达 `L4_CERTIFIED`、三重基准对照与零幻觉盘后简评）及 104 项能力总门禁 | 40 | [05-STEP40](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/05-STEP40-EQUITY-RESEARCH-PACK-AND-V5-ACCEPTANCE.md) §40.1～§40.2 | step40 “equity-pack-opt-in-l4”、“equity-triple-benchmark-and-grounded-brief”、“traceability-104-ok” |
+| C110 | 子图全要素一键脱敏打包导出/离线导入（`.axpack.zip`）、两级受控共享能力仓库（含零复制知识订阅与 `/api/mcp/subscribed` 即时熔断） | 44 | [04-STEP44](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/04-STEP44-APP-PACK-EXPORT-CAPABILITY-REGISTRY-SDK-AND-MCP-OAUTH.md) §44.1～§44.2 | step44 “axpack-export-strips-secrets”、“registry-subscribe-and-revoke” |
+| C112 | Phase 6 七域工作台联调、跨租户与防幻觉对抗红队及 112 项能力 + 28 类数据源总门禁验收 | 45 / 46 | [05-STEP45](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/05-STEP45-V6-WORKBENCH-UX-AND-INCREMENTAL-VIEW-COPILOT.md) §45.1～§45.6、[06-STEP46](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/06-STEP46-V6-E2E-ABLATION-REDTEAM-AND-ACCEPTANCE.md) §46.1～§46.3 | step46 “v6-journey-pass”、“traceability-112-ok” |
 
 ---
 
@@ -178,6 +186,7 @@
 | D25 | GraphQL | `GRAPHQL`（Relay 分页，拒绝变更操作） | 02 | §02.7.2 | `test_connectors_api.py` |
 | D26 | Webhook 推送 | `WEBHOOK`（HMAC / Bearer、去重、防重放） | 02 | §02.7.3 | step02 “webhook-ok”、“webhook-bad”、“webhook-dup”、“webhook-rows” |
 | D27 | 受控扩展包数据源 | `EXTENSION_FEED`（未启用租户物理阻断；支持公开免费行情季报源与加密令牌历史源无缝切换） | 37 / 40 | [02-STEP37](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.2、[05-STEP40](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/view-and-packs/05-STEP40-EQUITY-RESEARCH-PACK-AND-V5-ACCEPTANCE.md) §40.0 | step37 “extension-feed-disabled-403”；step40 “extension-feed-pit-sync-ok” |
+| D28 | 大数据湖仓 | `HDFS`、`TRINO`、`Parquet` 零重编码直通与大文件分片流式上传 | 41 / 46 | [01-STEP41](../../plans/v6-federated-runtime-and-app-factory-step41-46/federated-and-runtime/01-STEP41-TRUE-LOG-CDC-DURABLE-STREAMS-AND-WIDE-TABLE-DECOMPOSE.md) §41.2、[06-STEP46](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/06-STEP46-V6-E2E-ABLATION-REDTEAM-AND-ACCEPTANCE.md) §46.3 | step41 “hdfs-trino-parquet-stream”；step46 “chunked-upload-dedup-ok” |
 
 ---
 
@@ -185,8 +194,8 @@
 
 ```bash
 # 每个能力项与数据源类别都在本表出现且只出现一次
-grep -cE '^\| C[0-9]{2,3} ' docs/standards/A7-REQUIREMENTS-TRACEABILITY.md   # 104
-grep -cE '^\| D[0-9]{2} ' docs/standards/A7-REQUIREMENTS-TRACEABILITY.md     # 27
+grep -cE '^\| C[0-9]{2,3} ' docs/standards/A7-REQUIREMENTS-TRACEABILITY.md   # 112
+grep -cE '^\| D[0-9]{2} ' docs/standards/A7-REQUIREMENTS-TRACEABILITY.md     # 28
 
 # 表中引用的门禁断言名都存在于对应门禁脚本（输出缺失项，期望为空）
 python3 scripts/check_traceability.py docs/standards/A7-REQUIREMENTS-TRACEABILITY.md scripts/gate

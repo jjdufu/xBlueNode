@@ -135,7 +135,7 @@ def main() -> int:
     args = parser.parse_args()
 
     suffix = uuid.uuid4().hex[:8]
-    type_name = f"Step43Acct_{suffix}"
+    type_name = f"Step43Acct{suffix.upper()}"
     flow_slug = f"step43-sync-{suffix}"
 
     erp_ds = _upload_csv_dataset(
@@ -164,7 +164,7 @@ def main() -> int:
         {
             "name": type_name,
             "display_name": type_name,
-            "title_template": "{{title}}",
+            "title_template": "{node_key}",
             "properties": [
                 {"name": "lifecycle_state", "data_type": "STRING", "kind": "ATTRIBUTE"},
                 {"name": "kyc_tier", "data_type": "STRING", "kind": "ATTRIBUTE"},
@@ -203,14 +203,14 @@ def main() -> int:
                     "required_permission": "FLOW_RUN",
                     "side_effect_tier": "EXTERNAL_EFFECT",
                     "trigger_flow_slug": flow_slug,
-                    "mutations": [{"target": "self.lifecycle_state", "expression": '"APPROVED"'}],
+                    "mutations": [{"target": "self.lifecycle_state", "expression": "'APPROVED'"}],
                 },
                 {
                     "name": "freeze",
                     "display_name": "Freeze",
                     "required_permission": "FLOW_RUN",
                     "side_effect_tier": "SELF_ONLY",
-                    "mutations": [{"target": "self.lifecycle_state", "expression": '"FROZEN"'}],
+                    "mutations": [{"target": "self.lifecycle_state", "expression": "'FROZEN'"}],
                 },
             ],
         }
@@ -222,7 +222,7 @@ def main() -> int:
                 "dataset": erp_ds,
                 "node_type": type_name,
                 "key_column": "acct_id",
-                "title": "{{title}}",
+                "title": "{title}",
                 "attributes": {"lifecycle_state": "lifecycle_state", "kyc_tier": "kyc_tier"},
                 "metrics": {"credit_limit": "credit_limit"},
                 "authority_rank": 900,
@@ -232,7 +232,7 @@ def main() -> int:
                 "dataset": crm_ds,
                 "node_type": type_name,
                 "key_column": "acct_id",
-                "title": "{{title}}",
+                "title": "{title}",
                 "attributes": {"kyc_tier": "kyc_tier", "crm_note": "crm_note"},
                 "metrics": {"credit_limit": "credit_limit"},
                 "authority_rank": 150,
@@ -298,7 +298,8 @@ def main() -> int:
         f"/api/xblue/objects/{type_name}/A-100/actions/freeze",
         {"idempotency_key": f"bad_freeze_{suffix}", "inputs": {}},
     )
-    if bad_st != 422 or bad_body.get("error", {}).get("code") != "INVALID_STATE_TRANSITION":
+    bad_code = bad_body.get("error_code") or bad_body.get("error", {}).get("code")
+    if bad_st != 422 or bad_code != "INVALID_STATE_TRANSITION":
         raise RuntimeError(f"expected 422 INVALID_STATE_TRANSITION, got ({bad_st}): {bad_body}")
 
     # 2. Valid transition OPEN -> APPROVED triggers missing flow -> EXT_SYNC_FAILED -> deploy -> retry-sync -> SYNCED
@@ -335,7 +336,19 @@ def main() -> int:
         args.token,
         "POST",
         "/api/axflow/flows",
-        {"name": flow_slug, "slug": flow_slug, "nodes": [], "edges": []},
+        {
+            "name": flow_slug,
+            "slug": flow_slug,
+            "nodes": [
+                {
+                    "id": "sync_agg",
+                    "kind": "AGG_TRIGGER",
+                    "label": "Sync Agg",
+                    "config": {},
+                }
+            ],
+            "edges": [],
+        },
     )
     if fst not in (200, 201):
         raise RuntimeError(f"create sync flow failed ({fst}): {flow_def}")
@@ -361,8 +374,22 @@ def main() -> int:
     rst, retried = _request(
         args.core_url, args.token, "POST", f"/api/axflow/actions/{action_log_id}/retry-sync"
     )
-    if rst != 200 or retried.get("sync_status") != "SYNCED":
-        raise RuntimeError(f"expected SYNCED after retry-sync, got ({rst}): {retried}")
+    if rst != 200 or not retried.get("sync_flow_run_id"):
+        raise RuntimeError(f"expected sync_flow_run_id after retry-sync, got ({rst}): {retried}")
+
+    reached_synced = retried.get("sync_status") == "SYNCED"
+    for _ in range(40):
+        if reached_synced:
+            break
+        time.sleep(0.2)
+        ast2, alist2 = _request(args.core_url, args.token, "GET", "/api/axflow/actions?limit=20")
+        if ast2 == 200:
+            found2 = next((x for x in alist2.get("items", []) if x["id"] == action_log_id), None)
+            if found2 and found2.get("sync_status") == "SYNCED":
+                reached_synced = True
+                break
+    if not reached_synced:
+        raise RuntimeError(f"action_log {action_log_id} did not reach SYNCED after retry-sync")
 
     # 3. Bitemporal as_of query & sandbox clone
     q_ts = urllib.parse.quote(t_before_approve)
@@ -430,7 +457,8 @@ def main() -> int:
         f"/api/axsim/scenarios/{sc['id']}/decisions",
         {"title": "full_merge_blocked"},
     )
-    if cf_st != 409 or cf_dec.get("error", {}).get("code") != "SEMANTIC_STATE_CONFLICT":
+    cf_code = cf_dec.get("error_code") or cf_dec.get("error", {}).get("code")
+    if cf_st != 409 or cf_code != "SEMANTIC_STATE_CONFLICT":
         raise RuntimeError(f"expected 409 SEMANTIC_STATE_CONFLICT on FROZEN node, got ({cf_st}): {cf_dec}")
 
     pm_st, pm_dec = _request(

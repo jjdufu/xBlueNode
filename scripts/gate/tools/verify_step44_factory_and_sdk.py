@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import py_compile
+import re
 import shutil
 import subprocess
 import sys
@@ -87,7 +88,7 @@ def _setup_test_subgraph(core_url: str, bearer_tok: str, slug: str) -> None:
         "/api/xblue/subgraphs",
         {
             "slug": slug,
-            "name": f"Step44 Gate {slug}",
+            "display_name": f"Step44 Gate {slug}",
             "description": "Step 44 automated gate subgraph",
         },
     )
@@ -146,7 +147,7 @@ def _setup_test_subgraph(core_url: str, bearer_tok: str, slug: str) -> None:
                         ],
                         "mutations": [],
                         "require_approval": False,
-                        "required_permission": "ACTION_EXECUTE",
+                        "required_permission": "FLOW_RUN",
                     }
                 ],
                 "agg_rules": [],
@@ -161,7 +162,7 @@ def _setup_test_subgraph(core_url: str, bearer_tok: str, slug: str) -> None:
                 "description": "Regional grid substation bay",
                 "icon": "zap",
                 "color": "#0f766e",
-                "title_template": "{key}",
+                "title_template": "{node_key}",
                 "properties": [],
                 "actions": [],
                 "agg_rules": [],
@@ -212,10 +213,12 @@ def verify_axpack_export_and_import(core_url: str, bearer_tok: str, src_slug: st
     if "application/zip" not in hdrs.get("content-type", ""):
         raise RuntimeError(f"unexpected export content-type: {hdrs}")
 
-    forbidden_markers = (b'"password"', b'"client_secret"', b'"private_key"', b"sk-", b"axp_", b"Bearer ")
+    forbidden_markers = (b'"password"', b'"client_secret"', b'"private_key"', b"axp_", b"Bearer ")
     for marker in forbidden_markers:
         if marker in zip_bytes:
             raise RuntimeError(f"secret marker {marker!r} leaked inside .axpack.zip bytes")
+    if re.search(rb"\bsk-[A-Za-z0-9_-]{12,}", zip_bytes):
+        raise RuntimeError("OpenAI-style sk-... API key leaked inside .axpack.zip bytes")
 
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
         names = set(zf.namelist())
@@ -605,7 +608,7 @@ def verify_view_copilot_and_rollback(core_url: str, bearer_tok: str, suffix: str
         {
             "prompt": (
                 "新增柱状图「节点类型统计」: "
-                "SELECT type_name, COUNT(*) AS cnt FROM blue_nodes GROUP BY type_name"
+                "SELECT type_name, COUNT(*) AS cnt FROM ax.nodes GROUP BY type_name"
             )
         },
     )

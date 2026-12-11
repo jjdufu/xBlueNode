@@ -49,8 +49,14 @@ pub(crate) fn router() -> Router<AppState> {
                 .patch(update_data_api_handler)
                 .delete(delete_data_api_handler),
         )
-        .route("/analytics/data-apis/{id}/test", post(test_data_api_handler))
-        .route("/analytics/data-apis/{id}/calls", get(list_data_api_calls_handler))
+        .route(
+            "/analytics/data-apis/{id}/test",
+            post(test_data_api_handler),
+        )
+        .route(
+            "/analytics/data-apis/{id}/calls",
+            get(list_data_api_calls_handler),
+        )
         .route(
             "/data-api/{tenant_id}/{slug}",
             get(invoke_data_api_get_handler).post(invoke_data_api_post_handler),
@@ -163,8 +169,14 @@ async fn update_data_api_handler(
         .get_data_api(&principal.tenant_id, id)
         .await?
         .ok_or(AppError::NotFound("DATA_API_NOT_FOUND"))?;
-    let next_sql = req.sql_template.as_deref().unwrap_or(&existing.sql_template);
-    let next_params = req.params_schema.as_deref().unwrap_or(&existing.params_schema);
+    let next_sql = req
+        .sql_template
+        .as_deref()
+        .unwrap_or(&existing.sql_template);
+    let next_params = req
+        .params_schema
+        .as_deref()
+        .unwrap_or(&existing.params_schema);
     validate_data_api_sql(&state, &principal.tenant_id, next_sql, next_params).await?;
 
     let updated = state
@@ -232,11 +244,8 @@ async fn invoke_data_api_get_handler(
 ) -> Result<Response, HttpError> {
     let api = authorize_runtime_api(&state, &principal, &tenant_id, &slug).await?;
     let mut format_raw = raw_query.get("_format").map(String::as_str);
-    let declared_names: std::collections::BTreeSet<&str> = api
-        .params_schema
-        .iter()
-        .map(|p| p.name.as_str())
-        .collect();
+    let declared_names: std::collections::BTreeSet<&str> =
+        api.params_schema.iter().map(|p| p.name.as_str()).collect();
     if format_raw.is_none() && !declared_names.contains("format") {
         format_raw = raw_query.get("format").map(String::as_str);
     }
@@ -347,10 +356,7 @@ fn coerce_query_string_param(
     raw: &str,
     schema: &[QueryParamSpec],
 ) -> Result<serde_json::Value, AppError> {
-    let dt = schema
-        .iter()
-        .find(|p| p.name == key)
-        .map(|p| p.data_type);
+    let dt = schema.iter().find(|p| p.name == key).map(|p| p.data_type);
     match dt {
         Some(DataType::Int64) => raw
             .trim()
@@ -556,7 +562,9 @@ fn render_csv_response(slug: &str, qr: &QueryResult) -> Response {
         if idx > 0 {
             buf.push(',');
         }
-        buf.push_str(&csv_escape_cell(&serde_json::Value::String(col.name.clone())));
+        buf.push_str(&csv_escape_cell(&serde_json::Value::String(
+            col.name.clone(),
+        )));
     }
     buf.push_str("\r\n");
 
@@ -764,11 +772,8 @@ async fn list_reference_datasets_handler(
             },
         )
         .await?;
-    let by_name: HashMap<String, Uuid> = existing
-        .items
-        .into_iter()
-        .map(|d| (d.name, d.id))
-        .collect();
+    let by_name: HashMap<String, Uuid> =
+        existing.items.into_iter().map(|d| (d.name, d.id)).collect();
 
     let items = catalog
         .into_iter()
@@ -782,6 +787,35 @@ async fn list_reference_datasets_handler(
         })
         .collect();
     Ok(Json(items))
+}
+
+async fn persist_reference_column_descriptions(
+    state: &AppState,
+    tenant_id: &str,
+    dataset_id: Uuid,
+    schema: &[axpoint_domain::axhub::ColumnProfile],
+) {
+    for col in schema {
+        if let Err(err) = state
+            .store
+            .update_column_meta(
+                tenant_id,
+                dataset_id,
+                &col.name,
+                UpdateColumnMetaRequest {
+                    pii_category: Some(PiiCategory::None),
+                    pii_confirmed: Some(true),
+                    business_term: None,
+                    description: (!col.source_comment.is_empty())
+                        .then(|| col.source_comment.clone()),
+                    unit: None,
+                },
+            )
+            .await
+        {
+            tracing::warn!(column = %col.name, error = %err, "reference column meta update failed");
+        }
+    }
 }
 
 async fn install_reference_dataset_handler(
@@ -806,7 +840,11 @@ async fn install_reference_dataset_handler(
             },
         )
         .await?;
-    let ds = if let Some(found) = existing.items.into_iter().find(|d| d.name == spec.dataset_name) {
+    let ds = if let Some(found) = existing
+        .items
+        .into_iter()
+        .find(|d| d.name == spec.dataset_name)
+    {
         found
     } else {
         state
@@ -838,7 +876,10 @@ async fn install_reference_dataset_handler(
             .await?
     };
 
-    let tz = state.store.get_tenant_timezone(&principal.tenant_id).await?;
+    let tz = state
+        .store
+        .get_tenant_timezone(&principal.tenant_id)
+        .await?;
     let sidecar_res = state
         .sidecar
         .install_reference_dataset(
@@ -859,28 +900,13 @@ async fn install_reference_dataset_handler(
         .apply_reference_sync_result(&principal.tenant_id, ds.id, &sidecar_res)
         .await?;
 
-    // Persist clean column descriptions & non-PII markers from reference schema.
-    for col in &sidecar_res.schema {
-        if let Err(err) = state
-            .store
-            .update_column_meta(
-                &principal.tenant_id,
-                updated.id,
-                &col.name,
-                UpdateColumnMetaRequest {
-                    pii_category: Some(PiiCategory::None),
-                    pii_confirmed: Some(true),
-                    business_term: None,
-                    description: (!col.source_comment.is_empty())
-                        .then(|| col.source_comment.clone()),
-                    unit: None,
-                },
-            )
-            .await
-        {
-            tracing::warn!(column = %col.name, error = %err, "reference column meta update failed");
-        }
-    }
+    persist_reference_column_descriptions(
+        &state,
+        &principal.tenant_id,
+        updated.id,
+        &sidecar_res.schema,
+    )
+    .await;
 
     refresh_cached_tenant_catalog(&state, &principal.tenant_id).await;
 

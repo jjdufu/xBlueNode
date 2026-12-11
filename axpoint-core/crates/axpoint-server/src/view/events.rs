@@ -294,6 +294,41 @@ async fn dispatch_pg_notification(
     }
 }
 
+async fn resolve_sim_applied_deps<G: GraphStorePort + ?Sized>(
+    store: &G,
+    event: &OutboxEvent,
+) -> Result<Option<(WidgetDeps, Option<serde_json::Value>)>, AppError> {
+    let mut scenario_ids = Vec::new();
+    if let Some(sc_id) = event
+        .payload
+        .get("scenario_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+    {
+        scenario_ids.push(sc_id);
+    }
+    let mut type_names = Vec::new();
+    let mut metrics = Vec::new();
+    let node_ids = extract_node_ids(&event.payload);
+    if !node_ids.is_empty() {
+        hydrate_node_deps_from_store(
+            store,
+            &event.tenant_id,
+            &node_ids,
+            &mut type_names,
+            &mut metrics,
+        )
+        .await?;
+    }
+    let deps = normalize_deps(WidgetDeps {
+        type_names,
+        metrics,
+        scenario_ids,
+        ..WidgetDeps::default()
+    });
+    Ok(Some((deps, None)))
+}
+
 async fn resolve_filter_deps_for_event<G: GraphStorePort + ?Sized>(
     store: &G,
     event: &OutboxEvent,
@@ -364,37 +399,7 @@ async fn resolve_filter_deps_for_event<G: GraphStorePort + ?Sized>(
             },
             Some(event.payload.clone()),
         ))),
-        OutboxTopic::SimApplied => {
-            let mut scenario_ids = Vec::new();
-            if let Some(sc_id) = event
-                .payload
-                .get("scenario_id")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            {
-                scenario_ids.push(sc_id);
-            }
-            let mut type_names = Vec::new();
-            let mut metrics = Vec::new();
-            let node_ids = extract_node_ids(&event.payload);
-            if !node_ids.is_empty() {
-                hydrate_node_deps_from_store(
-                    store,
-                    &event.tenant_id,
-                    &node_ids,
-                    &mut type_names,
-                    &mut metrics,
-                )
-                .await?;
-            }
-            let deps = normalize_deps(WidgetDeps {
-                type_names,
-                metrics,
-                scenario_ids,
-                ..WidgetDeps::default()
-            });
-            Ok(Some((deps, None)))
-        }
+        OutboxTopic::SimApplied => resolve_sim_applied_deps(store, event).await,
         OutboxTopic::ApprovalDecided
         | OutboxTopic::ExportFinished
         | OutboxTopic::ObjectActionTriggered

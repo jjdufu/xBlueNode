@@ -561,9 +561,7 @@ fn axql_blocks_self_alias_bypass_bad_aliases_and_subqueries() -> Result<(), AppE
     Ok(())
 }
 
-#[test]
-fn axql_mapped_node_governance_and_edge_metric_masking() -> Result<(), AppError> {
-    let (conn, w1_id, _) = setup_ax_views_duckdb()?;
+fn seed_mapped_governance_lake(conn: &Connection, w1_id: Uuid) -> Result<(), AppError> {
     conn.execute_batch(
         "ATTACH ':memory:' AS lake;
          CREATE SCHEMA lake.\"tenant_default\";
@@ -588,6 +586,13 @@ fn axql_mapped_node_governance_and_edge_metric_masking() -> Result<(), AppError>
         [],
     )
     .map_err(|e| AppError::Database(format!("update link props: {e}")))?;
+    Ok(())
+}
+
+#[test]
+fn axql_mapped_node_governance_and_edge_metric_masking() -> Result<(), AppError> {
+    let (conn, w1_id, _) = setup_ax_views_duckdb()?;
+    seed_mapped_governance_lake(&conn, w1_id)?;
 
     let mut schema = step27_schema_doc(true);
     if let Some(edge) = schema.edge_types.first_mut() {
@@ -671,6 +676,53 @@ fn axql_mapped_node_governance_and_edge_metric_masking() -> Result<(), AppError>
     Ok(())
 }
 
+fn step42_federated_mappings(live_conn_id: Uuid) -> Vec<MappingSpec> {
+    let map_customers = MappingSpec {
+        name: String::from("map_live_customers"),
+        dataset: String::new(),
+        source_mode: MappingSourceMode::FederatedLive,
+        live_connection_id: Some(live_conn_id),
+        live_object_ref: Some(String::from("public.customers")),
+        node_type: String::from("Step42Customer"),
+        key_column: String::from("cust_code"),
+        title: String::from("{name}"),
+        attributes: BTreeMap::from([
+            (String::from("dept_id"), String::from("dept_id")),
+            (String::from("phone"), String::from("phone")),
+        ]),
+        links: vec![MappingLinkSpec {
+            link_type: String::from("HAS_CREDIT"),
+            direction: LinkDirection::Out,
+            target_type: String::from("Step42CreditProfile"),
+            target_key_column: String::from("cust_code"),
+            weight_column: None,
+            create_missing_target: false,
+        }],
+        ..MappingSpec::default()
+    };
+    let map_orders = MappingSpec {
+        name: String::from("map_live_orders"),
+        dataset: String::from("live.erp.sales_orders"),
+        source_mode: MappingSourceMode::FederatedLive,
+        live_connection_id: Some(live_conn_id),
+        live_object_ref: Some(String::from("sales_orders")),
+        node_type: String::from("Step42SalesOrder"),
+        key_column: String::from("order_no"),
+        title: String::from("{order_no}"),
+        metrics: BTreeMap::from([(String::from("amount"), String::from("amount"))]),
+        links: vec![MappingLinkSpec {
+            link_type: String::from("PLACED"),
+            direction: LinkDirection::In,
+            target_type: String::from("Step42Customer"),
+            target_key_column: String::from("cust_code"),
+            weight_column: None,
+            create_missing_target: false,
+        }],
+        ..MappingSpec::default()
+    };
+    vec![map_customers, map_orders]
+}
+
 fn step42_federated_schema_doc(live_conn_id: Uuid) -> SchemaDoc {
     let customer = NodeTypeSpec {
         name: String::from("Step42Customer"),
@@ -730,53 +782,10 @@ fn step42_federated_schema_doc(live_conn_id: Uuid) -> SchemaDoc {
         cardinality: Cardinality::OneToOne,
         ..EdgeTypeSpec::default()
     };
-    let map_customers = MappingSpec {
-        name: String::from("map_live_customers"),
-        dataset: String::new(),
-        source_mode: MappingSourceMode::FederatedLive,
-        live_connection_id: Some(live_conn_id),
-        live_object_ref: Some(String::from("public.customers")),
-        node_type: String::from("Step42Customer"),
-        key_column: String::from("cust_code"),
-        title: String::from("{name}"),
-        attributes: BTreeMap::from([
-            (String::from("dept_id"), String::from("dept_id")),
-            (String::from("phone"), String::from("phone")),
-        ]),
-        links: vec![MappingLinkSpec {
-            link_type: String::from("HAS_CREDIT"),
-            direction: LinkDirection::Out,
-            target_type: String::from("Step42CreditProfile"),
-            target_key_column: String::from("cust_code"),
-            weight_column: None,
-            create_missing_target: false,
-        }],
-        ..MappingSpec::default()
-    };
-    let map_orders = MappingSpec {
-        name: String::from("map_live_orders"),
-        dataset: String::from("live.erp.sales_orders"),
-        source_mode: MappingSourceMode::FederatedLive,
-        live_connection_id: Some(live_conn_id),
-        live_object_ref: Some(String::from("sales_orders")),
-        node_type: String::from("Step42SalesOrder"),
-        key_column: String::from("order_no"),
-        title: String::from("{order_no}"),
-        metrics: BTreeMap::from([(String::from("amount"), String::from("amount"))]),
-        links: vec![MappingLinkSpec {
-            link_type: String::from("PLACED"),
-            direction: LinkDirection::In,
-            target_type: String::from("Step42Customer"),
-            target_key_column: String::from("cust_code"),
-            weight_column: None,
-            create_missing_target: false,
-        }],
-        ..MappingSpec::default()
-    };
     SchemaDoc {
         node_types: vec![customer, sales_order, credit_profile],
         edge_types: vec![placed, has_credit],
-        mappings: vec![map_customers, map_orders],
+        mappings: step42_federated_mappings(live_conn_id),
     }
 }
 
@@ -1267,13 +1276,8 @@ fn make_step42_edge_policies() -> (
     (row_policies, col_policies, edge_props)
 }
 
-#[test]
-fn step42_edge_type_state_driven_row_pruning_and_property_mask_exemption() -> Result<(), AppError> {
-    let (conn, schema, catalog) = setup_step42_edge_guard_duckdb()?;
-    let (row_policies, col_policies, edge_props) = make_step42_edge_policies();
-    let dept_lineage = vec![String::from("ops")];
-
-    let viewer_profile = GuardPrincipalProfile {
+fn make_step42_edge_principal(role: &str) -> GuardPrincipalProfile {
+    GuardPrincipalProfile {
         user_id: Uuid::new_v4(),
         tenant_id: String::from("default"),
         username: String::from("viewer"),
@@ -1283,10 +1287,19 @@ fn step42_edge_type_state_driven_row_pruning_and_property_mask_exemption() -> Re
         clearance: Sensitivity::Internal,
         status: UserAccountStatus::Active,
         tokens_valid_after: chrono::DateTime::UNIX_EPOCH,
-        roles: vec![String::from("VIEWER")],
+        roles: vec![String::from(role)],
         permissions: BTreeSet::from([Permission::DataRead]),
         attributes: BTreeMap::new(),
-    };
+    }
+}
+
+#[test]
+fn step42_edge_type_state_driven_row_pruning_and_property_mask_exemption() -> Result<(), AppError> {
+    let (conn, schema, catalog) = setup_step42_edge_guard_duckdb()?;
+    let (row_policies, col_policies, edge_props) = make_step42_edge_policies();
+    let dept_lineage = vec![String::from("ops")];
+
+    let viewer_profile = make_step42_edge_principal("VIEWER");
     let (viewer_edge_pol, viewer_exempt) = resolve_edge_type_policy(&EdgeTypePolicyInput {
         profile: &viewer_profile,
         dept_lineage: &dept_lineage,

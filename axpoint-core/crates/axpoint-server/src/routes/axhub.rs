@@ -1418,14 +1418,14 @@ async fn decompose_dataset_preview_handler(
     body: Bytes,
 ) -> Result<Json<DecomposePreviewResponse>, HttpError> {
     principal.require(Permission::DataRead)?;
-    let req: DecomposePreviewRequest = if body.is_empty() || body.iter().all(u8::is_ascii_whitespace)
-    {
-        DecomposePreviewRequest::default()
-    } else {
-        serde_json::from_slice(&body).map_err(|err| {
-            AppError::bad("INVALID_ARGUMENT", format!("invalid decompose body: {err}"))
-        })?
-    };
+    let req: DecomposePreviewRequest =
+        if body.is_empty() || body.iter().all(u8::is_ascii_whitespace) {
+            DecomposePreviewRequest::default()
+        } else {
+            serde_json::from_slice(&body).map_err(|err| {
+                AppError::bad("INVALID_ARGUMENT", format!("invalid decompose body: {err}"))
+            })?
+        };
     if !(10..=20_000).contains(&req.sample_rows) {
         return Err(HttpError(AppError::bad(
             "LIMIT_OUT_OF_RANGE",

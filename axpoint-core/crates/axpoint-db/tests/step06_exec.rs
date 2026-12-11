@@ -245,7 +245,7 @@ fn build_order_and_warehouse_types() -> Vec<NodeTypeSpec> {
         domain_group: None,
         actions: Vec::new(),
         state_machine: None,
-        authoritative_mappings: Default::default(),
+        authoritative_mappings: BTreeMap::new(),
     };
 
     let warehouse = NodeTypeSpec {
@@ -286,7 +286,7 @@ fn build_order_and_warehouse_types() -> Vec<NodeTypeSpec> {
         domain_group: None,
         actions: Vec::new(),
         state_machine: None,
-        authoritative_mappings: Default::default(),
+        authoritative_mappings: BTreeMap::new(),
     };
     vec![warehouse, order]
 }

@@ -269,6 +269,24 @@
 - 交付追踪工作项：
   - `GET /api/axops/work-items`、`GET /api/axops/work-items/{id}`（`DATA_READ`）；`POST /api/axops/work-items`、`PATCH /api/axops/work-items/{id}`、`POST /api/axops/work-items/{id}/comments`（`FLOW_RUN`）：租户内 `WI-<n>` 自增编号，支持手动、`AxFlow` `ACTION_EMIT(WORK_ITEM)`、告警转工作项（告警解决自动追加 `LINK` 事件）、推演决策与模板待办五类来源。
 
+### Phase 6 联邦直查、状态真相运行时、应用工厂与共享能力仓库增量接口（Step 41～44）
+
+- 超宽表拆分探查（`AxHub`，Step 41）：
+  - `POST /api/axhub/datasets/{id}/decompose-preview {sample_rows?}`（`DATA_READ` → `200 WideTableDecomposeReport`）：委托 Sidecar `/lake/decompose_preview` 基于列基数与函数依赖自动识别嵌套实体簇与候选外键关联。
+- 表图一体联邦 `AxQL` 与关系边级治理（`AxAnalytics` / `AxGuard`，Step 42）：
+  - `POST /api/analytics/axql/compile` 与 `POST /api/analytics/axql/run`：扩充 `source_mode = "FEDERATED_LIVE"` 零搬迁外部直查（要求主体具备 `DATA_SYNC` / 直查权限，并在虚拟 CTE 最内层先行应用行策略与 `ax_mask_*` 列脱敏防侧信道反推）、`FROM VIEW(<slug>, k = v)` 参数化视图展开与外层谓词下推、多分支 `FROM MATCH (a)->(b), (a)->(c)` 及 `SELECT GRAPH`（返回 `graph: {nodes, links}` + `columns/rows`）；
+  - `/api/axguard/row-policies*`、`/api/axguard/column-policies*`、`/api/axguard/grants*` 目标类型 `PolicyTargetKind` / `GrantResourceKind` 全面支持 `EDGE_TYPE`（支持基于边实时指标与属性的状态驱动动态视野裁剪与脱敏豁免）；图算法端点扩充 `LOUVAIN`、`BETWEENNESS_CENTRALITY` 与 `KCORE`（含超 50 万边 DuckDB 向量化 `PAGERANK` 与 `KCORE` 下推）。
+- 状态机、权威真相源裁决、外部同步补偿、双时态沙盘与副本消融门禁（`xBlueStudio` / `AxFlow` / `AxSim`，Step 43）：
+  - `POST /api/xblue/subgraphs/{slug}/impact-scan {schema_doc}`（`STUDIO_EDIT` → `200 ImpactScanReport`）与 `POST /api/xblue/subgraphs/{slug}/ablation-verify {cases, holdout_assertions}`（`STUDIO_EDIT` → `200 AblationVerifyReport`）：跨下游查询/流程/看板/智能体扫描破坏性 Schema 变更（未带 `force: true` 发布时返回 `409 SCHEMA_BREAKING_CHANGE`），以及开发沙盒双跑复现哈希 + 封存留出集四格（`TP / FP / FN / Abstain`）副本消融门禁（伪因果规则返回 `status = "ABLATION_INVARIANT_VIOLATED"`）；
+  - `POST /api/xblue/objects/{type_name}/{node_key}/actions/{action}`：强制校验 `NodeTypeSpec.state_machine`（非法跃迁返回 `422 INVALID_STATE_TRANSITION`），并在配置 `trigger_flow_slug` 时原子外发 `object.action_triggered` 驱动外部流程同步；同步失败记录 `sync_status = "EXT_SYNC_FAILED"` 并开放 `POST /api/axflow/actions/{id}/retry-sync`（`FLOW_RUN` → `200 ActionLogRecord`）幂等补偿；
+  - `GET /api/xblue/objects/{type_name}?as_of=`、`GET /api/xblue/objects/{type_name}/{node_key}?as_of=` 与 `POST /api/axsim/sandboxes {as_of?}`：基于 `xb_node_history` / `xb_link_history` 双时态时间旅行读取与建沙盘，锁定 `base_schema_hash` 并在模型重发布后标示 `schema_drifted`；`POST /api/axsim/scenarios/{id}/decisions` 支持 `selected_node_ids` / `selected_metrics` 勾选式部分合并，并拦截生产处于 `sim_protected_states`（如 `FROZEN`）的节点（返回 `409 SEMANTIC_STATE_CONFLICT`）。
+- 全要素脱敏打包、两级受控共享仓库、强类型 SDK、看板增量助手与 MCP OAuth 2.0（`AxOps` / `xBlueStudio` / `xBlueView` / `AxAgent`，Step 44）：
+  - `POST /api/axops/templates/export {subgraph_slug, include_sample_rows?}`（`OPS_ADMIN` → `200 application/zip`）与 `POST /api/axops/templates/import {archive_base64, target_subgraph_slug, dry_run?, slot_bindings?}`（`OPS_ADMIN` → `200 PackImportResponse`）：导出物理剥离全部密钥凭证的 `.axpack.zip`（含 SHA-256 清单与 `slot_1..N` 符号槽位）并支持篡改校验（`422 ARCHIVE_CHECKSUM_MISMATCH`）与离线安装；
+  - `GET /api/axops/registry/listings?scope=TENANT|PLATFORM`、`POST /api/axops/registry/listings`、`POST /api/axops/registry/listings/{id}/status {review_status}`、`POST /api/axops/registry/listings/{id}/subscribe`、`GET /api/axops/registry/subscriptions`、`DELETE /api/axops/registry/subscriptions/{id}`、`POST /api/axops/registry/subscriptions/{id}/query` 与 `POST /api/mcp/subscribed`：两级受控共享能力仓库（零复制知识订阅 PII 掩码检索、调用方租户计费共享智能体、`SUSPENDED` 毫秒级熔断）；
+  - `GET /api/xblue/subgraphs/{slug}/sdk/{typescript|python}`（`DATA_READ` → `200 TypedSdkResponse`）：确定性生成零第三方重依赖的强类型客户端代码；
+  - `GET /.well-known/oauth-authorization-server`、`POST /api/auth/mcp-oauth/authorize` 与 `POST /api/auth/mcp-oauth/token`：标准 RFC 8414 元数据与 `S256` PKCE 单次授权码换发 `MCP_CALL` 作用域令牌；
+  - `POST /api/xblueview/dashboards/{id}/copilot {prompt, focused_widget_id?}`、`GET /api/xblueview/dashboards/{id}/snapshots` 与 `POST /api/xblueview/dashboards/{id}/snapshots/{snapshot_id}/restore`：焦点感知单组件增量改看板（强制过 `sql_guard`）与一键快照回退。
+
 ---
 
 ## 2. AxParser Sidecar（`axpoint-parser`，端口 `8001`，仅内部网络）
@@ -295,6 +313,7 @@
 - `POST /lake/commit_staging`：把 `/parse/unified` 生成的暂存 Parquet 原子提交入 DuckLake。
 - `POST /lake/preview` / `GET /lake/snapshots` / `POST /lake/maintenance` / `POST /lake/drop_table`：湖表快照预览、历史快照列表、小文件合并与快照清理、删表。
 - `POST /lake/materialize`（Step 04）：经 `sqlglot` 二次校验 SQL 仅引用 `lake."tenant_<id>".*` 且 `enable_external_access=false` 后，在写连接事务内执行 `CREATE OR REPLACE TABLE lake."tenant_<id>".<t> AS <sql>` 并返回 `SyncResult`。
+- `POST /lake/decompose_preview {tenant_id, table_name, sample_rows?}`（Step 41）：在只读 DuckLake 快照上探查列函数依赖与基数分布，输出超宽表归一化实体组与关联边候选建议 `WideTableDecomposeReport`。
 
 ### 服务端图表渲染与全格式出品内部接口（Step 12）
 

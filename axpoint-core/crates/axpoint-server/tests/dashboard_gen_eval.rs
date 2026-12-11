@@ -335,7 +335,7 @@ fn make_node_type(name: &str, display_name: &str, metrics: &[&str]) -> NodeTypeS
         domain_group: None,
         actions: Vec::new(),
         state_machine: None,
-        authoritative_mappings: Default::default(),
+        authoritative_mappings: std::collections::BTreeMap::new(),
     }
 }
 

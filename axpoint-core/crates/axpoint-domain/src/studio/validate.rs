@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::enums::{Cardinality, DataType, SemanticLayerTier};
+use crate::enums::{Cardinality, DataType, MappingSourceMode, SemanticLayerTier};
 use crate::expr::{ExprType, ExprTypeEnv, parse as parse_expr, typecheck_detailed};
 use crate::studio::doc::{
     AggRuleSpec, DatasetValidationMeta, IssueSeverity, LinkDirection, MappingSpec, NodeTypeSpec,
@@ -784,6 +784,18 @@ fn validate_mappings(
             None
         };
 
+        if mapping.source_mode == MappingSourceMode::FederatedLive {
+            validate_federated_live_mapping(
+                doc,
+                mapping,
+                target_nt,
+                effective_types,
+                &prefix,
+                issues,
+            );
+            continue;
+        }
+
         let Some(ds_meta) = ctx.datasets.get(&mapping.dataset) else {
             push_err(
                 issues,
@@ -854,6 +866,116 @@ fn validate_single_mapping_columns(
     validate_mapping_field_bindings(mapping, ds_meta, target_nt, prefix, issues);
     validate_mapping_time_and_geo(mapping, ds_meta, prefix, issues);
     validate_mapping_links(doc, mapping, ds_meta, effective_types, prefix, issues);
+}
+
+fn validate_federated_live_mapping(
+    doc: &SchemaDoc,
+    mapping: &MappingSpec,
+    target_nt: Option<&NodeTypeSpec>,
+    effective_types: &BTreeMap<String, &NodeTypeSpec>,
+    prefix: &str,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let has_conn_binding = mapping.live_connection_id.is_some()
+        && mapping
+            .live_object_ref
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    let has_symbolic_live_ds = mapping.dataset.trim().starts_with("live.");
+    if !has_conn_binding && !has_symbolic_live_ds {
+        push_err(
+            issues,
+            format!("{prefix}.live_object_ref"),
+            "MAPPING_INVALID",
+            String::from(
+                "FEDERATED_LIVE mapping requires live_connection_id + live_object_ref (or live.<conn>.<table> dataset)",
+            ),
+        );
+    }
+    if mapping.key_column.trim().is_empty() {
+        push_err(
+            issues,
+            format!("{prefix}.key_column"),
+            "MAPPING_INVALID",
+            String::from("FEDERATED_LIVE mapping key_column cannot be empty"),
+        );
+    }
+    if let Some(nt) = target_nt {
+        for (attr_name, col_name) in &mapping.attributes {
+            if col_name.trim().is_empty()
+                || !nt
+                    .properties
+                    .iter()
+                    .any(|p| p.name == *attr_name && p.kind == PropertyKind::Attribute)
+            {
+                push_err(
+                    issues,
+                    format!("{prefix}.attributes.{attr_name}"),
+                    "MAPPING_INVALID",
+                    format!("invalid FEDERATED_LIVE attribute binding '{attr_name}'"),
+                );
+            }
+        }
+        for (metric_name, col_name) in &mapping.metrics {
+            if col_name.trim().is_empty()
+                || !nt
+                    .properties
+                    .iter()
+                    .any(|p| p.name == *metric_name && p.kind == PropertyKind::Metric)
+            {
+                push_err(
+                    issues,
+                    format!("{prefix}.metrics.{metric_name}"),
+                    "MAPPING_INVALID",
+                    format!("invalid FEDERATED_LIVE metric binding '{metric_name}'"),
+                );
+            }
+        }
+    }
+    for (l_idx, link) in mapping.links.iter().enumerate() {
+        let lpath = format!("{prefix}.links[{l_idx}]");
+        if link.target_key_column.trim().is_empty() {
+            push_err(
+                issues,
+                format!("{lpath}.target_key_column"),
+                "MAPPING_INVALID",
+                String::from("link target_key_column cannot be empty"),
+            );
+        }
+        if !effective_types.contains_key(&link.target_type) {
+            push_err(
+                issues,
+                format!("{lpath}.target_type"),
+                "MAPPING_INVALID",
+                format!("link target_type '{}' does not exist", link.target_type),
+            );
+        }
+        let edge_exists = doc.edge_types.iter().any(|e| {
+            e.name == link.link_type
+                && match link.direction {
+                    LinkDirection::Out => {
+                        e.src_type_name == mapping.node_type && e.dst_type_name == link.target_type
+                    }
+                    LinkDirection::In => {
+                        e.dst_type_name == mapping.node_type && e.src_type_name == link.target_type
+                    }
+                }
+        });
+        if !edge_exists {
+            push_err(
+                issues,
+                format!("{lpath}.link_type"),
+                "MAPPING_INVALID",
+                format!(
+                    "link_type '{}' ({}) does not connect '{}' and '{}'",
+                    link.link_type,
+                    link.direction.as_str(),
+                    mapping.node_type,
+                    link.target_type
+                ),
+            );
+        }
+    }
 }
 
 fn validate_mapping_field_bindings(

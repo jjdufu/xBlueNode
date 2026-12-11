@@ -86,7 +86,7 @@ fn sample_supply_chain_doc() -> SchemaDoc {
         domain_group: None,
         actions: Vec::new(),
         state_machine: None,
-        authoritative_mappings: Default::default(),
+        authoritative_mappings: BTreeMap::new(),
     };
 
     let order = NodeTypeSpec {
@@ -112,7 +112,7 @@ fn sample_supply_chain_doc() -> SchemaDoc {
         domain_group: None,
         actions: Vec::new(),
         state_machine: None,
-        authoritative_mappings: Default::default(),
+        authoritative_mappings: BTreeMap::new(),
     };
 
     let fulfills = EdgeTypeSpec {
@@ -175,7 +175,7 @@ fn studio_rule1_names_reserved_colors_and_templates() {
         domain_group: None,
         actions: Vec::new(),
         state_machine: None,
-        authoritative_mappings: Default::default(),
+        authoritative_mappings: BTreeMap::new(),
     };
     doc.node_types.push(dup_order);
 
@@ -206,7 +206,7 @@ fn studio_rule2_and_rule3_edge_endpoints_cross_subgraph_and_weights() {
         domain_group: None,
         actions: Vec::new(),
         state_machine: None,
-        authoritative_mappings: Default::default(),
+        authoritative_mappings: BTreeMap::new(),
     };
     let sub_doc = SchemaDoc {
         node_types: vec![shipment],
@@ -426,8 +426,8 @@ fn studio_diff_schema_detects_added_removed_and_changed_fields() {
             semantic_layer_tier: None,
             domain_group: None,
             actions: Vec::new(),
-        state_machine: None,
-        authoritative_mappings: Default::default(),
+            state_machine: None,
+            authoritative_mappings: BTreeMap::new(),
         }],
         edge_types: Vec::new(),
         mappings: Vec::new(),
@@ -469,8 +469,8 @@ fn logistics_subgraph_doc() -> SchemaDoc {
                 semantic_layer_tier: None,
                 domain_group: None,
                 actions: Vec::new(),
-        state_machine: None,
-        authoritative_mappings: Default::default(),
+                state_machine: None,
+                authoritative_mappings: BTreeMap::new(),
             },
             NodeTypeSpec {
                 id: None,
@@ -490,8 +490,8 @@ fn logistics_subgraph_doc() -> SchemaDoc {
                 semantic_layer_tier: None,
                 domain_group: None,
                 actions: Vec::new(),
-        state_machine: None,
-        authoritative_mappings: Default::default(),
+                state_machine: None,
+                authoritative_mappings: BTreeMap::new(),
             },
         ],
         edge_types: vec![EdgeTypeSpec {
@@ -629,8 +629,8 @@ fn studio_merge_extend_props_rejects_unresolved_type_conflict() {
             semantic_layer_tier: None,
             domain_group: None,
             actions: Vec::new(),
-        state_machine: None,
-        authoritative_mappings: Default::default(),
+            state_machine: None,
+            authoritative_mappings: BTreeMap::new(),
         }],
         edge_types: Vec::new(),
         mappings: Vec::new(),

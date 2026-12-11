@@ -90,7 +90,7 @@ fn sample_node_type() -> NodeTypeSpec {
         domain_group: None,
         actions: Vec::new(),
         state_machine: None,
-        authoritative_mappings: Default::default(),
+        authoritative_mappings: BTreeMap::new(),
     }
 }
 
@@ -611,7 +611,7 @@ fn build_node_type(
         domain_group: None,
         actions: Vec::new(),
         state_machine: None,
-        authoritative_mappings: Default::default(),
+        authoritative_mappings: BTreeMap::new(),
     }
 }
 

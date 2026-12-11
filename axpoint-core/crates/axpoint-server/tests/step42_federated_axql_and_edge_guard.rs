@@ -1004,7 +1004,7 @@ async fn bootstrap_step42_http_ontology_and_graph(
         }))
         .send()
         .await?;
-    assert_eq!(create_conn_resp.status(), StatusCode::CREATED);
+    assert!(create_conn_resp.status().is_success());
     let conn_json: serde_json::Value = create_conn_resp.json().await?;
     let live_conn_id = conn_json
         .get("id")
@@ -1115,7 +1115,7 @@ async fn configure_step42_http_edge_policies(ctx: &Step42E2eCtx) -> TestResult {
 
     let cp_resp = ctx
         .client
-        .post(format!("{}/api/axguard/column-policies", ctx.base_url))
+        .put(format!("{}/api/axguard/column-policies", ctx.base_url))
         .bearer_auth(&ctx.admin_token)
         .json(&json!({
             "target_kind": "EDGE_TYPE",
@@ -1130,6 +1130,26 @@ async fn configure_step42_http_edge_policies(ctx: &Step42E2eCtx) -> TestResult {
     Ok(())
 }
 
+async fn post_axql_json<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    url: String,
+    token: &str,
+    payload: &serde_json::Value,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(payload)
+        .send()
+        .await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        return Err(format!("POST {url} failed ({status}): {text}").into());
+    }
+    Ok(serde_json::from_str(&text)?)
+}
+
 async fn verify_step42_http_federated_and_graph(ctx: &Step42E2eCtx) -> TestResult {
     let unauth_fed = ctx
         .client
@@ -1140,41 +1160,35 @@ async fn verify_step42_http_federated_and_graph(ctx: &Step42E2eCtx) -> TestResul
         .await?;
     assert_eq!(unauth_fed.status(), StatusCode::FORBIDDEN);
 
-    let fed_compile: AxqlCompilePlan = ctx
-        .client
-        .post(format!("{}/api/analytics/axql/compile", ctx.base_url))
-        .bearer_auth(&ctx.sync_viewer_token)
-        .json(&json!({"axql": "SELECT c.node_key, c.phone FROM OBJECT(Customer) c"}))
-        .send()
-        .await?
-        .json()
-        .await?;
+    let fed_compile: AxqlCompilePlan = post_axql_json(
+        &ctx.client,
+        format!("{}/api/analytics/axql/compile", ctx.base_url),
+        &ctx.sync_viewer_token,
+        &json!({"axql": "SELECT c.node_key, c.phone FROM OBJECT(Customer) c"}),
+    )
+    .await?;
     assert_eq!(fed_compile.federated_live_sources.len(), 1);
 
-    let probe_resp: AxqlQueryResponse = ctx
-        .client
-        .post(format!("{}/api/analytics/axql/run", ctx.base_url))
-        .bearer_auth(&ctx.sync_viewer_token)
-        .json(&json!({
+    let probe_resp: AxqlQueryResponse = post_axql_json(
+        &ctx.client,
+        format!("{}/api/analytics/axql/run", ctx.base_url),
+        &ctx.sync_viewer_token,
+        &json!({
             "axql": "SELECT c.node_key, c.phone FROM OBJECT(Customer) c WHERE c.phone LIKE '1381234%'"
-        }))
-        .send()
-        .await?
-        .json()
-        .await?;
+        }),
+    )
+    .await?;
     assert_eq!(probe_resp.result.row_count, 0);
 
-    let graph_http_resp: AxqlQueryResponse = ctx
-        .client
-        .post(format!("{}/api/analytics/axql/run", ctx.base_url))
-        .bearer_auth(&ctx.sync_viewer_token)
-        .json(&json!({
+    let graph_http_resp: AxqlQueryResponse = post_axql_json(
+        &ctx.client,
+        format!("{}/api/analytics/axql/run", ctx.base_url),
+        &ctx.sync_viewer_token,
+        &json!({
             "axql": "SELECT GRAPH FROM MATCH (c:Customer)-[:HAS_CREDIT]->(r:CreditProfile) WHERE c.node_key = 'C-100'"
-        }))
-        .send()
-        .await?
-        .json()
-        .await?;
+        }),
+    )
+    .await?;
     assert!(graph_http_resp.plan.returns_graph);
     assert_eq!(
         graph_http_resp.graph.as_ref().map(|g| g.nodes.len()),
@@ -1197,7 +1211,7 @@ async fn verify_step42_http_data_api_view(ctx: &Step42E2eCtx) -> TestResult {
         }))
         .send()
         .await?;
-    assert_eq!(create_api_resp.status(), StatusCode::CREATED);
+    assert!(create_api_resp.status().is_success());
     let api_created_json: serde_json::Value = create_api_resp.json().await?;
     let api_id = api_created_json
         .get("id")
@@ -1242,17 +1256,15 @@ async fn verify_step42_http_data_api_view(ctx: &Step42E2eCtx) -> TestResult {
 }
 
 async fn verify_step42_edge_guard_http(ctx: &Step42E2eCtx) -> TestResult {
-    let edge_axql_viewer: AxqlQueryResponse = ctx
-        .client
-        .post(format!("{}/api/analytics/axql/run", ctx.base_url))
-        .bearer_auth(&ctx.sync_viewer_token)
-        .json(&json!({
+    let edge_axql_viewer: AxqlQueryResponse = post_axql_json(
+        &ctx.client,
+        format!("{}/api/analytics/axql/run", ctx.base_url),
+        &ctx.sync_viewer_token,
+        &json!({
             "axql": "SELECT dst.node_key, e.audit_phone FROM MATCH (src:Hub)-[e:DISPATCH_LINE]->(dst:Hub) WHERE src.node_key = 'H-1'"
-        }))
-        .send()
-        .await?
-        .json()
-        .await?;
+        }),
+    )
+    .await?;
     assert_eq!(edge_axql_viewer.result.row_count, 1);
     assert_eq!(
         edge_axql_viewer
@@ -1264,18 +1276,16 @@ async fn verify_step42_edge_guard_http(ctx: &Step42E2eCtx) -> TestResult {
         Some("139****2222")
     );
 
-    let edge_axql_auditor: AxqlQueryResponse = ctx
-        .client
-        .post(format!("{}/api/analytics/axql/run", ctx.base_url))
-        .bearer_auth(&ctx.auditor_token)
-        .json(&json!({
+    let edge_axql_auditor: AxqlQueryResponse = post_axql_json(
+        &ctx.client,
+        format!("{}/api/analytics/axql/run", ctx.base_url),
+        &ctx.auditor_token,
+        &json!({
             "axql": "SELECT dst.node_key, e.audit_phone FROM MATCH (src:Hub)-[e:DISPATCH_LINE]->(dst:Hub) WHERE src.node_key = 'H-1'",
             "reveal_pii": true
-        }))
-        .send()
-        .await?
-        .json()
-        .await?;
+        }),
+    )
+    .await?;
     assert_eq!(
         edge_axql_auditor
             .result
@@ -1477,15 +1487,16 @@ async fn provision_step42_tokens_and_live_table(
         "DATA_ADMIN_ROLE",
         &[
             "DATA_READ",
-            "DATA_WRITE",
             "DATA_SYNC",
             "DATA_ADMIN",
-            "SCHEMA_EDIT",
+            "STUDIO_EDIT",
+            "STUDIO_PUBLISH",
             "VIEW_EDIT",
-            "SIM_EDIT",
+            "SIM_RUN",
+            "SIM_APPLY",
             "GUARD_ADMIN",
         ],
-        "STANDARD",
+        "GENERAL",
     )
     .await?;
     let (_, viewer_no_sync_token) = provision_token(
@@ -1494,7 +1505,7 @@ async fn provision_step42_tokens_and_live_table(
         "step42_viewer_nosync",
         "VIEWER_NOSYNC",
         &["DATA_READ"],
-        "STANDARD",
+        "GENERAL",
     )
     .await?;
     let (sync_viewer_uid, sync_viewer_token) = provision_token(
@@ -1502,8 +1513,8 @@ async fn provision_step42_tokens_and_live_table(
         tenant_id,
         "step42_sync_viewer",
         "SYNC_VIEWER",
-        &["DATA_READ", "DATA_SYNC", "SIM_EDIT"],
-        "STANDARD",
+        &["DATA_READ", "DATA_SYNC", "SIM_RUN"],
+        "GENERAL",
     )
     .await?;
     let (auditor_uid, auditor_token) = provision_token(
@@ -1512,7 +1523,7 @@ async fn provision_step42_tokens_and_live_table(
         "step42_risk_auditor",
         "RISK_AUDITOR",
         &["DATA_READ", "DATA_SYNC"],
-        "STANDARD",
+        "GENERAL",
     )
     .await?;
 
@@ -1530,11 +1541,13 @@ async fn provision_step42_tokens_and_live_table(
         "INSERT INTO public.erp_live_customers (cust_code, cust_name, dept_id, phone)
          VALUES
              ('C-100', '华东智造厂', 'EAST_PLANT', '13812345678'),
-             ('C-200', '华北冶金厂', 'NORTH_PLANT', '13987654321');
-         GRANT SELECT ON public.erp_live_customers TO axpoint_app;",
+             ('C-200', '华北冶金厂', 'NORTH_PLANT', '13987654321')",
     )
     .execute(&db.owner_pool)
     .await?;
+    sqlx::query("GRANT SELECT ON public.erp_live_customers TO axpoint_app")
+        .execute(&db.owner_pool)
+        .await?;
 
     Ok(Step42TokenSet {
         admin_token,

@@ -1208,7 +1208,7 @@ mod tests {
                     domain_group: None,
                     actions: Vec::new(),
                     state_machine: None,
-                    authoritative_mappings: Default::default(),
+                    authoritative_mappings: std::collections::BTreeMap::new(),
                 },
                 NodeTypeSpec {
                     id: None,
@@ -1229,7 +1229,7 @@ mod tests {
                     domain_group: None,
                     actions: Vec::new(),
                     state_machine: None,
-                    authoritative_mappings: Default::default(),
+                    authoritative_mappings: std::collections::BTreeMap::new(),
                 },
             ],
             edge_types: vec![EdgeTypeSpec {

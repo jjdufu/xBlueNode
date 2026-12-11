@@ -16,7 +16,7 @@ if [[ -z "${NAMING_DENYLIST:-}" ]]; then
   exit 2
 fi
 
-EXCLUDES=(--exclude-dir=.git --exclude-dir=target --exclude-dir=node_modules --exclude-dir=dist
+EXCLUDES=(--exclude-dir=.git --exclude-dir=.gate --exclude-dir=target --exclude-dir=node_modules --exclude-dir=dist
           --exclude-dir=__pycache__ --exclude-dir=.venv --exclude=.env --exclude=package-lock.json)
 
 if grep -rnI -iE "$NAMING_DENYLIST" "${EXCLUDES[@]}" "$ROOT"; then

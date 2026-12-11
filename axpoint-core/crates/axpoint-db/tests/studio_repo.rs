@@ -180,7 +180,7 @@ fn base_supply_doc(sync_wh_knowledge: bool) -> SchemaDoc {
                 domain_group: None,
                 actions: Vec::new(),
                 state_machine: None,
-                authoritative_mappings: Default::default(),
+                authoritative_mappings: BTreeMap::new(),
             },
             NodeTypeSpec {
                 id: None,
@@ -201,7 +201,7 @@ fn base_supply_doc(sync_wh_knowledge: bool) -> SchemaDoc {
                 domain_group: None,
                 actions: Vec::new(),
                 state_machine: None,
-                authoritative_mappings: Default::default(),
+                authoritative_mappings: BTreeMap::new(),
             },
         ],
         edge_types: vec![EdgeTypeSpec {
@@ -264,7 +264,7 @@ fn shipment_subgraph_doc() -> SchemaDoc {
             domain_group: None,
             actions: Vec::new(),
             state_machine: None,
-            authoritative_mappings: Default::default(),
+            authoritative_mappings: BTreeMap::new(),
         }],
         edge_types: vec![EdgeTypeSpec {
             id: None,

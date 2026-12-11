@@ -374,6 +374,10 @@ async fn step28_scenario_events_deadline_and_sandbox_geo_persistence() -> TestRe
         .ok_or("missing sh_id in SimGraph")?;
     assert!(sh_sim.geo.is_some() && sh_sim.geo_shape.is_some());
 
+    let sh_geo = GeoPoint {
+        lng: 121.48,
+        lat: 31.24,
+    };
     let patched = store
         .patch_overlay_node(
             &tenant,
@@ -383,21 +387,12 @@ async fn step28_scenario_events_deadline_and_sandbox_geo_persistence() -> TestRe
                 title: None,
                 metrics: None,
                 properties: None,
-                geo: Some(GeoPoint {
-                    lng: 121.48,
-                    lat: 31.24,
-                }),
+                geo: Some(sh_geo),
                 geo_shape: None,
             },
         )
         .await?;
-    assert_eq!(
-        patched.geo,
-        Some(GeoPoint {
-            lng: 121.48,
-            lat: 31.24
-        })
-    );
+    assert_eq!(patched.geo, Some(sh_geo));
 
     let (events, goals, params) = build_step28_events_and_goals(plant_id, sh_id);
     let quick = store

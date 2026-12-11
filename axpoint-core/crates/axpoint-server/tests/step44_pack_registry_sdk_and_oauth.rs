@@ -349,7 +349,7 @@ fn local_view_copilot_json_schema_is_strict_draft_2020_12() -> TestResult {
             "widget_id": null,
             "widget_kind": "LINE_CHART",
             "title": "Turbine Load Trend",
-            "sql": "SELECT type_name, COUNT(*) AS cnt FROM blue_nodes GROUP BY type_name",
+            "sql": "SELECT type_name, COUNT(*) AS cnt FROM ax.nodes GROUP BY type_name",
             "position": { "x": 0, "y": 4, "w": 6, "h": 4 }
         }]
     });
@@ -526,21 +526,21 @@ async fn spawn_test_server(app_url: &str) -> Result<SpawnedTestEnv, Box<dyn std:
 
 const FULL_ADMIN_PERMS: &[&str] = &[
     "DATA_READ",
-    "DATA_WRITE",
-    "CONNECTOR_MANAGE",
+    "DATA_SYNC",
+    "DATA_ADMIN",
     "STUDIO_EDIT",
     "STUDIO_PUBLISH",
     "FLOW_EDIT",
     "FLOW_RUN",
-    "AGENT_BUILD",
+    "FLOW_PUBLISH",
+    "AGENT_EDIT",
     "AGENT_RUN",
-    "SIM_EDIT",
     "SIM_RUN",
+    "SIM_APPLY",
     "VIEW_EDIT",
-    "VIEW_PUBLISH",
+    "VIEW_SHARE",
     "OPS_ADMIN",
     "GUARD_ADMIN",
-    "ACTION_EXECUTE",
 ];
 
 async fn provision_api_token(
@@ -624,12 +624,12 @@ async fn publish_test_subgraph(
             .bearer_auth(token)
             .json(&serde_json::json!({
                 "slug": slug,
-                "name": format!("Subgraph {slug}"),
+                "display_name": format!("Subgraph {slug}"),
                 "description": "Step 44 test subgraph"
             }))
             .send()
             .await?;
-        if !create_resp.status().is_success() {
+        if !create_resp.status().is_success() && create_resp.status() != StatusCode::CONFLICT {
             return Err(format!(
                 "create subgraph {slug} failed: {}",
                 create_resp.text().await?
@@ -687,18 +687,22 @@ async fn seed_secret_connection_and_pii_node(
 
     let ds_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO ds_datasets (id, tenant_id, connection_id, name, display_name, source_kind, source_ref)
-         VALUES ($1, $2, $3, 'turbine_feed', 'Turbine Feed', 'SQL_TABLE', $4)",
+        "INSERT INTO ds_datasets (
+             id, tenant_id, connection_id, name, display_name, source_kind, source_ref,
+             schema_policy, lake_schema, lake_table, status, schema_json
+         )
+         VALUES ($1, $2, $3, 'turbine_feed', 'Turbine Feed', 'SQL_TABLE', $4, 'EVOLVE', 'main', 'turbine_feed', 'READY', $5)",
     )
     .bind(ds_id)
     .bind(tenant_id)
     .bind(conn_id)
     .bind(serde_json::json!({ "table": "turbine_feed" }))
+    .bind(serde_json::json!([{ "name": "unit_id", "ordinal": 0, "data_type": "STRING", "nullable": false }]))
     .execute(owner_pool)
     .await?;
 
     sqlx::query(
-        "INSERT INTO blue_nodes (tenant_id, subgraph_slug, type_name, node_key, title, properties)
+        "INSERT INTO xb_nodes (tenant_id, subgraph_slug, type_name, node_key, title, properties)
          VALUES ($1, $2, 'TurbineUnit', 'T-001', 'Turbine 001', $3)",
     )
     .bind(tenant_id)
@@ -730,9 +734,11 @@ async fn step44_axpack_export_strips_secrets_and_imports_cleanly() -> TestResult
         seed_secret_connection_and_pii_node(&owner_pool, &tenant, "wind_src").await?;
 
     doc.mappings.push(MappingSpec {
+        name: String::from("map_turbine_feed"),
         dataset: String::from("turbine_feed"),
         node_type: String::from("TurbineUnit"),
         key_column: String::from("unit_id"),
+        title: String::from("{unit_id}"),
         live_connection_id: Some(conn_id),
         ..MappingSpec::default()
     });
@@ -864,12 +870,12 @@ async fn seed_publisher_knowledge_and_agent(
         .post(format!("{base_url}/api/axagent/agents"))
         .bearer_auth(token_a)
         .json(&serde_json::json!({
-            "name": "Grid Dispatch Advisor",
+            "name": "grid_dispatch_advisor",
             "description": "Cross-tenant shared diagnostic advisor",
             "spec": {
                 "system_prompt": "Answer concisely based on grid operating standards.",
                 "tools": [],
-                "knowledge_scope": { "mode": "ALL", "doc_ids": [], "node_types": [] },
+                "knowledge_scope": {},
                 "max_steps": 2,
                 "temperature": 0.0
             }
@@ -1440,7 +1446,7 @@ async fn verify_view_copilot_patch_and_rollback(
         .post(format!("{base_url}/api/xblueview/dashboards/{dash_id}/copilot"))
         .bearer_auth(token)
         .json(&serde_json::json!({
-            "prompt": "新增折线图「风机出力分布」: SELECT type_name, COUNT(*) AS cnt FROM blue_nodes GROUP BY type_name"
+            "prompt": "新增折线图「风机出力分布」: SELECT type_name, COUNT(*) AS cnt FROM ax.nodes GROUP BY type_name"
         }))
         .send()
         .await?

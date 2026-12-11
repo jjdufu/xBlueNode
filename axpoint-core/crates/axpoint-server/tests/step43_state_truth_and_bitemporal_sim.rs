@@ -754,24 +754,10 @@ async fn provision_full_admin_token(
     .execute(owner_pool)
     .await?;
 
-    let all_perms: Vec<String> = [
-        "DATA_READ",
-        "DATA_WRITE",
-        "STUDIO_EDIT",
-        "STUDIO_PUBLISH",
-        "FLOW_EDIT",
-        "FLOW_DEPLOY",
-        "FLOW_RUN",
-        "APPROVAL_DECIDE",
-        "SIM_RUN",
-        "SIM_APPLY",
-        "VIEW_EDIT",
-        "GUARD_ADMIN",
-        "OPS_ADMIN",
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
+    let all_perms: Vec<String> = axpoint_domain::enums::Permission::ALL
+        .iter()
+        .map(|p| p.as_str().to_owned())
+        .collect();
 
     let role_id = Uuid::new_v4();
     sqlx::query(
@@ -839,10 +825,10 @@ async fn seed_dummy_dataset(
     ]);
     let ds_id: Uuid = sqlx::query_scalar(
         "INSERT INTO ds_datasets (
-             tenant_id, name, source_kind, sync_mode, lake_schema, lake_table,
-             schema_json, schema_version, last_snapshot_id
+             tenant_id, name, source_kind, sync_mode, schema_policy, status,
+             lake_schema, lake_table, schema_json, schema_version, last_snapshot_id
          )
-         VALUES ($1, $2, 'FILE_UPLOAD', 'SNAPSHOT', 'main', $2, $3, 1, 1)
+         VALUES ($1, $2, 'FILE_TABLE', 'SNAPSHOT', 'EVOLVE', 'READY', 'main', $2, $3, 1, 1)
          RETURNING id",
     )
     .bind(tenant_id)
@@ -860,7 +846,7 @@ fn build_credit_account_node_type(flow_slug: &str) -> NodeTypeSpec {
     NodeTypeSpec {
         name: String::from("CreditAccount"),
         display_name: String::from("Credit Account"),
-        title_template: String::from("{{title}}"),
+        title_template: String::from("{node_key}"),
         properties: vec![
             PropertySpec {
                 name: String::from("lifecycle_state"),
@@ -951,7 +937,7 @@ fn build_credit_account_actions(flow_slug: &str) -> Vec<ActionSpec> {
             trigger_flow_slug: Some(String::from(flow_slug)),
             mutations: vec![MutationStepSpec {
                 target: String::from("self.lifecycle_state"),
-                expression: String::from("\"APPROVED\""),
+                expression: String::from("'APPROVED'"),
                 filter: None,
             }],
             ..ActionSpec::default()
@@ -963,7 +949,7 @@ fn build_credit_account_actions(flow_slug: &str) -> Vec<ActionSpec> {
             side_effect_tier: ActionSideEffectTier::SelfOnly,
             mutations: vec![MutationStepSpec {
                 target: String::from("self.lifecycle_state"),
-                expression: String::from("\"FROZEN\""),
+                expression: String::from("'FROZEN'"),
                 filter: None,
             }],
             ..ActionSpec::default()
@@ -996,7 +982,7 @@ fn build_step43_schema_doc(erp_ds: &str, crm_ds: &str, flow_slug: &str) -> Schem
                 dataset: String::from(erp_ds),
                 node_type: String::from("CreditAccount"),
                 key_column: String::from("acct_id"),
-                title: String::from("{{title}}"),
+                title: String::from("{title}"),
                 attributes: erp_attrs,
                 metrics: erp_metrics,
                 authority_rank: 900,
@@ -1007,7 +993,7 @@ fn build_step43_schema_doc(erp_ds: &str, crm_ds: &str, flow_slug: &str) -> Schem
                 dataset: String::from(crm_ds),
                 node_type: String::from("CreditAccount"),
                 key_column: String::from("acct_id"),
-                title: String::from("{{title}}"),
+                title: String::from("{title}"),
                 attributes: crm_attrs,
                 metrics: crm_metrics,
                 authority_rank: 150,
@@ -1041,7 +1027,7 @@ async fn verify_authority_rank_arbitration(
     token: &str,
     client: &reqwest::Client,
 ) -> TestResult {
-    let mappings: Vec<serde_json::Value> = client
+    let mappings_page: serde_json::Value = client
         .get(format!("{base_url}/api/xblue/mappings"))
         .bearer_auth(token)
         .send()
@@ -1049,6 +1035,10 @@ async fn verify_authority_rank_arbitration(
         .error_for_status()?
         .json()
         .await?;
+    let mappings = mappings_page
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("missing mappings items array")?;
     let erp_id = mappings
         .iter()
         .find(|m| m.get("name").and_then(serde_json::Value::as_str) == Some("erp_master"))
@@ -1153,7 +1143,14 @@ async fn deploy_prod_sync_flow(
         .json(&serde_json::json!({
             "name": flow_slug,
             "slug": flow_slug,
-            "nodes": [],
+            "nodes": [
+                {
+                    "id": "sync_agg",
+                    "kind": "AGG_TRIGGER",
+                    "label": "Sync Agg",
+                    "config": {}
+                }
+            ],
             "edges": [],
         }))
         .send()
@@ -1210,8 +1207,7 @@ async fn verify_state_machine_and_action_sync(
     let illegal_body: serde_json::Value = illegal_res.json().await?;
     assert_eq!(
         illegal_body
-            .get("error")
-            .and_then(|e| e.get("code"))
+            .get("error_code")
             .and_then(serde_json::Value::as_str),
         Some("INVALID_STATE_TRANSITION")
     );
@@ -1247,7 +1243,7 @@ async fn verify_state_machine_and_action_sync(
 
     deploy_prod_sync_flow(base_url, token, flow_slug, client).await?;
 
-    let synced: ActionLogRecord = client
+    let retried: ActionLogRecord = client
         .post(format!(
             "{base_url}/api/axflow/actions/{action_log_id}/retry-sync"
         ))
@@ -1257,9 +1253,34 @@ async fn verify_state_machine_and_action_sync(
         .error_for_status()?
         .json()
         .await?;
-    assert_eq!(synced.sync_status, ActionSyncStatus::Synced);
-    assert!(synced.sync_flow_run_id.is_some());
-    assert!(synced.sync_error.is_none());
+    assert!(retried.sync_flow_run_id.is_some());
+    assert!(retried.sync_error.is_none());
+
+    let mut reached_synced = retried.sync_status == ActionSyncStatus::Synced;
+    for _ in 0..40 {
+        if reached_synced {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let actions_page: PaginatedList<ActionLogRecord> = client
+            .get(format!("{base_url}/api/axflow/actions?limit=20"))
+            .bearer_auth(token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if let Some(found) = actions_page.items.iter().find(|a| a.id == action_log_id)
+            && found.sync_status == ActionSyncStatus::Synced
+        {
+            reached_synced = true;
+            break;
+        }
+    }
+    assert!(
+        reached_synced,
+        "expected action_log {action_log_id} to reach SYNCED"
+    );
 
     Ok(t_before_approve)
 }
@@ -1423,8 +1444,7 @@ async fn verify_asof_and_partial_merge(
     let blocked_json: serde_json::Value = blocked_res.json().await?;
     assert_eq!(
         blocked_json
-            .get("error")
-            .and_then(|e| e.get("code"))
+            .get("error_code")
             .and_then(serde_json::Value::as_str),
         Some("SEMANTIC_STATE_CONFLICT")
     );
@@ -1609,8 +1629,7 @@ async fn verify_impact_scan_and_ablation(
     let pub_err: serde_json::Value = pub_blocked.json().await?;
     assert_eq!(
         pub_err
-            .get("error")
-            .and_then(|e| e.get("code"))
+            .get("error_code")
             .and_then(serde_json::Value::as_str),
         Some("SCHEMA_BREAKING_CHANGE")
     );
@@ -1648,7 +1667,7 @@ async fn step43_end_to_end_state_truth_bitemporal_sim_and_ablation() -> TestResu
         .get("id")
         .and_then(serde_json::Value::as_str)
         .ok_or("missing draft id")?;
-    let _pub_resp: serde_json::Value = client
+    let pub_raw = client
         .post(format!(
             "{}/api/xblue/drafts/{draft_id}/publish",
             env.base_url
@@ -1656,10 +1675,15 @@ async fn step43_end_to_end_state_truth_bitemporal_sim_and_ablation() -> TestResu
         .bearer_auth(&token)
         .json(&serde_json::json!({ "change_summary": "initial v1", "force": true }))
         .send()
-        .await?
-        .error_for_status()?
-        .json()
         .await?;
+    if !pub_raw.status().is_success() {
+        return Err(format!(
+            "publish v1 failed ({}): {}",
+            pub_raw.status(),
+            pub_raw.text().await?
+        )
+        .into());
+    }
 
     verify_authority_rank_arbitration(&store, &tenant_id, &env.base_url, &token, &client).await?;
     let t_before_approve =

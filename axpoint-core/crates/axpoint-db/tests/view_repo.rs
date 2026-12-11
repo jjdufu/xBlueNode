@@ -172,7 +172,7 @@ fn warehouse_schema_doc() -> SchemaDoc {
             domain_group: None,
             actions: Vec::new(),
             state_machine: None,
-            authoritative_mappings: Default::default(),
+            authoritative_mappings: BTreeMap::new(),
         }],
         edge_types: Vec::new(),
         mappings: Vec::new(),

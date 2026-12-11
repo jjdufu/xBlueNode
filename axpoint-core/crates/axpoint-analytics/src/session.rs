@@ -386,6 +386,9 @@ impl TenantDb {
             .map_err(|err| AppError::Config(format!("duckdb open_in_memory failed: {err}")))?;
         conn.execute_batch("SET autoinstall_known_extensions = false;")
             .map_err(|err| AppError::Config(format!("duckdb disable autoinstall failed: {err}")))?;
+        if let Err(err) = conn.execute_batch("LOAD icu;") {
+            tracing::debug!(error = %err, "optional DuckDB icu extension not preloaded");
+        }
 
         let mut allowed_dirs = BTreeSet::new();
         attach_ducklake(&conn, cfg, &mut allowed_dirs)?;

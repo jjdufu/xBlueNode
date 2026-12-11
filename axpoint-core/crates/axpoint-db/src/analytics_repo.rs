@@ -660,8 +660,7 @@ fn decode_transform_draft_row(row: &sqlx::postgres::PgRow) -> Result<TransformDr
 
 fn decode_data_api_row(row: &sqlx::postgres::PgRow) -> DataApiEndpoint {
     let params_val: serde_json::Value = row.get("params_schema");
-    let params_schema: Vec<QueryParamSpec> =
-        serde_json::from_value(params_val).unwrap_or_default();
+    let params_schema: Vec<QueryParamSpec> = serde_json::from_value(params_val).unwrap_or_default();
     DataApiEndpoint {
         id: row.get("id"),
         slug: row.get("slug"),
@@ -3655,7 +3654,10 @@ impl AnalyticsRepository for PgStore {
         }
         let name = req.name.trim();
         if name.is_empty() {
-            return Err(AppError::bad("INVALID_ARGUMENT", "data api name cannot be empty"));
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "data api name cannot be empty",
+            ));
         }
         if !(1..=60_000).contains(&req.rate_limit_rpm) {
             return Err(AppError::bad(
@@ -3670,7 +3672,10 @@ impl AnalyticsRepository for PgStore {
             ));
         }
         let params_json = serde_json::to_value(&req.params_schema).map_err(|err| {
-            AppError::bad("INVALID_ARGUMENT", format!("serialize params_schema: {err}"))
+            AppError::bad(
+                "INVALID_ARGUMENT",
+                format!("serialize params_schema: {err}"),
+            )
         })?;
 
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
@@ -3762,7 +3767,10 @@ impl AnalyticsRepository for PgStore {
             ));
         }
         let params_json = serde_json::to_value(&params_schema).map_err(|err| {
-            AppError::bad("INVALID_ARGUMENT", format!("serialize params_schema: {err}"))
+            AppError::bad(
+                "INVALID_ARGUMENT",
+                format!("serialize params_schema: {err}"),
+            )
         })?;
 
         let updated = sqlx::query(
