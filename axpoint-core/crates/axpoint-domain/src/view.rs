@@ -1429,7 +1429,7 @@ pub struct PinChartToDashboardResponse {
 }
 
 /// Persisted dashboard pre-mutation snapshot (`xv_dashboard_snapshots`, `04-STEP44` §44.1).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashboardSnapshotRecord {
     /// Snapshot UUID.
     pub id: Uuid,
@@ -1461,7 +1461,7 @@ pub enum DashboardPatchOpKind {
 }
 
 /// Structured incremental patch instruction produced for `POST /api/xblueview/dashboards/{id}/copilot` (`04-STEP44` §44.0).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashboardPatchOp {
     /// Patch operation kind.
     pub op: DashboardPatchOpKind,

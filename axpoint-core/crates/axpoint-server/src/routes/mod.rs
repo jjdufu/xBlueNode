@@ -46,5 +46,11 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .merge(xblueview::router())
         .merge(axops::router())
         .fallback(|| async { HttpError(AppError::NotFound("ROUTE_NOT_FOUND")) });
-    Router::new().nest("/api", api).with_state(state)
+    Router::new()
+        .route(
+            "/.well-known/oauth-authorization-server",
+            axum::routing::get(mcp::oauth_metadata_handler),
+        )
+        .nest("/api", api)
+        .with_state(state)
 }

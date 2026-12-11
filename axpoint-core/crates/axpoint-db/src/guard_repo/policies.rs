@@ -586,46 +586,10 @@ pub(crate) async fn resolve_resource_ref_tx(
             .await
         }
         GrantResourceKind::Dashboard => {
-            if let Ok(dash_id) = Uuid::parse_str(trimmed) {
-                sqlx::query(
-                    "SELECT id::text AS res_id, owner_dept, sensitivity
-                       FROM xv_dashboards
-                      WHERE id = $1",
-                )
-                .bind(dash_id)
-                .fetch_optional(&mut **tx)
-                .await
-            } else {
-                sqlx::query(
-                    "SELECT id::text AS res_id, owner_dept, sensitivity
-                       FROM xv_dashboards
-                      WHERE slug = $1",
-                )
-                .bind(trimmed)
-                .fetch_optional(&mut **tx)
-                .await
-            }
+            fetch_id_or_key_resource(tx, "xv_dashboards", "slug", trimmed).await
         }
         GrantResourceKind::Agent => {
-            if let Ok(agent_id) = Uuid::parse_str(trimmed) {
-                sqlx::query(
-                    "SELECT id::text AS res_id, owner_dept, sensitivity
-                       FROM ax_agents
-                      WHERE id = $1",
-                )
-                .bind(agent_id)
-                .fetch_optional(&mut **tx)
-                .await
-            } else {
-                sqlx::query(
-                    "SELECT id::text AS res_id, owner_dept, sensitivity
-                       FROM ax_agents
-                      WHERE name = $1",
-                )
-                .bind(trimmed)
-                .fetch_optional(&mut **tx)
-                .await
-            }
+            fetch_id_or_key_resource(tx, "ax_agents", "name", trimmed).await
         }
     }
     .map_err(|err| AppError::Database(format!("resolve_resource_ref query failed: {err}")))?;
@@ -640,6 +604,21 @@ pub(crate) async fn resolve_resource_ref_tx(
         owner_dept: row.get("owner_dept"),
         sensitivity: parse_sensitivity(&raw_sens)?,
     }))
+}
+
+async fn fetch_id_or_key_resource(
+    tx: &mut Transaction<'_, Postgres>,
+    table_name: &'static str,
+    alt_col: &'static str,
+    trimmed: &str,
+) -> Result<Option<PgRow>, sqlx::Error> {
+    if let Ok(item_id) = Uuid::parse_str(trimmed) {
+        let q = format!("SELECT id::text AS res_id, owner_dept, sensitivity FROM {table_name} WHERE id = $1");
+        sqlx::query(&q).bind(item_id).fetch_optional(&mut **tx).await
+    } else {
+        let q = format!("SELECT id::text AS res_id, owner_dept, sensitivity FROM {table_name} WHERE {alt_col} = $1");
+        sqlx::query(&q).bind(trimmed).fetch_optional(&mut **tx).await
+    }
 }
 
 pub(super) async fn resolve_resource_ref_impl(

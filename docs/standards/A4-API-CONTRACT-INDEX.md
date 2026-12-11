@@ -20,6 +20,7 @@
 | `GET /api/auth/oidc/start`、`GET /api/auth/oidc/callback` | 公开（state / PKCE） | 13 | [11](../../plans/completed/v1-foundation-step00-14/11-STEP13-AXGUARD-SECURITY-GOVERNANCE.md) §13.5 |
 | `GET /api/auth/jwks.json`、`GET /api/auth/config` | 公开 | 13 | [11](../../plans/completed/v1-foundation-step00-14/11-STEP13-AXGUARD-SECURITY-GOVERNANCE.md) §13.4.1 |
 | `POST /api/auth/password` | 已登录 | 13 | [11](../../plans/completed/v1-foundation-step00-14/11-STEP13-AXGUARD-SECURITY-GOVERNANCE.md) §13.3 |
+| `GET /.well-known/oauth-authorization-server`、`GET /api/.well-known/oauth-authorization-server`、`POST /api/auth/mcp-oauth/authorize`、`POST /api/auth/mcp-oauth/token` | 公开 / 已登录 / PKCE 授权码 | 44 | [04-STEP44](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/04-STEP44-APP-PACK-EXPORT-CAPABILITY-REGISTRY-SDK-AND-MCP-OAUTH.md) §44.0 |
 | `GET /metrics`（只监听 `AXPOINT_METRICS_ADDR`） | 网络隔离 | 00 | [01](../../plans/completed/v1-foundation-step00-14/01-STEP00-FOUNDATION-AND-GUARD-SKELETON.md) §00.6.7 |
 
 ## 2. AxQuery 与文档（`/api/documents`、`/api/chat`）
@@ -64,7 +65,7 @@
 | `POST /entities/resolve`、`GET /entities/candidates`、`POST /entities/links/{entity_id}/{node_id}/confirm`、`POST /entities/links/{entity_id}/{node_id}/reject` | `STUDIO_EDIT` | 同上 |
 | `GET /subgraphs`、`POST /subgraphs`、`PATCH /subgraphs/{slug}`、`DELETE /subgraphs/{slug}` | `DATA_READ` / `STUDIO_EDIT` | [06](../../plans/completed/v1-foundation-step00-14/06-STEP05-06-XBLUESTUDIO-MODELING-AND-ROLLUP.md) §05.7 |
 | `POST /subgraphs/{slug}/merge-preview`、`POST /subgraphs/{slug}/merge`、`POST /subgraphs/{slug}/dry-run-materialize`、`POST /subgraphs/{slug}/reset-nodes` | `STUDIO_EDIT` / `STUDIO_PUBLISH` / `DATA_SYNC` | §05.7、[03](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/03-STEP17-AXBUILDER-MCP-AND-DEV-SUBGRAPH.md) §17.4 |
-| `GET /subgraphs/{slug}/lineage/{node_type}`、`GET /subgraphs/{slug}/spec-doc` | `DATA_READ` | [04-STEP18](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/04-STEP18-STUDIO-COPILOT-LINEAGE-AND-SPEC-DOC.md) §18.4、§18.5 |
+| `GET /subgraphs/{slug}/lineage/{node_type}`、`GET /subgraphs/{slug}/spec-doc`、`GET /subgraphs/{slug}/sdk/{lang}` | `DATA_READ` | [04-STEP18](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/04-STEP18-STUDIO-COPILOT-LINEAGE-AND-SPEC-DOC.md) §18.4、§18.5；[04-STEP44](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/04-STEP44-APP-PACK-EXPORT-CAPABILITY-REGISTRY-SDK-AND-MCP-OAUTH.md) §44.2 |
 | `POST /subgraphs/from-template`、`POST /subgraphs/{slug}/package-agent`、`GET /subgraphs/{slug}/consumption`、`POST /subgraphs/{slug}/certify`、`GET /subgraphs/{slug}/competency-suite`、`PUT /subgraphs/{slug}/competency-suite`、`POST /subgraphs/{slug}/competency-verify`、`GET /subgraphs/{slug}/harness-runs` | `STUDIO_EDIT` / `AGENT_EDIT` / `DATA_READ` | [05-STEP19](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/05-STEP19-ONBOARDING-TEMPLATE-HUB-AND-APP-PACKAGING.md) §19.2、§19.3；[04-STEP26](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/04-STEP26-ACTION-CONTRACTS-EDGE-DYNAMICS-AND-L4-CERT.md) §26.4；[07-STEP29](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/07-STEP29-STREAM-WORKERS-LOG-CDC-AND-AUTONOMOUS-HARNESS.md) §29.4 |
 | `GET /schema`、`POST /schema`、`PUT /schema`、`POST /schema/validate` | `DATA_READ` / `STUDIO_PUBLISH` / `STUDIO_EDIT` | §05.7 |
 | `GET /schema/versions`、`GET /schema/versions/{v}`、`GET /schema/versions/{a}/diff/{b}`、`POST /schema/versions/{v}/restore` | `DATA_READ` / `STUDIO_PUBLISH` | 同上 |
@@ -124,7 +125,7 @@
 | `GET /api/axagent/endpoints/openapi.json`、`GET /api/axagent/endpoints/{id}/skill.json` | `DATA_READ` | 同上 |
 | `POST /api/axagent/apps/{endpoint_id}/run` | 端点要求的权限 | 同上 |
 | `POST /api/published/{env}/{tenant_id}/{slug}`、`GET /api/published/{env}/{tenant_id}/{slug}/runs/{run_id}` | `axp_` 个人访问令牌 | 同上 |
-| `POST /api/mcp`、`GET /api/mcp`、`DELETE /api/mcp` | `axp_` 个人访问令牌 | 同上 |
+| `POST /api/mcp`、`GET /api/mcp`、`DELETE /api/mcp`、`GET /api/mcp/subscribed`、`POST /api/mcp/subscribed` | `axp_` 个人访问令牌 / 已登录用户 | 同上、[04-STEP44](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/04-STEP44-APP-PACK-EXPORT-CAPABILITY-REGISTRY-SDK-AND-MCP-OAUTH.md) §44.0 |
 | `GET /api/axagent/mcp-clients`、`POST /api/axagent/mcp-clients`、`DELETE /api/axagent/mcp-clients/{id}`、`POST /api/axagent/mcp-clients/{id}/sync` | `AGENT_EDIT` | 同上 |
 | `GET /api/axagent/agents`、`POST /api/axagent/agents`、`GET /api/axagent/agents/{id}`、`PUT /api/axagent/agents/{id}`、`DELETE /api/axagent/agents/{id}`、`POST /api/axagent/agents/{id}/publish` | `DATA_READ` / `AGENT_EDIT` | 同上 |
 | `POST /api/axagent/agents/{id}/chat` | `AGENT_RUN` | 同上 |
@@ -154,7 +155,7 @@
 | 方法与路径 | 鉴权 | 定义 |
 | :--- | :--- | :--- |
 | `GET /dashboards`、`POST /dashboards`、`GET /dashboards/{id}`、`PUT /dashboards/{id}`、`DELETE /dashboards/{id}`、`GET /dashboards/by-slug/{slug}` | `DATA_READ` / `VIEW_EDIT` | [10](../../plans/completed/v1-foundation-step00-14/10-STEP11-12-XBLUEVIEW-TWIN-DASHBOARD-EXPORT.md) §11.7 |
-| `POST /dashboards/ai-generate`、`POST /dashboards/ai-draft` | `VIEW_EDIT` | §11.6、[05-STEP19](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/05-STEP19-ONBOARDING-TEMPLATE-HUB-AND-APP-PACKAGING.md) §19.3.2 |
+| `POST /dashboards/ai-generate`、`POST /dashboards/ai-draft`、`POST /dashboards/{id}/copilot`、`GET /dashboards/{id}/snapshots`、`POST /dashboards/{id}/snapshots/{snap_id}/restore` | `VIEW_EDIT` / `DATA_READ` | §11.6、[05-STEP19](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/05-STEP19-ONBOARDING-TEMPLATE-HUB-AND-APP-PACKAGING.md) §19.3.2、[04-STEP44](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/04-STEP44-APP-PACK-EXPORT-CAPABILITY-REGISTRY-SDK-AND-MCP-OAUTH.md) §44.0 |
 | `POST /dashboards/{id}/publish`、`POST /dashboards/{id}/duplicate`、`PUT /dashboards/{id}/layout`、`POST /dashboards/{id}/apply-zone-preset`、`POST /dashboards/{id}/preflight` | `VIEW_EDIT` / `VIEW_SHARE` | §11.7、[06-STEP20](../../plans/completed/v2-ux-and-grounded-ai-step15-22/builder-and-ux/06-STEP20-SIM-PREFLIGHT-SCOPED-QUERY-AND-VIEW-ZONES.md) §20.3 |
 | `POST /dashboards/{id}/widgets`、`PUT /widgets/{id}`、`DELETE /widgets/{id}` | `VIEW_EDIT` | 同上 |
 | `GET /charts`、`POST /charts`、`GET /charts/{id}`、`PUT /charts/{id}`、`DELETE /charts/{id}`、`POST /charts/{id}/pin` | `DATA_READ` / `VIEW_EDIT` | [03-STEP25](../../plans/completed/v3-craft-and-world-runtime-step23-30/craft-ux/03-STEP25-CHART-STUDIO-VTABLE-PIVOT-AND-MAGNETIC-GRID.md) §25.2 |
@@ -198,6 +199,8 @@
 | `POST /demo/{scenario}/load` | `OPS_ADMIN` | 14 | §14.6 |
 | `POST /demo/showcase/load` | `OPS_ADMIN` | 35 | [05-STEP35](../../plans/completed/v4-modeling-console-and-industry-worlds-step31-35/industry-worlds/05-STEP35-SHOWCASE-VECTOR-SEEDER-E2E-AND-ACCEPTANCE.md) §35.0 |
 | `GET /packs`、`PUT /packs/{pack_id}/state` | `DATA_READ` / `OPS_ADMIN` | 38 | [03-STEP38](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/03-STEP38-PACK-RUNTIME-GOVERNANCE-AND-FLOW-OPS.md) §38.1 |
+| `POST /templates/export`、`POST /templates/import` | `OPS_ADMIN` | 44 | [04-STEP44](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/04-STEP44-APP-PACK-EXPORT-CAPABILITY-REGISTRY-SDK-AND-MCP-OAUTH.md) §44.2 |
+| `GET /registry/listings`、`POST /registry/listings`、`POST /registry/listings/{id}/status`、`GET /registry/subscriptions`、`POST /registry/listings/{id}/subscribe`、`DELETE /registry/subscriptions/{id}`、`POST /registry/subscriptions/{id}/query` | `DATA_READ` / `STUDIO_PUBLISH` \| `OPS_ADMIN` / `AGENT_RUN` | 44 | [04-STEP44](../../plans/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/04-STEP44-APP-PACK-EXPORT-CAPABILITY-REGISTRY-SDK-AND-MCP-OAUTH.md) §44.0 |
 | `GET /work-items`、`POST /work-items`、`GET /work-items/{id}`、`PATCH /work-items/{id}`、`POST /work-items/{id}/comments` | `DATA_READ` / `FLOW_RUN` | 14 | §14.7 |
 
 ---
@@ -209,7 +212,7 @@
 | `GET /health` | 00 | 公开（容器健康检查） |
 | `POST /parse`、`POST /parse/unified`、`POST /parse/unified_by_path`、`POST /parse/preview` | 01 / 基线增量 | [02](../../plans/completed/v1-foundation-step00-14/02-STEP01-AXPARSER-FILE-PARSING.md) §01.2、[API_CONTRACT.md](../API_CONTRACT.md) §2 |
 | `GET /connectors/types`、`POST /connectors/test`、`POST /connectors/discover`、`POST /connectors/preview`、`POST /connectors/sync` | 02 | [03](../../plans/completed/v1-foundation-step00-14/03-STEP02-AXHUB-CONNECTORS-AND-SYNC.md) §02.3.4 |
-| `POST /lake/commit_staging`、`POST /lake/maintenance`、`POST /lake/preview`、`GET /lake/snapshots`、`GET /reference/catalog`、`POST /reference/install` | 02 / 基线增量 | 同上、[API_CONTRACT.md](../API_CONTRACT.md) §2 |
+| `POST /lake/commit_staging`、`POST /lake/maintenance`、`POST /lake/preview`、`POST /lake/decompose_preview`、`GET /lake/snapshots`、`GET /reference/catalog`、`POST /reference/install` | 02 / 41 | 同上、[01-STEP41](../../plans/v6-federated-runtime-and-app-factory-step41-46/federated-and-runtime/01-STEP41-TRUE-LOG-CDC-DURABLE-STREAMS-AND-WIDE-TABLE-DECOMPOSE.md) §41.2 |
 | `POST /lake/materialize` | 04 | [05](../../plans/completed/v1-foundation-step00-14/05-STEP04-AXANALYTICS-OLAP-AND-NL2SQL.md) §04.7 |
 | `POST /render/chart` | 12 | [10](../../plans/completed/v1-foundation-step00-14/10-STEP11-12-XBLUEVIEW-TWIN-DASHBOARD-EXPORT.md) §12.3 |
 | `POST /export/{format}` | 12 | §12.4 |

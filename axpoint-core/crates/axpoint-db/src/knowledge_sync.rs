@@ -161,7 +161,7 @@ async fn resolve_sync_targets(
             domain_group: None,
             actions: Vec::new(),
             state_machine: None,
-            authoritative_mappings: Default::default(),
+            authoritative_mappings: BTreeMap::new(),
         };
         sync_types.insert(nt.name.clone(), nt);
     }
@@ -1008,7 +1008,7 @@ mod tests {
             domain_group: None,
             actions: Vec::new(),
             state_machine: None,
-            authoritative_mappings: Default::default(),
+            authoritative_mappings: BTreeMap::new(),
         };
 
         let md = render_node_dossier_markdown(&node, &nt, &[], &[String::from("2026履约SOP")]);

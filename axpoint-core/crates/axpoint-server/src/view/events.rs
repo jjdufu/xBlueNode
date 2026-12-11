@@ -300,21 +300,20 @@ async fn resolve_filter_deps_for_event<G: GraphStorePort + ?Sized>(
 ) -> Result<Option<(WidgetDeps, Option<serde_json::Value>)>, AppError> {
     match event.topic {
         OutboxTopic::DatasetSynced => {
-            let Some(ds_id) = event
+            let ds_id = event
                 .payload
                 .get("dataset_id")
                 .and_then(serde_json::Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            else {
-                return Ok(None);
-            };
-            Ok(Some((
-                WidgetDeps {
-                    dataset_ids: vec![ds_id],
-                    ..WidgetDeps::default()
-                },
-                None,
-            )))
+                .and_then(|s| Uuid::parse_str(s).ok());
+            Ok(ds_id.map(|id| {
+                (
+                    WidgetDeps {
+                        dataset_ids: vec![id],
+                        ..WidgetDeps::default()
+                    },
+                    None,
+                )
+            }))
         }
         OutboxTopic::NodeMetricsChanged | OutboxTopic::NodeUpserted => {
             let mut type_names = extract_string_list(&event.payload, "type_names");

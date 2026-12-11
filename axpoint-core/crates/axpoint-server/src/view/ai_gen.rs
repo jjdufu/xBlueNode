@@ -1541,7 +1541,7 @@ mod tests {
             domain_group: None,
             actions: Vec::new(),
             state_machine: None,
-            authoritative_mappings: Default::default(),
+            authoritative_mappings: BTreeMap::new(),
         });
 
         let bad = serde_json::json!({

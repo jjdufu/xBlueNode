@@ -1735,7 +1735,7 @@ pub struct AxqlCompilePlan {
 }
 
 /// Node vertex item returned inside [`AxqlGraphPayload`] for `SELECT GRAPH` queries (`02-STEP42` §42.0).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AxqlGraphNode {
     /// Vertex identifier (`type_name:node_key` or `xb_nodes.id` string).
     pub id: String,
@@ -1750,7 +1750,7 @@ pub struct AxqlGraphNode {
 }
 
 /// Directed edge item returned inside [`AxqlGraphPayload`] for `SELECT GRAPH` queries (`02-STEP42` §42.0).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AxqlGraphLink {
     /// Source [`AxqlGraphNode::id`].
     pub source: String,
@@ -1761,7 +1761,7 @@ pub struct AxqlGraphLink {
 }
 
 /// Dual-modal graph topology payload emitted alongside tabular rows for `SELECT GRAPH FROM MATCH (...)` (`02-STEP42` §42.0).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AxqlGraphPayload {
     /// Deduplicated matched vertices.
     pub nodes: Vec<AxqlGraphNode>,

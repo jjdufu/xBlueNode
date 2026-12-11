@@ -1455,7 +1455,7 @@ pub struct PackImportResponse {
 }
 
 /// Persisted Capability Registry listing (`ax_shared_listings`, `04-STEP44` §44.1).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedListingRecord {
     /// Listing UUID.
     pub id: Uuid,
@@ -1513,7 +1513,7 @@ pub struct UpdateSharedListingStatusRequest {
 }
 
 /// Persisted Capability Registry subscription (`ax_shared_subscriptions`, `04-STEP44` §44.1).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedSubscriptionRecord {
     /// Subscription UUID.
     pub id: Uuid,
