@@ -17,6 +17,7 @@
   - 已完成三期归档（Step 23～30）：`plans/completed/v3-craft-and-world-runtime-step23-30/`（只读封存）
   - 已完成四期归档（Step 31～35）：`plans/completed/v4-modeling-console-and-industry-worlds-step31-35/`（只读封存）
   - 已完成五期归档（Step 36～40）：`plans/completed/v5-temporal-decision-and-extension-packs-step36-40/`（只读封存）
+  - 当前推进六期（Step 41～46）：[plans/v6-federated-runtime-and-app-factory-step41-46/00-V6-MASTER-INDEX.md](./plans/v6-federated-runtime-and-app-factory-step41-46/00-V6-MASTER-INDEX.md)（联邦直查、状态真相运行时与应用工厂生态）
 - **严禁重新创建遗留混合目录 `docs/blueprint/`**（`docs/` 只放跨阶段宪章与活标准，`plans/` 只放分阶段实施方案）。
 
 ---
