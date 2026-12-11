@@ -25,7 +25,7 @@ const MAX_REPORTED_SCHEMA_ERRORS: usize = 3;
 pub const fn is_deterministic_workload(purpose: Purpose, has_schema: bool) -> bool {
     matches!(
         purpose,
-        Purpose::Nl2Sql | Purpose::Extract | Purpose::Summarize
+        Purpose::Nl2Sql | Purpose::Extract | Purpose::Summarize | Purpose::Rerank
     ) || has_schema
 }
 

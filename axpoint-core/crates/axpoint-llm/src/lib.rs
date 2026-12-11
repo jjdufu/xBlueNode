@@ -28,7 +28,9 @@ pub use cassette::{
 };
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Client, StatusCode};
-pub use router::{LlmRouter, ProviderSecretResolver, RoutedTurnOutcome, RouterTurnRequest};
+pub use router::{
+    LlmRouter, ProviderSecretResolver, RerankPassageScore, RoutedTurnOutcome, RouterTurnRequest,
+};
 pub use schema_draft::{
     GeneratedSchemaDraft, MAX_SCHEMA_DRAFT_ATTEMPTS, SCHEMA_DRAFT_SYSTEM_PROMPT, SchemaDraftInput,
     build_schema_draft_user_prompt, generate_schema_draft, parse_schema_doc_lenient,

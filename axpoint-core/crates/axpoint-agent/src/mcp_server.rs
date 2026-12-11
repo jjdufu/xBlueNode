@@ -1009,11 +1009,26 @@ where
         let idempotency_key = required_str_arg(args, "idempotency_key")?;
         let expected_version = args
             .get("expected_version")
+            .or_else(|| args.get("expected_row_version"))
             .and_then(serde_json::Value::as_i64);
         let dry_run = args
             .get("dry_run")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+
+        let live_checked = crate::rag::verify_pre_write_node_freshness(
+            self.store.as_ref(),
+            crate::rag::PreWriteCheckInput {
+                tenant_id: &principal.tenant_id,
+                node_id: None,
+                type_and_key: Some((&desc.type_name, node_key)),
+                action_name: Some(&desc.action.name),
+                explicit_expected_version: expected_version,
+                session_snapshots: None,
+            },
+        )
+        .await?;
+        let locked_version = expected_version.or_else(|| live_checked.map(|n| n.row_version));
 
         let mut inputs = serde_json::Map::new();
         for p in &desc.action.parameters {
@@ -1033,7 +1048,7 @@ where
                 InvokeObjectActionRequest {
                     inputs: serde_json::Value::Object(inputs),
                     idempotency_key: String::from(idempotency_key),
-                    expected_version,
+                    expected_version: locked_version,
                     dry_run,
                 },
             )

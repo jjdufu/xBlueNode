@@ -16,6 +16,7 @@ pub mod model;
 pub mod multi;
 pub mod openapi;
 pub mod publish;
+pub mod rag;
 pub mod rate_limit;
 pub mod runtime;
 pub mod tools;
@@ -65,6 +66,10 @@ pub use publish::{
     PublishedInvokeOutcome, PublishedRouteTarget, build_agent_schema, build_flow_schema,
     build_metric_schema, build_object_type_schema, build_saved_query_schema,
     validate_endpoint_slug, validate_instance_against_schema,
+};
+pub use rag::{
+    DEFAULT_RERANK_CANDIDATE_POOL, NodeFreshnessSnapshot, PreWriteCheckInput,
+    extract_node_snapshots_from_messages, rerank_fused_hits, verify_pre_write_node_freshness,
 };
 pub use runtime::{
     AgentApprovalDecidedSubscriber, AgentRuntime, AgentRuntimeDeps, ChannelChatCall,

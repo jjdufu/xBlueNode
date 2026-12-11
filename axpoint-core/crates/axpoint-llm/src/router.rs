@@ -41,6 +41,10 @@ use crate::tools::{
 };
 use crate::{EMBED_BATCH_CHUNK_SIZE, EmbeddingConfig, LlmConfig};
 
+#[path = "rerank.rs"]
+mod rerank;
+pub use rerank::RerankPassageScore;
+
 /// Previews outbound LLM PII placeholder redaction (`⟨PHONE_1⟩`, etc.) and inbound raw/masked
 /// restoration for `POST /api/axguard/debug/llm-egress-preview` (`11-STEP13` §13.8.3, §13.10).
 #[must_use]
