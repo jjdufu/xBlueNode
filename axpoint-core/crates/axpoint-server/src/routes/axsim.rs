@@ -1659,11 +1659,23 @@ async fn create_decision_handler(
             .store
             .filter_sandbox_visible_node_ids(&principal.tenant_id, sc.sandbox_id, &policy_ctx)
             .await?;
+        let selected_set: Option<BTreeSet<Uuid>> = req
+            .selected_node_ids
+            .as_ref()
+            .map(|ids| ids.iter().copied().collect());
         let hidden = match req.changes {
-            Some(ref ch) => ch.iter().any(|c| !visible.contains(&c.node_id)),
+            Some(ref ch) => ch
+                .iter()
+                .filter(|c| selected_set.as_ref().is_none_or(|s| s.contains(&c.node_id)))
+                .any(|c| !visible.contains(&c.node_id)),
             None => sc
                 .actions
                 .iter()
+                .filter(|a| {
+                    selected_set
+                        .as_ref()
+                        .is_none_or(|s| s.contains(&a.target_node_id))
+                })
                 .any(|a| !visible.contains(&a.target_node_id)),
         };
         if hidden {
@@ -2081,7 +2093,7 @@ impl OutboxSubscriber for SimApprovalDecidedSubscriber {
             };
 
             let approved = approval.status == ApprovalStatus::Approved;
-            let decided = self
+            let decided = match self
                 .store
                 .apply_or_reject_decision(
                     &event.tenant_id,
@@ -2089,7 +2101,21 @@ impl OutboxSubscriber for SimApprovalDecidedSubscriber {
                     approval.decided_by,
                     approved,
                 )
-                .await?;
+                .await
+            {
+                Ok(rec) => rec,
+                Err(AppError::Conflict("SEMANTIC_STATE_CONFLICT")) => {
+                    self.store
+                        .mark_decision_semantic_conflict(
+                            &event.tenant_id,
+                            decision_id,
+                            "SEMANTIC_STATE_CONFLICT",
+                        )
+                        .await?;
+                    return Ok(());
+                }
+                Err(err) => return Err(err),
+            };
 
             if decided.status == DecisionStatus::Applied
                 && let Some(flow_id) = decided.trigger_flow_id

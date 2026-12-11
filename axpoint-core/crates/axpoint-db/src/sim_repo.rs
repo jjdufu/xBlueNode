@@ -336,6 +336,18 @@ async fn current_main_schema_version_tx(
     .map_err(|err| AppError::Database(format!("query xb_schema_heads failed: {err}")))
 }
 
+async fn compute_published_schema_hash_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+) -> Result<String, AppError> {
+    let doc = crate::studio_repo::load_schema_doc_tx(tx, tenant_id, "main").await?;
+    let bytes = serde_json::to_vec(&doc)
+        .map_err(|err| AppError::Database(format!("serialize SchemaDoc for hash: {err}")))?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    Ok(hex::encode(hasher.finalize()))
+}
+
 fn scope_walk_cte_sql(direction: TraversalDirection) -> &'static str {
     match direction {
         TraversalDirection::Out => {
@@ -530,6 +542,206 @@ async fn clone_base_from_prod_tx(
     let node_count = i32::try_from(inserted_nodes.rows_affected()).unwrap_or(i32::MAX);
     let link_count = i32::try_from(inserted_links.rows_affected()).unwrap_or(i32::MAX);
     Ok((node_count, link_count))
+}
+
+async fn select_historical_scoped_node_ids_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    scope: &SandboxScope,
+    as_of: DateTime<Utc>,
+) -> Result<Vec<Uuid>, AppError> {
+    validate_scope(scope)?;
+    let type_filter = normalize_filter_list(&scope.type_names);
+    let max_nodes_i64 = i64::try_from(scope.max_nodes).unwrap_or(50_000);
+    let fetch_limit = max_nodes_i64.saturating_add(1);
+
+    let node_ids: Vec<Uuid> = if scope.root_node_ids.is_empty() {
+        sqlx::query_scalar(
+            "SELECT h.node_id
+               FROM (
+                   SELECT DISTINCT ON (node_id) node_id, type_name
+                     FROM xb_node_history
+                    WHERE tenant_id = $1
+                      AND subgraph_slug = 'main'
+                      AND valid_from <= $2
+                      AND (valid_to IS NULL OR valid_to > $2)
+                      AND op_kind != 'DELETE'
+                    ORDER BY node_id, valid_from DESC, id DESC
+               ) h
+              WHERE ($3::text[] IS NULL OR h.type_name = ANY($3))
+              ORDER BY h.node_id ASC
+              LIMIT $4",
+        )
+        .bind(tenant_id)
+        .bind(as_of)
+        .bind(&type_filter)
+        .bind(fetch_limit)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|err| AppError::Database(format!("collect as_of history nodes failed: {err}")))?
+    } else {
+        collect_historical_walk_node_ids_tx(tx, tenant_id, scope, as_of, fetch_limit).await?
+    };
+
+    if node_ids.len() > scope.max_nodes {
+        return Err(AppError::bad(
+            "LIMIT_OUT_OF_RANGE",
+            format!(
+                "scoped historical node count exceeds max_nodes ({})",
+                scope.max_nodes
+            ),
+        ));
+    }
+    Ok(node_ids)
+}
+
+async fn clone_base_from_history_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    sandbox_id: Uuid,
+    scope: &SandboxScope,
+    as_of: DateTime<Utc>,
+) -> Result<(i32, i32), AppError> {
+    let node_ids = select_historical_scoped_node_ids_tx(tx, tenant_id, scope, as_of).await?;
+    if node_ids.is_empty() {
+        return Ok((0, 0));
+    }
+    let link_filter = normalize_filter_list(&scope.link_types);
+
+    let inserted_nodes = sqlx::query(
+        "INSERT INTO ax_sim_base_nodes (
+             tenant_id, sandbox_id, node_id, type_name, node_key, title,
+             metrics, properties, geo_lng, geo_lat, geo_shape, row_version
+         )
+         SELECT $1, $2, h.node_id, h.type_name, h.node_key, h.title,
+                h.metrics, h.properties, NULL, NULL, NULL, h.row_version
+           FROM (
+               SELECT DISTINCT ON (node_id)
+                      node_id, type_name, node_key, title, metrics, properties, row_version
+                 FROM xb_node_history
+                WHERE tenant_id = $1
+                  AND subgraph_slug = 'main'
+                  AND node_id = ANY($3)
+                  AND valid_from <= $4
+                  AND (valid_to IS NULL OR valid_to > $4)
+                  AND op_kind != 'DELETE'
+                ORDER BY node_id, valid_from DESC, id DESC
+           ) h",
+    )
+    .bind(tenant_id)
+    .bind(sandbox_id)
+    .bind(&node_ids)
+    .bind(as_of)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| {
+        AppError::Database(format!("clone historical ax_sim_base_nodes failed: {err}"))
+    })?;
+
+    let inserted_links = sqlx::query(
+        "INSERT INTO ax_sim_base_links (
+             tenant_id, sandbox_id, link_id, link_type, src_node_id, dst_node_id, weight
+         )
+         SELECT $1, $2, lh.link_id, lh.link_type, lh.src_node_id, lh.dst_node_id, lh.weight
+           FROM (
+               SELECT DISTINCT ON (link_id)
+                      link_id, link_type, src_node_id, dst_node_id, weight, op_kind
+                 FROM xb_link_history
+                WHERE tenant_id = $1
+                  AND subgraph_slug = 'main'
+                  AND valid_from <= $5
+                  AND (valid_to IS NULL OR valid_to > $5)
+                ORDER BY link_id, valid_from DESC, id DESC
+           ) lh
+          WHERE lh.op_kind != 'DELETE'
+            AND lh.src_node_id = ANY($3)
+            AND lh.dst_node_id = ANY($3)
+            AND ($4::text[] IS NULL OR lh.link_type = ANY($4))",
+    )
+    .bind(tenant_id)
+    .bind(sandbox_id)
+    .bind(&node_ids)
+    .bind(&link_filter)
+    .bind(as_of)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| {
+        AppError::Database(format!("clone historical ax_sim_base_links failed: {err}"))
+    })?;
+
+    let node_count = i32::try_from(inserted_nodes.rows_affected()).unwrap_or(i32::MAX);
+    let link_count = i32::try_from(inserted_links.rows_affected()).unwrap_or(i32::MAX);
+    Ok((node_count, link_count))
+}
+
+async fn collect_historical_walk_node_ids_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    scope: &SandboxScope,
+    as_of: DateTime<Utc>,
+    fetch_limit: i64,
+) -> Result<Vec<Uuid>, AppError> {
+    let type_filter = normalize_filter_list(&scope.type_names);
+    let link_filter = normalize_filter_list(&scope.link_types);
+    let depth_i32 = i32::try_from(scope.depth).unwrap_or(6);
+    let dir_mode: i32 = match scope.direction {
+        TraversalDirection::Out => 1,
+        TraversalDirection::In => 2,
+        TraversalDirection::Both => 0,
+    };
+
+    sqlx::query_scalar(
+        "WITH RECURSIVE
+         hist_nodes AS (
+             SELECT DISTINCT ON (node_id) node_id, type_name
+               FROM xb_node_history
+              WHERE tenant_id = $1 AND subgraph_slug = 'main'
+                AND valid_from <= $2 AND (valid_to IS NULL OR valid_to > $2)
+                AND op_kind != 'DELETE'
+              ORDER BY node_id, valid_from DESC, id DESC
+         ),
+         hist_links AS (
+             SELECT DISTINCT ON (link_id) link_type, src_node_id, dst_node_id
+               FROM xb_link_history
+              WHERE tenant_id = $1 AND subgraph_slug = 'main'
+                AND valid_from <= $2 AND (valid_to IS NULL OR valid_to > $2)
+                AND op_kind != 'DELETE'
+              ORDER BY link_id, valid_from DESC, id DESC
+         ),
+         walk(node_id, hop) AS (
+             SELECT node_id, 0 FROM hist_nodes WHERE node_id = ANY($3)
+             UNION
+             SELECT CASE WHEN $8 = 1 THEN l.dst_node_id
+                         WHEN $8 = 2 THEN l.src_node_id
+                         WHEN l.src_node_id = g.node_id THEN l.dst_node_id
+                         ELSE l.src_node_id END,
+                    g.hop + 1
+               FROM walk g
+               JOIN hist_links l ON (
+                   ($8 = 1 AND l.src_node_id = g.node_id)
+                   OR ($8 = 2 AND l.dst_node_id = g.node_id)
+                   OR ($8 = 0 AND (l.src_node_id = g.node_id OR l.dst_node_id = g.node_id))
+               )
+              WHERE g.hop < $4 AND ($5::text[] IS NULL OR l.link_type = ANY($5))
+         )
+         SELECT n.node_id
+           FROM (SELECT DISTINCT node_id FROM walk) w
+           JOIN hist_nodes n ON n.node_id = w.node_id
+          WHERE ($6::text[] IS NULL OR n.type_name = ANY($6))
+          ORDER BY n.node_id ASC
+          LIMIT $7",
+    )
+    .bind(tenant_id)
+    .bind(as_of)
+    .bind(&scope.root_node_ids)
+    .bind(depth_i32)
+    .bind(&link_filter)
+    .bind(&type_filter)
+    .bind(fetch_limit)
+    .bind(dir_mode)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("historical scope walk CTE failed: {err}")))
 }
 
 async fn load_edge_specs_tx(
@@ -1554,15 +1766,17 @@ async fn resolve_decision_changes_tx(
 async fn insert_sim_approval_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
-    decision_id: Uuid,
-    scenario_id: Uuid,
+    ids: (Uuid, Uuid),
     title: &str,
     changes: &[DecisionChangeItem],
+    allow_schema_drift: bool,
 ) -> Result<Uuid, AppError> {
+    let (decision_id, scenario_id) = ids;
     let detail = serde_json::json!({
         "decision_id": decision_id,
         "scenario_id": scenario_id,
         "changes": changes,
+        "allow_schema_drift": allow_schema_drift,
     });
     let approval_id: Uuid = sqlx::query_scalar(
         "INSERT INTO ax_approvals (
@@ -1585,6 +1799,7 @@ async fn insert_sim_approval_tx(
 
 #[derive(Debug, Clone)]
 struct LockedProdNode {
+    type_name: String,
     metrics: BTreeMap<String, f64>,
     properties: serde_json::Map<String, serde_json::Value>,
 }
@@ -1605,7 +1820,7 @@ async fn lock_prod_nodes_for_decision_tx(
     }
 
     let rows = sqlx::query(
-        "SELECT id, metrics, properties
+        "SELECT id, type_name, metrics, properties
            FROM xb_nodes
           WHERE tenant_id = $1 AND id = ANY($2)
           ORDER BY id ASC
@@ -1620,17 +1835,97 @@ async fn lock_prod_nodes_for_decision_tx(
     let mut locked = HashMap::with_capacity(rows.len());
     for row in rows {
         let id: Uuid = row.get("id");
+        let type_name: String = row.get("type_name");
         let metrics = decode_metrics_map(row.get("metrics"));
         let properties = decode_json_object(row.get("properties"));
         locked.insert(
             id,
             LockedProdNode {
+                type_name,
                 metrics,
                 properties,
             },
         );
     }
     Ok(locked)
+}
+
+fn filter_partial_merge_changes(
+    changes: Vec<DecisionChangeItem>,
+    selected_node_ids: Option<&[Uuid]>,
+    selected_metrics: Option<&[String]>,
+) -> Result<Vec<DecisionChangeItem>, AppError> {
+    let node_set: Option<BTreeSet<Uuid>> = selected_node_ids.map(|s| s.iter().copied().collect());
+    let metric_set: Option<BTreeSet<&str>> =
+        selected_metrics.map(|s| s.iter().map(|m| m.trim()).collect());
+
+    let filtered: Vec<DecisionChangeItem> = changes
+        .into_iter()
+        .filter(|ch| {
+            node_set.as_ref().is_none_or(|ns| ns.contains(&ch.node_id))
+                && metric_set
+                    .as_ref()
+                    .is_none_or(|ms| ms.contains(ch.metric.as_str()))
+        })
+        .collect();
+
+    if filtered.is_empty() {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "partial merge selection matched zero proposed changes",
+        ));
+    }
+    Ok(filtered)
+}
+
+async fn verify_stage2_semantic_conflicts_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    sandbox_id: Uuid,
+    locked_nodes: &HashMap<Uuid, LockedProdNode>,
+    allow_schema_drift: bool,
+) -> Result<(), AppError> {
+    let base_hash: String = sqlx::query_scalar(
+        "SELECT COALESCE(base_schema_hash, '') FROM ax_sandboxes WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(sandbox_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("load ax_sandboxes.base_schema_hash: {err}")))?
+    .unwrap_or_default();
+
+    let current_hash = compute_published_schema_hash_tx(tx, tenant_id).await?;
+    let drifted = !base_hash.is_empty() && base_hash != current_hash;
+    if drifted && !allow_schema_drift {
+        return Err(AppError::Conflict("SEMANTIC_STATE_CONFLICT"));
+    }
+
+    let doc = crate::studio_repo::load_schema_doc_tx(tx, tenant_id, "main").await?;
+    let nt_by_name: BTreeMap<&str, &axpoint_domain::studio::NodeTypeSpec> = doc
+        .node_types
+        .iter()
+        .map(|n| (n.name.as_str(), n))
+        .collect();
+
+    for prod in locked_nodes.values() {
+        if let Some(nt) = nt_by_name.get(prod.type_name.as_str())
+            && let Some(ref sm) = nt.state_machine
+            && !sm.sim_protected_states.is_empty()
+        {
+            let curr_state = prod
+                .properties
+                .get(&sm.state_property)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(sm.initial_state.as_str());
+            if sm.sim_protected_states.iter().any(|s| s == curr_state) {
+                return Err(AppError::Conflict("SEMANTIC_STATE_CONFLICT"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn detect_decision_conflicts(
@@ -1834,6 +2129,8 @@ async fn apply_decision_writeback_tx(
 ) -> Result<(), AppError> {
     let (node_ids, ts) =
         update_prod_nodes_for_decision_tx(tx, tenant_id, decision, locked_nodes).await?;
+    crate::nodes::record_node_history_by_ids_tx(tx, tenant_id, &node_ids, "SIM_APPLY", decided_by)
+        .await?;
     append_decision_series_and_actions_tx(tx, tenant_id, decision, ts).await?;
 
     insert_outbox_tx(
@@ -1953,9 +2250,11 @@ async fn sync_linked_approval_tx(
 impl SimRepository for PgStore {
     async fn list_sandboxes(&self, tenant_id: &str) -> Result<Vec<AxSandboxRecord>, AppError> {
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let current_hash = compute_published_schema_hash_tx(&mut tx, tenant_id).await?;
         let rows = sqlx::query(
             "SELECT id, name, status, scope, node_count, link_count, base_captured_at,
-                    schema_version, created_by, actions, sim_result, created_at, updated_at
+                    schema_version, created_by, actions, sim_result, created_at, updated_at,
+                    as_of_ts, base_schema_hash
                FROM ax_sandboxes
               WHERE tenant_id = $1
               ORDER BY created_at DESC, id DESC",
@@ -1969,7 +2268,14 @@ impl SimRepository for PgStore {
             .await
             .map_err(|err| AppError::Database(format!("commit list_sandboxes tx failed: {err}")))?;
 
-        rows.iter().map(decode_sandbox_row).collect()
+        let mut items = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut rec = decode_sandbox_row(row)?;
+            rec.schema_drifted =
+                !rec.base_schema_hash.is_empty() && rec.base_schema_hash != current_hash;
+            items.push(rec);
+        }
+        Ok(items)
     }
 
     async fn get_sandbox(
@@ -1978,9 +2284,11 @@ impl SimRepository for PgStore {
         sandbox_id: Uuid,
     ) -> Result<Option<AxSandboxRecord>, AppError> {
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let current_hash = compute_published_schema_hash_tx(&mut tx, tenant_id).await?;
         let row_opt = sqlx::query(
             "SELECT id, name, status, scope, node_count, link_count, base_captured_at,
-                    schema_version, created_by, actions, sim_result, created_at, updated_at
+                    schema_version, created_by, actions, sim_result, created_at, updated_at,
+                    as_of_ts, base_schema_hash
                FROM ax_sandboxes
               WHERE id = $1 AND tenant_id = $2",
         )
@@ -1994,7 +2302,13 @@ impl SimRepository for PgStore {
             .await
             .map_err(|err| AppError::Database(format!("commit get_sandbox tx failed: {err}")))?;
 
-        row_opt.as_ref().map(decode_sandbox_row).transpose()
+        let Some(ref row) = row_opt else {
+            return Ok(None);
+        };
+        let mut rec = decode_sandbox_row(row)?;
+        rec.schema_drifted =
+            !rec.base_schema_hash.is_empty() && rec.base_schema_hash != current_hash;
+        Ok(Some(rec))
     }
 
     async fn create_sandbox(
@@ -2018,12 +2332,14 @@ impl SimRepository for PgStore {
 
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
         let schema_version = current_main_schema_version_tx(&mut tx, tenant_id).await?;
+        let base_schema_hash = compute_published_schema_hash_tx(&mut tx, tenant_id).await?;
 
         let sandbox_id: Uuid = sqlx::query_scalar(
             "INSERT INTO ax_sandboxes (
-                 tenant_id, name, scope, status, schema_version, created_by
+                 tenant_id, name, scope, status, schema_version, created_by,
+                 as_of_ts, base_schema_version, base_schema_hash
              )
-             VALUES ($1, $2, $3, 'CLONING', $4, $5)
+             VALUES ($1, $2, $3, 'CLONING', $4, $5, $6, $4, $7)
              RETURNING id",
         )
         .bind(tenant_id)
@@ -2031,12 +2347,17 @@ impl SimRepository for PgStore {
         .bind(scope_json)
         .bind(schema_version)
         .bind(created_by)
+        .bind(req.as_of)
+        .bind(&base_schema_hash)
         .fetch_one(&mut *tx)
         .await
         .map_err(|err| AppError::Database(format!("insert ax_sandboxes failed: {err}")))?;
 
-        let (node_count, link_count) =
-            clone_base_from_prod_tx(&mut tx, tenant_id, sandbox_id, &scope).await?;
+        let (node_count, link_count) = if let Some(as_of_ts) = req.as_of {
+            clone_base_from_history_tx(&mut tx, tenant_id, sandbox_id, &scope, as_of_ts).await?
+        } else {
+            clone_base_from_prod_tx(&mut tx, tenant_id, sandbox_id, &scope).await?
+        };
 
         let row = sqlx::query(
             "UPDATE ax_sandboxes
@@ -2047,7 +2368,8 @@ impl SimRepository for PgStore {
                     updated_at = NOW()
               WHERE id = $1 AND tenant_id = $4
           RETURNING id, name, status, scope, node_count, link_count, base_captured_at,
-                    schema_version, created_by, actions, sim_result, created_at, updated_at",
+                    schema_version, created_by, actions, sim_result, created_at, updated_at,
+                    as_of_ts, base_schema_hash",
         )
         .bind(sandbox_id)
         .bind(node_count)
@@ -2663,22 +2985,28 @@ impl SimRepository for PgStore {
             AppError::Database(format!("detect orphaned overlay links failed: {err}"))
         })?;
 
+        let fresh_schema_hash = compute_published_schema_hash_tx(&mut tx, tenant_id).await?;
         let sb_row = sqlx::query(
             "UPDATE ax_sandboxes
                 SET base_captured_at = NOW(),
                     schema_version = $2,
+                    base_schema_version = $2,
+                    base_schema_hash = $6,
+                    as_of_ts = NULL,
                     node_count = $3,
                     link_count = $4,
                     updated_at = NOW()
               WHERE id = $1 AND tenant_id = $5
           RETURNING id, name, status, scope, node_count, link_count, base_captured_at,
-                    schema_version, created_by, actions, sim_result, created_at, updated_at",
+                    schema_version, created_by, actions, sim_result, created_at, updated_at,
+                    as_of_ts, base_schema_hash",
         )
         .bind(sandbox_id)
         .bind(schema_version)
         .bind(node_count)
         .bind(link_count)
         .bind(tenant_id)
+        .bind(fresh_schema_hash)
         .fetch_one(&mut *tx)
         .await
         .map_err(|err| AppError::Database(format!("update ax_sandboxes on refresh: {err}")))?;
@@ -3320,18 +3648,32 @@ impl SimRepository for PgStore {
         let sandbox_id: Uuid = sc_row.get("sandbox_id");
         let actions: Vec<AxSimAction> = serde_json::from_value(sc_row.get("actions"))
             .map_err(|err| AppError::Database(format!("decode scenario actions: {err}")))?;
-        let changes =
+        let raw_changes =
             resolve_decision_changes_tx(&mut tx, tenant_id, sandbox_id, req.changes, &actions)
                 .await?;
+        let changes = filter_partial_merge_changes(
+            raw_changes,
+            req.selected_node_ids.as_deref(),
+            req.selected_metrics.as_deref(),
+        )?;
+        let locked_prod = lock_prod_nodes_for_decision_tx(&mut tx, tenant_id, &changes).await?;
+        verify_stage2_semantic_conflicts_tx(
+            &mut tx,
+            tenant_id,
+            sandbox_id,
+            &locked_prod,
+            req.allow_schema_drift,
+        )
+        .await?;
 
         let decision_id = Uuid::new_v4();
         let approval_id = insert_sim_approval_tx(
             &mut tx,
             tenant_id,
-            decision_id,
-            scenario_id,
+            (decision_id, scenario_id),
             title,
             &changes,
+            req.allow_schema_drift,
         )
         .await?;
         let changes_json = serde_json::to_value(&changes).map_err(|err| {
@@ -3429,6 +3771,29 @@ impl SimRepository for PgStore {
             return Ok(rejected);
         }
 
+        let allow_schema_drift =
+            load_decision_allow_schema_drift_tx(&mut tx, tenant_id, decision.approval_id).await?;
+        let sandbox_id: Uuid = sqlx::query_scalar(
+            "SELECT sandbox_id FROM ax_sim_scenarios WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(decision.scenario_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("load decision scenario sandbox_id: {err}")))?
+        .ok_or(AppError::NotFound("SCENARIO_NOT_FOUND"))?;
+
+        let locked_nodes =
+            lock_prod_nodes_for_decision_tx(&mut tx, tenant_id, &decision.changes).await?;
+        verify_stage2_semantic_conflicts_tx(
+            &mut tx,
+            tenant_id,
+            sandbox_id,
+            &locked_nodes,
+            allow_schema_drift,
+        )
+        .await?;
+
         sync_linked_approval_tx(
             &mut tx,
             tenant_id,
@@ -3438,33 +3803,11 @@ impl SimRepository for PgStore {
         )
         .await?;
 
-        let locked_nodes =
-            lock_prod_nodes_for_decision_tx(&mut tx, tenant_id, &decision.changes).await?;
         let conflicts =
             detect_decision_conflicts(&decision.changes, decision.tolerance_ratio, &locked_nodes);
 
         if !conflicts.is_empty() {
-            let conflicts_json = serde_json::to_value(&conflicts).map_err(|err| {
-                AppError::Database(format!("serialize DecisionConflictItem failed: {err}"))
-            })?;
-            let conflict_row = sqlx::query(
-                "UPDATE ax_sim_decisions
-                    SET status = 'CONFLICT',
-                        conflict_report = $2
-                  WHERE id = $1 AND tenant_id = $3
-              RETURNING id, scenario_id, title, changes, trigger_flow_id, status, approval_id,
-                        conflict_report, tolerance_ratio, created_by, created_at, applied_at, applied_by",
-            )
-            .bind(decision_id)
-            .bind(conflicts_json)
-            .bind(tenant_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|err| AppError::Database(format!("mark decision CONFLICT failed: {err}")))?;
-            tx.commit().await.map_err(|err| {
-                AppError::Database(format!("commit conflict decision tx failed: {err}"))
-            })?;
-            return decode_decision_row(&conflict_row);
+            return persist_decision_conflict_tx(tx, tenant_id, decision_id, &conflicts).await;
         }
 
         apply_decision_writeback_tx(&mut tx, tenant_id, &decision, decided_by, locked_nodes)
@@ -3531,13 +3874,15 @@ impl SimRepository for PgStore {
             ch.base_value = prod.metrics.get(&ch.metric).copied();
         }
 
+        let allow_drift =
+            load_decision_allow_schema_drift_tx(&mut tx, tenant_id, decision.approval_id).await?;
         let new_approval_id = insert_sim_approval_tx(
             &mut tx,
             tenant_id,
-            decision.id,
-            decision.scenario_id,
+            (decision.id, decision.scenario_id),
             &decision.title,
             &decision.changes,
+            allow_drift,
         )
         .await?;
         let changes_json = serde_json::to_value(&decision.changes).map_err(|err| {
@@ -4170,5 +4515,168 @@ impl SimPreflightPort for PgStore {
             observed_metric_keys,
             schema_doc,
         })
+    }
+}
+
+async fn persist_decision_conflict_tx(
+    mut tx: Transaction<'_, Postgres>,
+    tenant_id: &str,
+    decision_id: Uuid,
+    conflicts: &[DecisionConflictItem],
+) -> Result<DecisionRecord, AppError> {
+    let conflicts_json = serde_json::to_value(conflicts).map_err(|err| {
+        AppError::Database(format!("serialize DecisionConflictItem failed: {err}"))
+    })?;
+    let conflict_row = sqlx::query(
+        "UPDATE ax_sim_decisions
+            SET status = 'CONFLICT',
+                conflict_report = $2
+          WHERE id = $1 AND tenant_id = $3
+      RETURNING id, scenario_id, title, changes, trigger_flow_id, status, approval_id,
+                conflict_report, tolerance_ratio, created_by, created_at, applied_at, applied_by",
+    )
+    .bind(decision_id)
+    .bind(conflicts_json)
+    .bind(tenant_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|err| AppError::Database(format!("mark decision CONFLICT failed: {err}")))?;
+    tx.commit()
+        .await
+        .map_err(|err| AppError::Database(format!("commit conflict decision tx failed: {err}")))?;
+    decode_decision_row(&conflict_row)
+}
+
+async fn load_decision_allow_schema_drift_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    approval_id: Option<Uuid>,
+) -> Result<bool, AppError> {
+    let Some(aid) = approval_id else {
+        return Ok(false);
+    };
+    let detail_opt: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT detail FROM ax_approvals WHERE id = $1 AND tenant_id = $2")
+            .bind(aid)
+            .bind(tenant_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|err| {
+                AppError::Database(format!("load ax_approvals.detail for sim: {err}"))
+            })?;
+
+    Ok(detail_opt
+        .as_ref()
+        .and_then(|v| v.get("allow_schema_drift"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false))
+}
+
+impl PgStore {
+    /// Pre-validates Stage 2 semantic conflicts (`schema_drifted` and `sim_protected_states`) before approving a `SIM_APPLY` ticket (`03-STEP43` §43.1).
+    ///
+    /// # Errors
+    /// Returns [`AppError::Conflict`] (`SEMANTIC_STATE_CONFLICT`) if production state or schema drift blocks writeback,
+    /// or [`AppError::Database`] on SQL failure.
+    pub async fn precheck_sim_approval_semantic_conflicts(
+        &self,
+        tenant_id: &str,
+        approval_id: Uuid,
+    ) -> Result<(), AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let app_row = sqlx::query(
+            "SELECT source_ref, detail FROM ax_approvals
+              WHERE id = $1 AND tenant_id = $2 AND source_kind = 'SIM_APPLY'",
+        )
+        .bind(approval_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Database(format!("load SIM_APPLY approval for precheck: {err}"))
+        })?;
+
+        let Some(arow) = app_row else {
+            return Ok(());
+        };
+        let source_ref: String = arow.get("source_ref");
+        let Ok(decision_id) = Uuid::parse_str(source_ref.trim()) else {
+            return Ok(());
+        };
+        let detail: serde_json::Value = arow.get("detail");
+        let allow_drift = detail
+            .get("allow_schema_drift")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+
+        let dec_opt = sqlx::query(
+            "SELECT d.changes, s.sandbox_id
+               FROM ax_sim_decisions d
+               JOIN ax_sim_scenarios s ON s.id = d.scenario_id AND s.tenant_id = d.tenant_id
+              WHERE d.id = $1 AND d.tenant_id = $2",
+        )
+        .bind(decision_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("load decision for semantic precheck: {err}")))?;
+
+        if let Some(drow) = dec_opt {
+            let sandbox_id: Uuid = drow.get("sandbox_id");
+            let changes: Vec<DecisionChangeItem> =
+                serde_json::from_value(drow.get("changes")).unwrap_or_default();
+            let locked = lock_prod_nodes_for_decision_tx(&mut tx, tenant_id, &changes).await?;
+            verify_stage2_semantic_conflicts_tx(
+                &mut tx,
+                tenant_id,
+                sandbox_id,
+                &locked,
+                allow_drift,
+            )
+            .await?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit sim semantic precheck tx: {err}")))?;
+        Ok(())
+    }
+
+    /// Marks a decision as `CONFLICT` if an asynchronous `SIM_APPLY` subscriber encounters a Stage 2 semantic race (`03-STEP43` §43.1).
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] if updating `ax_sim_decisions` fails.
+    pub async fn mark_decision_semantic_conflict(
+        &self,
+        tenant_id: &str,
+        decision_id: Uuid,
+        reason: &str,
+    ) -> Result<(), AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let report = serde_json::json!([{
+            "node_id": Uuid::nil(),
+            "metric": "",
+            "base_value": null,
+            "current_value": null,
+            "target_value": 0.0,
+            "drift_ratio": 1.0,
+            "reason": reason,
+        }]);
+        sqlx::query(
+            "UPDATE ax_sim_decisions
+                SET status = 'CONFLICT',
+                    conflict_report = $2
+              WHERE id = $1 AND tenant_id = $3",
+        )
+        .bind(decision_id)
+        .bind(report)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("mark semantic conflict decision: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit mark_decision_semantic_conflict tx: {err}"))
+        })?;
+        Ok(())
     }
 }

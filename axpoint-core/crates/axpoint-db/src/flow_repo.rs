@@ -7,7 +7,8 @@ use std::str::FromStr;
 use axpoint_domain::AppError;
 use axpoint_domain::axhub::PaginatedList;
 use axpoint_domain::enums::{
-    AuditAction, Environment, JobKind, OutboxTopic, RunStatus, StepStatus, TriggerType,
+    ActionSyncStatus, AuditAction, Environment, JobKind, OutboxTopic, RunStatus, StepStatus,
+    TriggerType,
 };
 use axpoint_domain::flow::{
     ActionKind, ActionListQuery, ActionLogRecord, ActionLogStatus, ActionSourceKind,
@@ -736,15 +737,14 @@ async fn apply_step_mutation_tx(
     Ok(())
 }
 
-async fn apply_progression_plan_tx(
+async fn skip_progression_nodes_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
-    run: &RunRecord,
-    plan: &RunProgressionPlan,
-) -> Result<RunRecord, AppError> {
-    let run_id_str = run.id.to_string();
-
-    for skip_node in &plan.nodes_to_skip {
+    run_id: Uuid,
+    nodes_to_skip: &[String],
+) -> Result<(), AppError> {
+    let run_id_str = run_id.to_string();
+    for skip_node in nodes_to_skip {
         let updated_pending = sqlx::query(
             "UPDATE ax_flow_step_logs
                 SET status = 'SKIPPED',
@@ -753,7 +753,7 @@ async fn apply_progression_plan_tx(
                 AND node_id = $2
                 AND status = 'PENDING'",
         )
-        .bind(run.id)
+        .bind(run_id)
         .bind(skip_node)
         .execute(&mut **tx)
         .await
@@ -786,13 +786,23 @@ async fn apply_progression_plan_tx(
                  ON CONFLICT (run_id, node_id, attempt) DO NOTHING",
             )
             .bind(tenant_id)
-            .bind(run.id)
+            .bind(run_id)
             .bind(skip_node)
             .execute(&mut **tx)
             .await
             .map_err(|err| AppError::Database(format!("insert skipped step failed: {err}")))?;
         }
     }
+    Ok(())
+}
+
+async fn apply_progression_plan_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    run: &RunRecord,
+    plan: &RunProgressionPlan,
+) -> Result<RunRecord, AppError> {
+    skip_progression_nodes_tx(tx, tenant_id, run.id, &plan.nodes_to_skip).await?;
 
     for (next_node, next_attempt) in &plan.steps_to_enqueue {
         insert_pending_step_and_enqueue_tx(tx, tenant_id, run.id, next_node, *next_attempt, None)
@@ -834,7 +844,133 @@ async fn apply_progression_plan_tx(
     .await
     .map_err(|err| AppError::Database(format!("update ax_flow_runs progression failed: {err}")))?;
 
-    decode_run_record(&updated_row)
+    let decoded = decode_run_record(&updated_row)?;
+    sync_action_log_on_run_status_tx(
+        tx,
+        tenant_id,
+        &decoded.trigger_payload,
+        decoded.id,
+        decoded.status,
+        decoded.error_message.as_deref(),
+    )
+    .await?;
+    Ok(decoded)
+}
+
+fn extract_triggered_action_log_id(payload: &serde_json::Value) -> Option<i64> {
+    payload
+        .get("action_log_id")
+        .and_then(serde_json::Value::as_i64)
+}
+
+async fn mark_action_sync_failed_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    action_log_id: i64,
+    run_id: Option<Uuid>,
+    diagnostic: &str,
+    context_payload: &serde_json::Value,
+) -> Result<(), AppError> {
+    let updated = sqlx::query(
+        "UPDATE ax_action_log
+            SET sync_status = 'EXT_SYNC_FAILED',
+                sync_flow_run_id = COALESCE($2, sync_flow_run_id),
+                sync_error = $3
+          WHERE tenant_id = $1 AND id = $4",
+    )
+    .bind(tenant_id)
+    .bind(run_id)
+    .bind(diagnostic)
+    .bind(action_log_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("mark ax_action_log EXT_SYNC_FAILED: {err}")))?;
+
+    if updated.rows_affected() > 0 {
+        let _ev_id = insert_outbox_tx(
+            tx,
+            tenant_id,
+            &NewOutboxEvent {
+                topic: OutboxTopic::ActionSyncFailed,
+                payload: serde_json::json!({
+                    "action_log_id": action_log_id,
+                    "sync_flow_run_id": run_id,
+                    "sync_error": diagnostic,
+                    "context": context_payload,
+                }),
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn sync_action_log_on_run_status_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    trigger_payload: &serde_json::Value,
+    run_id: Uuid,
+    status: RunStatus,
+    error_message: Option<&str>,
+) -> Result<(), AppError> {
+    let Some(action_log_id) = extract_triggered_action_log_id(trigger_payload) else {
+        return Ok(());
+    };
+    match status {
+        RunStatus::Succeeded => {
+            sqlx::query(
+                "UPDATE ax_action_log
+                    SET sync_status = 'SYNCED',
+                        sync_flow_run_id = $2,
+                        sync_error = NULL
+                  WHERE tenant_id = $1 AND id = $3",
+            )
+            .bind(tenant_id)
+            .bind(run_id)
+            .bind(action_log_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|err| AppError::Database(format!("mark ax_action_log SYNCED: {err}")))?;
+        }
+        RunStatus::Failed | RunStatus::Canceled => {
+            let diag = error_message.map_or_else(
+                || {
+                    format!(
+                        "external sync flow run {run_id} ended with {}",
+                        status.as_str()
+                    )
+                },
+                String::from,
+            );
+            mark_action_sync_failed_tx(
+                tx,
+                tenant_id,
+                action_log_id,
+                Some(run_id),
+                &diag,
+                trigger_payload,
+            )
+            .await?;
+        }
+        RunStatus::Pending | RunStatus::Running | RunStatus::WaitingApproval => {
+            sqlx::query(
+                "UPDATE ax_action_log
+                    SET sync_status = 'PENDING_EXT_SYNC',
+                        sync_flow_run_id = $2,
+                        sync_error = NULL
+                  WHERE tenant_id = $1 AND id = $3",
+            )
+            .bind(tenant_id)
+            .bind(run_id)
+            .bind(action_log_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|err| {
+                AppError::Database(format!("bind ax_action_log sync_flow_run_id: {err}"))
+            })?;
+        }
+    }
+    Ok(())
 }
 
 async fn cleanup_orphan_credential_tx(
@@ -1517,6 +1653,15 @@ impl FlowRepository for PgStore {
             insert_pending_step_and_enqueue_tx(&mut tx, tenant_id, run.id, root_node_id, 1, None)
                 .await?;
         }
+        sync_action_log_on_run_status_tx(
+            &mut tx,
+            tenant_id,
+            &params.trigger_payload,
+            run.id,
+            run.status,
+            run.error_message.as_deref(),
+        )
+        .await?;
 
         tx.commit()
             .await
@@ -2217,6 +2362,14 @@ impl FlowRepository for PgStore {
         tenant_id: &str,
         input: NewActionLogInput,
     ) -> Result<(ActionLogRecord, bool), AppError> {
+        if let Some(id_str) = input.target.strip_prefix("__sync_fail__:")
+            && let Ok(action_log_id) = id_str.parse::<i64>()
+        {
+            return self
+                .apply_sync_fail_compensation(tenant_id, action_log_id, &input)
+                .await;
+        }
+
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
 
         let inserted_opt = sqlx::query(
@@ -2227,7 +2380,8 @@ impl FlowRepository for PgStore {
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
              ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
              RETURNING id, run_id, node_id, source_kind, action_kind,
-                       target, payload, status, idempotency_key, error_message, created_at",
+                       target, payload, status, idempotency_key, error_message,
+                       sync_status, sync_flow_run_id, sync_error, created_at",
         )
         .bind(tenant_id)
         .bind(input.run_id)
@@ -2253,7 +2407,8 @@ impl FlowRepository for PgStore {
 
         let existing_row = sqlx::query(
             "SELECT id, run_id, node_id, source_kind, action_kind,
-                    target, payload, status, idempotency_key, error_message, created_at
+                    target, payload, status, idempotency_key, error_message,
+                    sync_status, sync_flow_run_id, sync_error, created_at
                FROM ax_action_log
               WHERE idempotency_key = $1",
         )
@@ -2279,7 +2434,8 @@ impl FlowRepository for PgStore {
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
         let maybe_row = sqlx::query(
             "SELECT id, run_id, node_id, source_kind, action_kind,
-                    target, payload, status, idempotency_key, error_message, created_at
+                    target, payload, status, idempotency_key, error_message,
+                    sync_status, sync_flow_run_id, sync_error, created_at
                FROM ax_action_log
               WHERE idempotency_key = $1",
         )
@@ -2314,7 +2470,8 @@ impl FlowRepository for PgStore {
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
         let rows = sqlx::query(
             "SELECT id, run_id, node_id, source_kind, action_kind,
-                    target, payload, status, idempotency_key, error_message, created_at
+                    target, payload, status, idempotency_key, error_message,
+                    sync_status, sync_flow_run_id, sync_error, created_at
                FROM ax_action_log
               WHERE ($1::uuid IS NULL OR run_id = $1)
                 AND ($2::text IS NULL OR status = $2)
@@ -2506,6 +2663,306 @@ impl FlowRepository for PgStore {
         )
         .await
     }
+}
+
+impl PgStore {
+    async fn apply_sync_fail_compensation(
+        &self,
+        tenant_id: &str,
+        action_log_id: i64,
+        input: &NewActionLogInput,
+    ) -> Result<(ActionLogRecord, bool), AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let diag = input
+            .error_message
+            .as_deref()
+            .unwrap_or("external sync flow unavailable");
+        mark_action_sync_failed_tx(
+            &mut tx,
+            tenant_id,
+            action_log_id,
+            input.run_id,
+            diag,
+            &input.payload,
+        )
+        .await?;
+
+        let row_opt = sqlx::query(
+            "SELECT id, run_id, node_id, source_kind, action_kind,
+                    target, payload, status, idempotency_key, error_message,
+                    sync_status, sync_flow_run_id, sync_error, created_at
+               FROM ax_action_log
+              WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(action_log_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("fetch compensated ax_action_log: {err}")))?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit apply_sync_fail_compensation tx: {err}"))
+        })?;
+
+        let Some(row) = row_opt else {
+            return Err(AppError::NotFound("ACTION_LOG_NOT_FOUND"));
+        };
+        Ok((decode_action_log_record(&row)?, false))
+    }
+
+    async fn resolve_action_log_trigger_slug_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        tenant_id: &str,
+        rec: &ActionLogRecord,
+    ) -> Result<String, AppError> {
+        if let Some(slug) = rec
+            .payload
+            .get("trigger_flow_slug")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(String::from(slug));
+        }
+
+        let mut parts = rec.target.splitn(3, ':');
+        let (Some(type_name), Some(_node_key), Some(action_name)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(AppError::bad(
+                "ACTION_SYNC_NOT_APPLICABLE",
+                "action log has no bound trigger_flow_slug",
+            ));
+        };
+        let doc = crate::studio_repo::load_schema_doc_tx(tx, tenant_id, "main").await?;
+        doc.node_types
+            .iter()
+            .find(|n| n.name == type_name)
+            .and_then(|n| n.actions.iter().find(|a| a.name == action_name))
+            .and_then(|a| a.trigger_flow_slug.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .ok_or_else(|| {
+                AppError::bad(
+                    "ACTION_SYNC_NOT_APPLICABLE",
+                    "action spec has no bound trigger_flow_slug",
+                )
+            })
+    }
+
+    async fn lock_and_check_action_sync_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        tenant_id: &str,
+        action_log_id: i64,
+    ) -> Result<(ActionLogRecord, bool), AppError> {
+        let locked_row = sqlx::query(
+            "SELECT id, run_id, node_id, source_kind, action_kind,
+                    target, payload, status, idempotency_key, error_message,
+                    sync_status, sync_flow_run_id, sync_error, created_at
+               FROM ax_action_log
+              WHERE tenant_id = $1 AND id = $2
+              FOR UPDATE",
+        )
+        .bind(tenant_id)
+        .bind(action_log_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|err| AppError::Database(format!("lock ax_action_log for sync: {err}")))?
+        .ok_or(AppError::NotFound("ACTION_LOG_NOT_FOUND"))?;
+
+        let rec = decode_action_log_record(&locked_row)?;
+        if rec.sync_status == ActionSyncStatus::NotApplicable {
+            return Err(AppError::bad(
+                "ACTION_SYNC_NOT_APPLICABLE",
+                "action log does not declare external flow synchronization",
+            ));
+        }
+        if rec.sync_status == ActionSyncStatus::Synced {
+            return Ok((rec, true));
+        }
+        if rec.sync_status == ActionSyncStatus::PendingExtSync
+            && let Some(active_run_id) = rec.sync_flow_run_id
+        {
+            let run_st: Option<String> =
+                sqlx::query_scalar("SELECT status FROM ax_flow_runs WHERE id = $1")
+                    .bind(active_run_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(|err| {
+                        AppError::Database(format!("check active sync run status: {err}"))
+                    })?;
+            if matches!(run_st.as_deref(), Some("RUNNING" | "WAITING_APPROVAL")) {
+                return Ok((rec, true));
+            }
+        }
+        Ok((rec, false))
+    }
+
+    /// Dispatches or retries external `AxFlow` synchronization for `action_log_id` (`03-STEP43` §43.0).
+    ///
+    /// # Errors
+    /// Returns [`AppError::NotFound`] if `action_log_id` is missing in `tenant_id`,
+    /// [`AppError::BadRequest`] if the action has `sync_status == NOT_APPLICABLE`,
+    /// or [`AppError::Database`] on SQL failure.
+    pub async fn process_triggered_action_sync(
+        &self,
+        tenant_id: &str,
+        action_log_id: i64,
+        started_by: Option<Uuid>,
+    ) -> Result<ActionLogRecord, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let (rec, already_done) =
+            Self::lock_and_check_action_sync_tx(&mut tx, tenant_id, action_log_id).await?;
+        if already_done {
+            tx.commit().await.map_err(|err| {
+                AppError::Database(format!("commit idempotent action_log sync: {err}"))
+            })?;
+            return Ok(rec);
+        }
+
+        let slug = Self::resolve_action_log_trigger_slug_tx(&mut tx, tenant_id, &rec).await?;
+        let flow_dep = sqlx::query(
+            "SELECT f.id AS flow_id, d.version
+               FROM ax_flows f
+               JOIN ax_flow_deployments d
+                 ON d.flow_id = f.id AND d.environment = 'PROD'
+              WHERE f.tenant_id = $1
+                AND (f.slug = $2 OR f.name = $2)
+              ORDER BY CASE WHEN f.slug = $2 THEN 0 ELSE 1 END, f.created_at DESC
+              LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(&slug)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("lookup PROD sync flow deployment: {err}")))?;
+
+        let Some(dep_row) = flow_dep else {
+            let diag = format!("target trigger_flow_slug '{slug}' has no active PROD deployment");
+            mark_action_sync_failed_tx(
+                &mut tx,
+                tenant_id,
+                action_log_id,
+                None,
+                &diag,
+                &rec.payload,
+            )
+            .await?;
+            tx.commit().await.map_err(|err| {
+                AppError::Database(format!("commit missing deployment sync fail: {err}"))
+            })?;
+            return self
+                .get_action_log_by_id(tenant_id, action_log_id)
+                .await?
+                .ok_or(AppError::NotFound("ACTION_LOG_NOT_FOUND"));
+        };
+
+        let flow_id: Uuid = dep_row.get("flow_id");
+        let version: i32 = dep_row.get("version");
+        let prev_run_tag = rec
+            .sync_flow_run_id
+            .map_or_else(|| String::from("initial"), |u| u.to_string());
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("release pre-launch action_log lock: {err}"))
+        })?;
+
+        let trigger_payload = build_retry_sync_trigger_payload(action_log_id, &slug, &rec);
+        let (_run, _existing) = self
+            .start_flow_run(
+                tenant_id,
+                StartRunParams {
+                    flow_id,
+                    environment: Environment::Prod,
+                    explicit_version: Some(version),
+                    trigger_source: TriggerType::OutboxEvent,
+                    trigger_payload,
+                    idempotency_key: Some(format!(
+                        "action_sync_retry:{action_log_id}:{prev_run_tag}"
+                    )),
+                    started_by,
+                },
+            )
+            .await?;
+
+        self.get_action_log_by_id(tenant_id, action_log_id)
+            .await?
+            .ok_or(AppError::NotFound("ACTION_LOG_NOT_FOUND"))
+    }
+
+    /// Fetches a single `ActionLogRecord` by primary key `id` in `tenant_id` (`03-STEP43` §43.0).
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] if querying `ax_action_log` fails.
+    pub async fn get_action_log_by_id(
+        &self,
+        tenant_id: &str,
+        action_log_id: i64,
+    ) -> Result<Option<ActionLogRecord>, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let maybe_row = sqlx::query(
+            "SELECT id, run_id, node_id, source_kind, action_kind,
+                    target, payload, status, idempotency_key, error_message,
+                    sync_status, sync_flow_run_id, sync_error, created_at
+               FROM ax_action_log
+              WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(action_log_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("get ax_action_log by id failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit get_action_log_by_id tx failed: {err}"))
+        })?;
+        maybe_row.as_ref().map(decode_action_log_record).transpose()
+    }
+}
+
+fn build_retry_sync_trigger_payload(
+    action_log_id: i64,
+    slug: &str,
+    rec: &ActionLogRecord,
+) -> serde_json::Value {
+    let mut parts = rec.target.splitn(3, ':');
+    let fallback_type = parts.next().unwrap_or("");
+    let fallback_key = parts.next().unwrap_or("");
+    let fallback_action = parts.next().unwrap_or("");
+    let subgraph_slug = rec
+        .payload
+        .get("subgraph_slug")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("main");
+    let type_name = rec
+        .payload
+        .get("type_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(fallback_type);
+    let node_key = rec
+        .payload
+        .get("node_key")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(fallback_key);
+    let action_name = rec
+        .payload
+        .get("action_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(fallback_action);
+    let inputs = rec
+        .payload
+        .get("inputs")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    serde_json::json!({
+        "action_log_id": action_log_id,
+        "subgraph_slug": subgraph_slug,
+        "type_name": type_name,
+        "node_key": node_key,
+        "action_name": action_name,
+        "trigger_flow_slug": slug,
+        "inputs": inputs,
+    })
 }
 
 #[cfg(test)]

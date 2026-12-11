@@ -84,6 +84,10 @@ fn runs_and_hooks_router() -> Router<AppState> {
             post(decide_approval_handler),
         )
         .route("/axflow/actions", get(list_actions_handler))
+        .route(
+            "/axflow/actions/{id}/retry-sync",
+            post(retry_action_sync_handler),
+        )
 }
 
 pub(super) fn validate_page_limit(limit: Option<u32>) -> Result<(), AppError> {
@@ -825,6 +829,12 @@ async fn decide_approval_handler(
         match existing.source_kind {
             axpoint_domain::flow::ApprovalSourceKind::SimApply => {
                 principal.require(Permission::SimApply)?;
+                if req.decision == axpoint_domain::flow::ApprovalDecision::Approve {
+                    state
+                        .store
+                        .precheck_sim_approval_semantic_conflicts(&principal.tenant_id, id)
+                        .await?;
+                }
             }
             axpoint_domain::flow::ApprovalSourceKind::Grant => {
                 authorize_grant_approval_decision(&state, &principal, id).await?;
@@ -901,6 +911,44 @@ async fn list_actions_handler(
         .list_action_logs(&principal.tenant_id, query)
         .await?;
     Ok(Json(page))
+}
+
+async fn retry_action_sync_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    principal: AuthPrincipal,
+    ApiPath(id): ApiPath<i64>,
+) -> Result<Json<ActionLogRecord>, HttpError> {
+    principal.enforce_no_prod_mutation()?;
+    principal.require(Permission::FlowRun)?;
+    let actor = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    let updated = state
+        .store
+        .process_triggered_action_sync(&principal.tenant_id, id, actor)
+        .await?;
+
+    let client_ip = crate::routes::auth::extract_client_ip(&headers);
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: actor,
+        username: principal.username.clone(),
+        action: AuditAction::ActionSyncRetry,
+        resource_ref: format!("action_log:{id}"),
+        status_code: 200,
+        client_ip,
+        trace_id: current_trace_id(),
+        detail_json: serde_json::json!({
+            "action_log_id": id,
+            "sync_status": updated.sync_status.as_str(),
+            "sync_flow_run_id": updated.sync_flow_run_id,
+        }),
+        created_at: Utc::now(),
+    });
+    if let Err(err) = state.audit.flush().await {
+        tracing::warn!(error = %err, "retry_action_sync audit flush failed");
+    }
+
+    Ok(Json(updated))
 }
 
 impl axpoint_domain::ports::FlowCredentialUnsealPort for AppState {
