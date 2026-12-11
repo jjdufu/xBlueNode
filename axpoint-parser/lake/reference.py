@@ -12,11 +12,11 @@ from lake.catalog import (
     tenant_schema,
     tenant_schema_name,
 )
+from lake.evolve import duckdb_type_to_datatype
 from lake.writer import (
     _current_snapshot_id,
     _get_existing_lake_columns,
     _table_exists,
-    duckdb_type_to_datatype,
 )
 from parsers.profiler import profile_polars_df
 from schemas import (
@@ -61,16 +61,16 @@ _REGISTRY: dict[str, _ReferenceEntry] = {
         row_count=3435,
         tags=("reference", "builtin", "geo", "gb2260"),
         schema_overrides={
-            "admin_code": pl.Int64,
-            "prov_code": pl.Int64,
-            "city_code": pl.Int64,
-            "prov_name": pl.Utf8,
-            "city_name": pl.Utf8,
-            "county_name": pl.Utf8,
-            "full_name": pl.Utf8,
-            "level": pl.Utf8,
-            "region": pl.Utf8,
-            "is_municipality": pl.Int64,
+            "admin_code": pl.Int64(),
+            "prov_code": pl.Int64(),
+            "city_code": pl.Int64(),
+            "prov_name": pl.String(),
+            "city_name": pl.String(),
+            "county_name": pl.String(),
+            "full_name": pl.String(),
+            "level": pl.String(),
+            "region": pl.String(),
+            "is_municipality": pl.Int64(),
         },
         column_comments={
             "admin_code": "6位 GB/T 2260 行政区划代码（主键，关联 curCode）",
@@ -98,12 +98,12 @@ _REGISTRY: dict[str, _ReferenceEntry] = {
         row_count=29,
         tags=("reference", "builtin", "jtt808", "transport"),
         schema_overrides={
-            "bit_index": pl.Int64,
-            "bit_mask": pl.Int64,
-            "alarm_name": pl.Utf8,
-            "category": pl.Utf8,
-            "severity": pl.Utf8,
-            "description": pl.Utf8,
+            "bit_index": pl.Int64(),
+            "bit_mask": pl.Int64(),
+            "alarm_name": pl.String(),
+            "category": pl.String(),
+            "severity": pl.String(),
+            "description": pl.String(),
         },
         column_comments={
             "bit_index": "报警标志位序号（0-31）",

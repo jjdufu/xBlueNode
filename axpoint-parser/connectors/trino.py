@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -42,6 +43,18 @@ TRINO_SPEC = ConnectorSpecModel(
     supports_discover=True,
     image_tier="lite",
 )
+
+
+_TRINO_NUM_CURSOR_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+
+
+def _format_trino_cursor_literal(cursor_from: str) -> str:
+    cleaned = cursor_from.strip()
+    if not cleaned:
+        raise SidecarError(400, "INVALID_ARGUMENT", "Trino cursor_from must not be empty")
+    if _TRINO_NUM_CURSOR_RE.fullmatch(cleaned):
+        return cleaned
+    return "'" + cleaned.replace("'", "''") + "'"
 
 
 class TrinoConnector(BaseConnector):
@@ -213,14 +226,18 @@ class TrinoConnector(BaseConnector):
             schema=schema,
             table=table,
             custom_query=query,
+            columns=None,
+            mode="SNAPSHOT",
+            cursor_column=None,
+            has_cursor_from=False,
+            dialect="postgres",
             limit=min(max(limit, 1), 1000),
-            quote_char='"',
         )
         cols, rows = self._fetchall(sql)
         if not rows:
             return pa.table({})
         recs = [dict(zip(cols, r, strict=False)) for r in rows]
-        return records_to_arrow_table(recs)
+        return records_to_arrow_table(recs, column_order=cols)
 
     def read(
         self,
@@ -232,13 +249,24 @@ class TrinoConnector(BaseConnector):
         stream_offsets: dict[str, str] | None = None,
     ) -> Iterator[ReadBatch]:
         schema, table, query = extract_schema_and_table(ref, self._schema)
+        upper_mode = mode.upper()
+        eff_cursor_col = cursor_column if upper_mode in {"APPEND", "UPSERT"} else None
+        has_cur = eff_cursor_col is not None and cursor_from is not None
+        placeholder = (
+            _format_trino_cursor_literal(cursor_from)
+            if has_cur and cursor_from is not None
+            else ":cursor_from"
+        )
         sql = build_select_sql(
             schema=schema,
             table=table,
             custom_query=query,
-            cursor_column=cursor_column if mode.upper() == "APPEND" else None,
-            cursor_from=cursor_from if mode.upper() == "APPEND" else None,
-            quote_char='"',
+            columns=None,
+            mode=upper_mode,
+            cursor_column=eff_cursor_col,
+            has_cursor_from=has_cur,
+            dialect="postgres",
+            param_placeholder=placeholder,
         )
         step = max(batch_rows, 1)
         buf: list[dict[str, Any]] = []

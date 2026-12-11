@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +31,7 @@ from lake.catalog import (
     tenant_schema,
     tenant_schema_name,
 )
+from lake.decompose import synthesize_geo_line_merge
 from lake.evolve import (
     apply_ddl_evolution_to_table,
     datatype_to_duckdb_sql,
@@ -131,6 +132,35 @@ def _build_projection_select(
     return target_col_idents, select_sql
 
 
+def _load_existing_geo_points(
+    con: duckdb.DuckDBPyConnection,
+    full_tbl: str,
+    existing_col_names: set[str],
+    work_df: pl.DataFrame,
+    geo_cfg: dict[str, Any],
+) -> pl.DataFrame | None:
+    entity_key = str(geo_cfg.get("entity_key") or "").strip()
+    ts_col = str(geo_cfg.get("ts_column") or "").strip()
+    lng_col = str(geo_cfg.get("lng_column") or "").strip()
+    lat_col = str(geo_cfg.get("lat_column") or "").strip()
+    req_cols = (entity_key, ts_col, lng_col, lat_col)
+    if not all(c and c in existing_col_names and c in work_df.columns for c in req_cols):
+        return None
+    ek_vals = [v for v in work_df[entity_key].drop_nulls().unique().to_list() if v is not None]
+    if not ek_vals or len(ek_vals) > 2_000:
+        return None
+    q_cols = ", ".join(quote_lake_col(c) for c in req_cols)
+    q_ek = quote_lake_col(entity_key)
+    placeholders = ", ".join("?" for _ in ek_vals)
+    pt_rows = con.execute(
+        f"SELECT {q_cols} FROM {full_tbl} WHERE {q_ek} IN ({placeholders}) LIMIT 100000",
+        ek_vals,
+    ).fetchall()
+    if not pt_rows:
+        return None
+    return pl.DataFrame(pt_rows, schema=list(req_cols), orient="row")
+
+
 def _write_df_to_ducklake(
     *,
     tenant_id: str,
@@ -148,6 +178,7 @@ def _write_df_to_ducklake(
     rows_read: int,
     observed_cursor_to: str | None,
     stream_offsets: dict[str, str],
+    geo_line_merge: dict[str, Any] | None = None,
     timezone_str: str = "Asia/Shanghai",
     data_root: Path | None = None,
     catalog_dsn: str | None = None,
@@ -170,6 +201,20 @@ def _write_df_to_ducklake(
     # 1. Deduplicate _ax_msg_id within incoming batch for stream/webhook idempotency
     if has_msg_id and work_df.height > 0:
         work_df = work_df.unique(subset=["_ax_msg_id"], keep="first", maintain_order=True)
+
+    existing_geo_pts: pl.DataFrame | None = None
+    if geo_line_merge is not None and work_df.height > 0 and sync_mode in {"APPEND", "UPSERT"}:
+        with lake_connection(data_root=data_root, catalog_dsn=catalog_dsn) as pre_con:
+            if _table_exists(pre_con, s_raw, valid_table):
+                ex_names = {c[0] for c in _get_existing_lake_columns(pre_con, s_raw, valid_table)}
+                existing_geo_pts = _load_existing_geo_points(
+                    pre_con, full_tbl, ex_names, work_df, geo_line_merge
+                )
+
+    if geo_line_merge is not None and work_df.height > 0:
+        work_df = synthesize_geo_line_merge(
+            work_df, geo_line_merge, existing_points_df=existing_geo_pts
+        )
 
     # 2. Deduplicate UPSERT batch by primary_key (keep latest row)
     if sync_mode == "UPSERT" and work_df.height > 0:
@@ -213,7 +258,11 @@ def _write_df_to_ducklake(
             ]
 
         # If APPEND / UPSERT produced 0 rows from source, evaluate ROW_COUNT_MIN if any, else no-op
-        if work_df.height == 0 and sync_mode in {"APPEND", "UPSERT"} and exists:
+        if (
+            work_df.height == 0
+            and sync_mode in {"APPEND", "UPSERT"}
+            and (exists or not effective_expected)
+        ):
             q_rep = evaluate_quality(user_df, quality_rules)
             if q_rep.blocked:
                 if raise_on_quality_block:
@@ -225,6 +274,7 @@ def _write_df_to_ducklake(
                     rows_read=rows_read,
                     rows_written=0,
                     rows_deleted=0,
+                    total_rows=0 if not exists else None,
                     cursor_to=observed_cursor_to,
                     stream_offsets=stream_offsets,
                     snapshot_id=_current_snapshot_id(con),
@@ -237,6 +287,7 @@ def _write_df_to_ducklake(
                 rows_read=rows_read,
                 rows_written=0,
                 rows_deleted=0,
+                total_rows=0 if not exists else None,
                 cursor_to=observed_cursor_to,
                 stream_offsets=stream_offsets,
                 snapshot_id=_current_snapshot_id(con),
@@ -305,7 +356,7 @@ def _write_df_to_ducklake(
 
         con.execute("BEGIN")
         try:
-            if sync_mode == "SNAPSHOT" or not exists:
+            if sync_mode == "SNAPSHOT" or not exists or not effective_expected:
                 if exists:
                     con.execute(f"DROP TABLE {full_tbl}")
                 if active_work_df.height == 0 and not resolved_schema:
@@ -537,6 +588,7 @@ def apply_cdc_events(
     quality_rules: Sequence[QualityRule],
     events: Sequence[CdcChangeEvent],
     cdc_slot_meta: dict[str, Any],
+    geo_line_merge: dict[str, Any] | None = None,
     timezone_str: str = "Asia/Shanghai",
     data_root: Path | None = None,
     catalog_dsn: str | None = None,
@@ -578,6 +630,8 @@ def apply_cdc_events(
         arrow_tbl = records_to_arrow_table(active_records)
         active_df = pl.from_arrow(arrow_tbl)
         assert isinstance(active_df, pl.DataFrame)
+        if geo_line_merge is not None and active_df.height > 0:
+            active_df = synthesize_geo_line_merge(active_df, geo_line_merge)
     else:
         active_df = pl.DataFrame()
 
@@ -624,10 +678,15 @@ def apply_cdc_events(
                 quality=evaluate_quality(user_df, quality_rules),
             )
 
+        if not user_cols:
+            incoming_profiles = list(effective_expected)
+
         schema_change, resolved_schema = evaluate_schema_evolution(
             effective_expected, incoming_profiles, schema_policy
         )
-        quality_report = evaluate_quality(user_df, quality_rules)
+        quality_report = (
+            evaluate_quality(user_df, quality_rules) if user_cols else QualityReport()
+        )
         if quality_report.blocked:
             if raise_on_quality_block:
                 raise SidecarError(422, "QUALITY_BLOCKED", "LOG_CDC quality block rule failed")
@@ -975,47 +1034,71 @@ def sync_dataset(
         enabled_pack=req.enabled_pack,
     )
 
-    if req.sync_mode == "LOG_CDC":
+    eff_geo_cfg = req.geo_line_merge
+    if eff_geo_cfg is None:
+        ref_geo = req.source_ref.get("geo_line_merge")
+        if isinstance(ref_geo, dict):
+            eff_geo_cfg = ref_geo
+
+    if req.sync_mode in {"LOG_CDC", "SNAPSHOT_PK_DIFF"}:
+        advance_cb: Callable[[], dict[str, Any]] | None = None
         try:
-            if isinstance(connector, (PostgresConnector, MySqlConnector)):
+            if isinstance(connector, PostgresConnector):
+                peeked = connector.peek_cdc(
+                    req.source_ref,
+                    list(req.primary_key),
+                    dict(req.cdc_slot_meta),
+                    batch_rows=req.batch_rows,
+                    sync_mode=req.sync_mode,
+                )
+                cdc_events = peeked.events
+                next_meta = peeked.cdc_slot_meta
+                advance_cb = peeked.advance_callback
+            elif isinstance(connector, MySqlConnector):
                 cdc_events, next_meta = connector.read_cdc(
                     req.source_ref,
                     list(req.primary_key),
                     dict(req.cdc_slot_meta),
                     batch_rows=req.batch_rows,
+                    sync_mode=req.sync_mode,
                 )
             else:
                 raise SidecarError(
                     400,
                     "INVALID_ARGUMENT",
-                    f"connector {req.connector_type} does not support LOG_CDC mode",
+                    f"connector {req.connector_type} does not support {req.sync_mode} mode",
                 )
+
+            cdc_res = apply_cdc_events(
+                tenant_id=valid_tenant,
+                dataset_id=req.dataset_id,
+                batch_id=req.batch_id,
+                lake_table=req.lake_table,
+                primary_key=req.primary_key,
+                schema_policy=req.schema_policy,
+                expected_schema=req.expected_schema,
+                quality_rules=req.quality_rules,
+                events=cdc_events,
+                cdc_slot_meta=next_meta,
+                geo_line_merge=eff_geo_cfg,
+                timezone_str=timezone_str,
+                data_root=data_root,
+                catalog_dsn=catalog_dsn,
+                raise_on_quality_block=raise_on_quality_block,
+            )
+            if not cdc_res.quality.blocked and advance_cb is not None:
+                advanced_meta = advance_cb()
+                cdc_res = cdc_res.model_copy(update={"cdc_slot_meta": advanced_meta})
+            return cdc_res
         finally:
             connector.close()
-
-        return apply_cdc_events(
-            tenant_id=valid_tenant,
-            dataset_id=req.dataset_id,
-            batch_id=req.batch_id,
-            lake_table=req.lake_table,
-            primary_key=req.primary_key,
-            schema_policy=req.schema_policy,
-            expected_schema=req.expected_schema,
-            quality_rules=req.quality_rules,
-            events=cdc_events,
-            cdc_slot_meta=next_meta,
-            timezone_str=timezone_str,
-            data_root=data_root,
-            catalog_dsn=catalog_dsn,
-            raise_on_quality_block=raise_on_quality_block,
-        )
 
     batches: list[pa.RecordBatch] = []
     max_cursor_to: str | None = None
     merged_offsets: dict[str, str] = dict(req.stream_offsets)
     rows_read = 0
     spill_threshold = 100_000
-    can_spill = req.sync_mode in {"SNAPSHOT", "APPEND"}
+    can_spill = req.sync_mode in {"SNAPSHOT", "APPEND"} and eff_geo_cfg is None
     spill_path: Path | None = None
     spill_writer: pq.ParquetWriter | None = None
 
@@ -1118,6 +1201,7 @@ def sync_dataset(
         rows_read=rows_read,
         observed_cursor_to=max_cursor_to,
         stream_offsets=merged_offsets,
+        geo_line_merge=eff_geo_cfg,
         timezone_str=timezone_str,
         data_root=data_root,
         catalog_dsn=catalog_dsn,

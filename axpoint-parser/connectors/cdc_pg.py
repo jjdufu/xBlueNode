@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 import struct
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -18,7 +18,9 @@ from security import SidecarError, quote_sql_ident
 
 CdcOp = Literal["I", "U", "D"]
 
+SNAPSHOT_PK_DIFF_MAX_ROWS = 200_000
 STRICT_ASCII_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
+_PG_LSN_RE = re.compile(r"^[0-9A-Fa-f]{1,8}/[0-9A-Fa-f]{1,8}$")
 _TEST_DECODING_RE = re.compile(
     r"^table\s+(?:(?P<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?P<table>[A-Za-z_][A-Za-z0-9_$]*):\s+"
     r"(?P<verb>INSERT|UPDATE|DELETE):\s*(?P<cols>.*)$"
@@ -37,6 +39,17 @@ class CdcChangeEvent:
     pk: dict[str, Any]
     row_after: dict[str, Any] | None
     lsn: str | None = None
+
+
+@dataclass(frozen=True)
+class PgCdcPeekResult:
+    """Two-phase PostgreSQL CDC batch carrying a post-DuckLake-commit slot advance callback."""
+
+    events: list[CdcChangeEvent]
+    cdc_slot_meta: dict[str, Any]
+    pending_advance_lsn: str | None = None
+    slot_name: str | None = None
+    advance_callback: Callable[[], dict[str, Any]] | None = None
 
 
 def validate_cdc_ident(ident: str) -> str:
@@ -368,6 +381,316 @@ def _lsn_to_int(lsn: str | None) -> int:
         return -1
 
 
+def validate_pg_lsn(lsn: str) -> str:
+    """Validate PostgreSQL LSN literal format (HEX/HEX) prior to pg_lsn cast."""
+    cleaned = lsn.strip()
+    if not cleaned or not _PG_LSN_RE.fullmatch(cleaned):
+        raise SidecarError(400, "INVALID_ARGUMENT", f"invalid PostgreSQL LSN literal: {lsn!r}")
+    return cleaned
+
+
+def advance_postgres_slot(
+    engine: Engine,
+    *,
+    slot_name: str,
+    confirmed_lsn: str,
+    base_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Advance logical replication slot ONLY after DuckLake commit succeeds and record lag_bytes."""
+    valid_slot = validate_cdc_ident(slot_name)
+    valid_lsn = validate_pg_lsn(confirmed_lsn)
+
+    with engine.connect() as conn:
+        conn.execute(
+            text("SELECT pg_replication_slot_advance(:slot, CAST(:lsn AS pg_lsn))"),
+            {"slot": valid_slot, "lsn": valid_lsn},
+        )
+        lag_row = conn.execute(
+            text(
+                "SELECT plugin, confirmed_flush_lsn::text, "
+                "CASE WHEN pg_is_in_recovery() THEN 0 "
+                "ELSE GREATEST(pg_wal_lsn_diff(pg_current_wal_lsn(), "
+                "COALESCE(confirmed_flush_lsn, restart_lsn, pg_current_wal_lsn()))::bigint, 0) "
+                "END AS lag_bytes "
+                "FROM pg_replication_slots "
+                "WHERE slot_name = :slot AND slot_type = 'logical' LIMIT 1"
+            ),
+            {"slot": valid_slot},
+        ).fetchone()
+        commit_fn = getattr(conn, "commit", None)
+        if callable(commit_fn):
+            try:
+                commit_fn()
+            except Exception:
+                pass
+
+    flushed_lsn = (
+        str(lag_row[1]).strip() if lag_row and len(lag_row) > 1 and lag_row[1] else valid_lsn
+    )
+    lag_bytes = int(lag_row[2]) if lag_row and len(lag_row) > 2 and lag_row[2] is not None else 0
+
+    meta = dict(base_meta or {})
+    meta.pop("pending_lsn", None)
+    meta.update(
+        {
+            "mode": "pg_logical_slot",
+            "slot_name": valid_slot,
+            "confirmed_lsn": flushed_lsn,
+            "confirmed_flush_lsn": flushed_lsn,
+            "last_lsn": flushed_lsn,
+            "lag_bytes": lag_bytes,
+            "replication_lag_bytes": lag_bytes,
+            "slot_advanced": True,
+        }
+    )
+    return meta
+
+
+def read_postgres_pk_diff(
+    engine: Engine,
+    *,
+    schema: str | None,
+    table: str,
+    primary_key: Sequence[str],
+    cdc_slot_meta: dict[str, Any],
+    max_rows: int = SNAPSHOT_PK_DIFF_MAX_ROWS,
+) -> tuple[list[CdcChangeEvent], dict[str, Any]]:
+    """Explicit opt-in SNAPSHOT_PK_DIFF reader strictly bounded to <= 200,000 rows."""
+    if not primary_key:
+        raise SidecarError(
+            400, "INVALID_ARGUMENT", "SNAPSHOT_PK_DIFF requires non-empty primary_key"
+        )
+    valid_schema = validate_cdc_ident(schema or "public")
+    valid_table = validate_cdc_ident(table)
+    pk_cols = [validate_cdc_ident(pk) for pk in primary_key]
+    hard_cap = min(max(max_rows, 1), SNAPSHOT_PK_DIFF_MAX_ROWS)
+    probe_limit = hard_cap + 1
+
+    q_schema = quote_sql_ident(valid_schema, dialect="postgres")
+    q_table = quote_sql_ident(valid_table, dialect="postgres")
+    order_pks = ", ".join(quote_sql_ident(pk, dialect="postgres") for pk in pk_cols)
+
+    with engine.connect() as conn:
+        cnt_row = conn.execute(
+            text(
+                f"SELECT count(*) FROM (SELECT 1 FROM {q_schema}.{q_table} LIMIT :lim) AS _ax_cnt"
+            ),
+            {"lim": probe_limit},
+        ).fetchone()
+        probed_count = int(cnt_row[0]) if cnt_row and cnt_row[0] is not None else 0
+        if probed_count > hard_cap:
+            raise SidecarError(
+                422,
+                "SNAPSHOT_PK_DIFF_LIMIT_EXCEEDED",
+                f"table {valid_schema}.{valid_table} exceeds SNAPSHOT_PK_DIFF limit of "
+                f"{hard_cap} rows; configure a logical replication slot with LOG_CDC instead",
+            )
+
+        res = conn.execute(
+            text(f"SELECT * FROM {q_schema}.{q_table} ORDER BY {order_pks} LIMIT :lim"),
+            {"lim": probe_limit},
+        )
+        col_names = list(res.keys())
+        rows = [dict(zip(col_names, r, strict=False)) for r in res.fetchall()]
+        if len(rows) > hard_cap:
+            raise SidecarError(
+                422,
+                "SNAPSHOT_PK_DIFF_LIMIT_EXCEEDED",
+                f"table {valid_schema}.{valid_table} exceeds SNAPSHOT_PK_DIFF limit of "
+                f"{hard_cap} rows; configure a logical replication slot with LOG_CDC instead",
+            )
+
+        cur_lsn = "0/0"
+        try:
+            cur_lsn_row = conn.execute(
+                text(
+                    "SELECT CASE WHEN pg_is_in_recovery() "
+                    "THEN pg_last_wal_replay_lsn()::text "
+                    "ELSE pg_current_wal_lsn()::text END"
+                )
+            ).fetchone()
+            if cur_lsn_row and cur_lsn_row[0]:
+                cur_lsn = str(cur_lsn_row[0])
+        except Exception:
+            pass
+
+    return compute_pk_digest_diff(
+        rows,
+        pk_cols,
+        cdc_slot_meta,
+        mode_tag="pg_snapshot_pk_diff",
+        extra_meta={"last_lsn": cur_lsn, "row_cap": hard_cap},
+    )
+
+
+def peek_postgres_cdc(
+    engine: Engine,
+    *,
+    schema: str | None,
+    table: str,
+    primary_key: Sequence[str],
+    cdc_slot_meta: dict[str, Any],
+    batch_rows: int = 50_000,
+    sync_mode: str = "LOG_CDC",
+) -> PgCdcPeekResult:
+    """Peek PostgreSQL logical replication slot changes without advancing LSN until commit."""
+    upper_mode = sync_mode.strip().upper()
+    if upper_mode == "SNAPSHOT_PK_DIFF":
+        diff_events, diff_meta = read_postgres_pk_diff(
+            engine,
+            schema=schema,
+            table=table,
+            primary_key=primary_key,
+            cdc_slot_meta=cdc_slot_meta,
+        )
+        return PgCdcPeekResult(events=diff_events, cdc_slot_meta=diff_meta)
+
+    if not primary_key:
+        raise SidecarError(400, "INVALID_ARGUMENT", "LOG_CDC requires non-empty primary_key")
+    valid_schema = validate_cdc_ident(schema or "public")
+    valid_table = validate_cdc_ident(table)
+    pk_cols = [validate_cdc_ident(pk) for pk in primary_key]
+    capped = max(min(batch_rows, 500_000), 1)
+
+    slot_name = str(cdc_slot_meta.get("slot_name") or "").strip()
+    if not slot_name or not STRICT_ASCII_IDENT_RE.fullmatch(slot_name):
+        raise SidecarError(
+            422,
+            "CDC_SLOT_UNAVAILABLE",
+            "PostgreSQL LOG_CDC requires a valid logical replication 'slot_name' in "
+            "cdc_slot_meta; create a logical slot or switch sync_mode to SNAPSHOT_PK_DIFF",
+        )
+
+    with engine.connect() as conn:
+        wal_row = conn.execute(text("SHOW wal_level")).fetchone()
+        wal_level = str(wal_row[0]).strip().lower() if wal_row and wal_row[0] else "replica"
+        if wal_level != "logical":
+            raise SidecarError(
+                422,
+                "CDC_SLOT_UNAVAILABLE",
+                f"PostgreSQL wal_level is {wal_level!r} (requires 'logical'); enable "
+                "wal_level=logical and create a logical slot, or switch to SNAPSHOT_PK_DIFF",
+            )
+
+        slot_row = conn.execute(
+            text(
+                "SELECT plugin, confirmed_flush_lsn::text, "
+                "CASE WHEN pg_is_in_recovery() THEN 0 "
+                "ELSE GREATEST(pg_wal_lsn_diff(pg_current_wal_lsn(), "
+                "COALESCE(confirmed_flush_lsn, restart_lsn, pg_current_wal_lsn()))::bigint, 0) "
+                "END AS lag_bytes "
+                "FROM pg_replication_slots "
+                "WHERE slot_name = :slot AND slot_type = 'logical' LIMIT 1"
+            ),
+            {"slot": slot_name},
+        ).fetchone()
+        if slot_row is None:
+            raise SidecarError(
+                422,
+                "CDC_SLOT_UNAVAILABLE",
+                f"PostgreSQL logical replication slot {slot_name!r} does not exist; create it "
+                "with pg_create_logical_replication_slot or switch sync_mode to SNAPSHOT_PK_DIFF",
+            )
+
+        confirmed_flush_lsn = (
+            str(slot_row[1]).strip() if len(slot_row) > 1 and slot_row[1] else None
+        )
+        lag_bytes = (
+            int(slot_row[2]) if len(slot_row) > 2 and slot_row[2] is not None else 0
+        )
+        baseline_lsn = (
+            str(cdc_slot_meta.get("confirmed_lsn") or cdc_slot_meta.get("last_lsn") or "").strip()
+            or confirmed_flush_lsn
+        )
+        baseline_lsn_num = _lsn_to_int(baseline_lsn)
+
+        try:
+            slot_rows = conn.execute(
+                text(
+                    "SELECT lsn::text, data "
+                    "FROM pg_logical_slot_peek_changes(:slot, NULL, :lim)"
+                ),
+                {"slot": slot_name, "lim": capped},
+            ).fetchall()
+        except SidecarError:
+            raise
+        except Exception as exc:
+            raise SidecarError(
+                422,
+                "CDC_SLOT_UNAVAILABLE",
+                f"unable to peek PostgreSQL logical slot {slot_name!r}: {exc}",
+            ) from exc
+
+    events: list[CdcChangeEvent] = []
+    pending_lsn: str | None = None
+    binary_frames: list[bytes] = []
+
+    for lsn_str_raw, data_raw in slot_rows:
+        lsn_str = str(lsn_str_raw).strip()
+        lsn_num = _lsn_to_int(lsn_str)
+        if baseline_lsn_num >= 0 and 0 <= lsn_num <= baseline_lsn_num:
+            continue
+        pending_lsn = lsn_str
+        if isinstance(data_raw, (bytes, bytearray, memoryview)):
+            binary_frames.append(bytes(data_raw))
+            continue
+        text_payload = str(data_raw or "")
+        if text_payload.lstrip().startswith("{"):
+            events.extend(
+                parse_wal2json_payload(
+                    text_payload, pk_cols, valid_schema, valid_table, lsn=lsn_str
+                )
+            )
+        else:
+            parsed = parse_test_decoding_line(
+                text_payload, pk_cols, valid_schema, valid_table, lsn=lsn_str
+            )
+            if parsed is not None:
+                events.append(parsed)
+
+    if binary_frames:
+        events.extend(decode_pgoutput_messages(binary_frames, pk_cols, valid_schema, valid_table))
+
+    next_meta = dict(cdc_slot_meta)
+    next_meta.update(
+        {
+            "mode": "pg_logical_slot",
+            "wal_level": wal_level,
+            "slot_name": slot_name,
+            "confirmed_lsn": confirmed_flush_lsn or baseline_lsn,
+            "confirmed_flush_lsn": confirmed_flush_lsn or baseline_lsn,
+            "last_lsn": baseline_lsn,
+            "lag_bytes": lag_bytes,
+            "replication_lag_bytes": lag_bytes,
+            "slot_advanced": False,
+        }
+    )
+    if pending_lsn is not None:
+        next_meta["pending_lsn"] = pending_lsn
+
+    advance_cb: Callable[[], dict[str, Any]] | None = None
+    if pending_lsn is not None:
+        target_lsn = pending_lsn
+
+        def _advance() -> dict[str, Any]:
+            return advance_postgres_slot(
+                engine,
+                slot_name=slot_name,
+                confirmed_lsn=target_lsn,
+                base_meta=next_meta,
+            )
+
+        advance_cb = _advance
+
+    return PgCdcPeekResult(
+        events=events,
+        cdc_slot_meta=next_meta,
+        pending_advance_lsn=pending_lsn,
+        slot_name=slot_name,
+        advance_callback=advance_cb,
+    )
+
+
 def read_postgres_cdc(
     engine: Engine,
     *,
@@ -376,93 +699,16 @@ def read_postgres_cdc(
     primary_key: Sequence[str],
     cdc_slot_meta: dict[str, Any],
     batch_rows: int = 50_000,
+    sync_mode: str = "LOG_CDC",
 ) -> tuple[list[CdcChangeEvent], dict[str, Any]]:
-    """Read bounded PostgreSQL LOG_CDC changes via logical slot peek or read-only PK digest diff."""
-    if not primary_key:
-        raise SidecarError(400, "INVALID_ARGUMENT", "LOG_CDC requires non-empty primary_key")
-    valid_schema = validate_cdc_ident(schema or "public")
-    valid_table = validate_cdc_ident(table)
-    pk_cols = [validate_cdc_ident(pk) for pk in primary_key]
-    capped = max(min(batch_rows, 500_000), 1)
-
-    with engine.connect() as conn:
-        wal_row = conn.execute(text("SHOW wal_level")).fetchone()
-        wal_level = str(wal_row[0]).strip().lower() if wal_row and wal_row[0] else "replica"
-        slot_name = str(cdc_slot_meta.get("slot_name") or "").strip()
-
-        if wal_level == "logical" and slot_name and STRICT_ASCII_IDENT_RE.fullmatch(slot_name):
-            slot_exists = conn.execute(
-                text(
-                    "SELECT plugin FROM pg_replication_slots "
-                    "WHERE slot_name = :slot AND slot_type = 'logical' LIMIT 1"
-                ),
-                {"slot": slot_name},
-            ).fetchone()
-            if slot_exists is not None:
-                last_lsn = str(cdc_slot_meta.get("last_lsn") or "").strip() or None
-                last_lsn_num = _lsn_to_int(last_lsn)
-                slot_rows = conn.execute(
-                    text(
-                        "SELECT lsn::text, data "
-                        "FROM pg_logical_slot_peek_changes(:slot, NULL, :lim)"
-                    ),
-                    {"slot": slot_name, "lim": capped},
-                ).fetchall()
-
-                events: list[CdcChangeEvent] = []
-                max_lsn = last_lsn
-                for lsn_str_raw, data_raw in slot_rows:
-                    lsn_str = str(lsn_str_raw)
-                    if last_lsn_num >= 0 and _lsn_to_int(lsn_str) <= last_lsn_num:
-                        continue
-                    max_lsn = lsn_str
-                    text_payload = str(data_raw or "")
-                    if text_payload.lstrip().startswith("{"):
-                        events.extend(
-                            parse_wal2json_payload(
-                                text_payload, pk_cols, valid_schema, valid_table, lsn=lsn_str
-                            )
-                        )
-                    else:
-                        parsed = parse_test_decoding_line(
-                            text_payload, pk_cols, valid_schema, valid_table, lsn=lsn_str
-                        )
-                        if parsed is not None:
-                            events.append(parsed)
-
-                next_meta = dict(cdc_slot_meta)
-                next_meta.update(
-                    {
-                        "mode": "pg_logical_slot",
-                        "wal_level": wal_level,
-                        "slot_name": slot_name,
-                        "last_lsn": max_lsn,
-                    }
-                )
-                return events, next_meta
-
-        q_schema = quote_sql_ident(valid_schema, dialect="postgres")
-        q_table = quote_sql_ident(valid_table, dialect="postgres")
-        order_pks = ", ".join(quote_sql_ident(pk, dialect="postgres") for pk in pk_cols)
-        res = conn.execute(
-            text(f"SELECT * FROM {q_schema}.{q_table} ORDER BY {order_pks} LIMIT :lim"),
-            {"lim": capped},
-        )
-        col_names = list(res.keys())
-        rows = [dict(zip(col_names, r, strict=False)) for r in res.fetchall()]
-        cur_lsn_row = conn.execute(
-            text(
-                "SELECT CASE WHEN pg_is_in_recovery() "
-                "THEN pg_last_wal_replay_lsn()::text "
-                "ELSE pg_current_wal_lsn()::text END"
-            )
-        ).fetchone()
-        cur_lsn = str(cur_lsn_row[0]) if cur_lsn_row and cur_lsn_row[0] else "0/0"
-
-    return compute_pk_digest_diff(
-        rows,
-        pk_cols,
-        cdc_slot_meta,
-        mode_tag="pg_wal_pk_diff",
-        extra_meta={"wal_level": wal_level, "last_lsn": cur_lsn},
+    """Read bounded PostgreSQL CDC events (strict logical slot under LOG_CDC)."""
+    peeked = peek_postgres_cdc(
+        engine,
+        schema=schema,
+        table=table,
+        primary_key=primary_key,
+        cdc_slot_meta=cdc_slot_meta,
+        batch_rows=batch_rows,
+        sync_mode=sync_mode,
     )
+    return peeked.events, peeked.cdc_slot_meta

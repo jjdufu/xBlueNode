@@ -15,8 +15,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from charts import render_chart_bytes, shutdown_chart_pool
 from connectors.base import arrow_table_to_preview
+from connectors.mqtt_stream import shutdown_mqtt_subscriber_pool
 from connectors.registry import create_connector, list_connector_specs
 from exporters import export_document, normalize_export_format
+from lake.decompose import preview_wide_table_decomposition
 from lake.maintenance import run_maintenance
 from lake.reference import install_reference_dataset, list_reference_catalog
 from lake.writer import (
@@ -39,6 +41,8 @@ from schemas import (
     ConnectorActionRequest,
     ConnectorPreviewRequest,
     ConnectorSpecModel,
+    DecomposePreviewRequest,
+    DecomposePreviewResponse,
     DiscoveredObject,
     DropLakeTableRequest,
     InstallReferenceRequest,
@@ -103,6 +107,7 @@ _STATUS_ERROR_CODES: dict[int, str] = {
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     yield
+    await asyncio.to_thread(shutdown_mqtt_subscriber_pool)
     await asyncio.to_thread(shutdown_chart_pool)
 
 
@@ -478,6 +483,23 @@ async def post_reference_install(request: Request, req: InstallReferenceRequest)
 async def post_lake_preview(request: Request, req: LakePreviewRequest) -> PreviewResponse:
     tz = _header_timezone(request)
     return preview_lake(req, timezone_str=tz)
+
+
+@app.post("/lake/decompose_preview", response_model=DecomposePreviewResponse)
+async def post_lake_decompose_preview(
+    request: Request, req: DecomposePreviewRequest
+) -> DecomposePreviewResponse:
+    raw_hdr_tenant = request.headers.get("x-axpoint-tenant", "").strip()
+    body_tenant = validate_tenant_id(req.tenant_id)
+    if raw_hdr_tenant:
+        hdr_tenant = validate_tenant_id(raw_hdr_tenant)
+        if hdr_tenant != body_tenant:
+            raise SidecarError(
+                403,
+                "PERMISSION_DENIED",
+                "x-axpoint-tenant header does not match request tenant_id",
+            )
+    return await asyncio.to_thread(preview_wide_table_decomposition, req)
 
 
 @app.get("/lake/snapshots", response_model=list[LakeSnapshotInfo])

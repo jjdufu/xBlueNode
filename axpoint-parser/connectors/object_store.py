@@ -9,12 +9,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import orjson
 import pyarrow as pa
+import pyarrow.csv as pa_csv
 import pyarrow.parquet as pq
 
-from connectors.base import BaseConnector, ReadBatch
+from connectors.base import BaseConnector, ReadBatch, records_to_arrow_table
 from parsers.base import ParseContext
 from parsers.engine import parse_unified
+from parsers.json_parser import flatten_json_records
 from parsers.registry import resolve_parser
 from schemas import ConnectorSpecModel, DiscoveredObject
 from security import (
@@ -79,6 +82,175 @@ SFTP_SPEC = ConnectorSpecModel(
 )
 
 
+def _append_source_col(rb: pa.RecordBatch, source_label: str) -> pa.RecordBatch:
+    if "_source_file" in rb.schema.names:
+        return rb
+    src_arr = pa.array([source_label] * rb.num_rows, type=pa.string())
+    return rb.append_column("_source_file", src_arr)
+
+
+class _ReadableStreamAdapter(io.RawIOBase):
+    """Wrap any StreamingBody / file-like object with .read(n) into an io.RawIOBase."""
+
+    def __init__(self, inner: Any) -> None:
+        super().__init__()
+        self._inner = inner
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: Any) -> int:
+        mv = memoryview(b).cast("B")
+        if len(mv) == 0:
+            return 0
+        chunk = self._inner.read(len(mv))
+        if not chunk:
+            return 0
+        data = bytes(chunk)
+        n = len(data)
+        mv[:n] = data
+        return n
+
+
+def _ensure_buffered_reader(stream: Any) -> io.BufferedReader | io.BytesIO:
+    if isinstance(stream, (io.BytesIO, io.BufferedReader)):
+        return stream
+    if isinstance(stream, io.RawIOBase):
+        return io.BufferedReader(stream, buffer_size=1024 * 1024)
+    return io.BufferedReader(_ReadableStreamAdapter(stream), buffer_size=1024 * 1024)
+
+
+def _is_seekable_stream(stream: Any) -> bool:
+    if isinstance(stream, io.BytesIO):
+        return True
+    if not (callable(getattr(stream, "seek", None)) and callable(getattr(stream, "tell", None))):
+        return False
+    seekable_fn = getattr(stream, "seekable", None)
+    if callable(seekable_fn):
+        try:
+            return bool(seekable_fn())
+        except Exception:
+            return False
+    return True
+
+
+def iter_stream_batches(
+    stream: Any,
+    filename: str,
+    *,
+    source_label: str,
+    tenant_id: str,
+    batch_rows: int = 50_000,
+) -> Iterator[pa.RecordBatch]:
+    """Stream Parquet/CSV/TSV/NDJSON directly from S3/HDFS streams without disk temp files."""
+    step = max(batch_rows, 1)
+    suffix = Path(filename).suffix.lower()
+
+    if suffix in {".parquet", ".pq"}:
+        if _is_seekable_stream(stream):
+            pf = pq.ParquetFile(stream)
+            for rb in pf.iter_batches(batch_size=step):
+                if rb.num_rows > 0:
+                    yield _append_source_col(rb, source_label)
+            return
+
+        with tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024, mode="w+b") as spool:
+            while True:
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                spool.write(bytes(chunk))
+            spool.seek(0)
+            pa_file = pa.PythonFile(spool, mode="r")
+            pf = pq.ParquetFile(pa_file)
+            for rb in pf.iter_batches(batch_size=step):
+                if rb.num_rows > 0:
+                    yield _append_source_col(rb, source_label)
+        return
+
+    if suffix in {".csv", ".tsv"}:
+        delim = "\t" if suffix == ".tsv" else ","
+        buf_reader = _ensure_buffered_reader(stream)
+        block_sz = max(min(step * 256, 16 * 1024 * 1024), 1024 * 1024)
+        csv_reader = pa_csv.open_csv(
+            buf_reader,
+            read_options=pa_csv.ReadOptions(block_size=block_sz),
+            parse_options=pa_csv.ParseOptions(delimiter=delim),
+        )
+        pending: list[pa.RecordBatch] = []
+        pending_rows = 0
+        for rb in csv_reader:
+            if rb.num_rows == 0:
+                continue
+            pending.append(rb)
+            pending_rows += rb.num_rows
+            while pending_rows >= step:
+                combined = pa.Table.from_batches(pending)
+                head_tbl = combined.slice(0, step)
+                tail_tbl = combined.slice(step)
+                for out_rb in head_tbl.to_batches(max_chunksize=step):
+                    if out_rb.num_rows > 0:
+                        yield _append_source_col(out_rb, source_label)
+                pending = tail_tbl.to_batches(max_chunksize=step) if tail_tbl.num_rows > 0 else []
+                pending_rows = tail_tbl.num_rows
+        if pending_rows > 0 and pending:
+            combined = pa.Table.from_batches(pending)
+            for out_rb in combined.to_batches(max_chunksize=step):
+                if out_rb.num_rows > 0:
+                    yield _append_source_col(out_rb, source_label)
+        return
+
+    if suffix in {".jsonl", ".ndjson"}:
+        buf_reader = _ensure_buffered_reader(stream)
+        rec_buf: list[dict[str, Any]] = []
+        while True:
+            raw_line = buf_reader.readline()
+            if not raw_line:
+                break
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            parsed = orjson.loads(stripped)
+            if isinstance(parsed, dict):
+                rec_buf.append(parsed)
+            elif isinstance(parsed, list):
+                rec_buf.extend(x for x in parsed if isinstance(x, dict))
+            if len(rec_buf) >= step:
+                flat = flatten_json_records(rec_buf[:step], json_explode="NONE")
+                rows = [
+                    dict(zip(flat.main_columns, r, strict=False)) for r in flat.main_rows
+                ]
+                tbl = records_to_arrow_table(rows, column_order=flat.main_columns)
+                for out_rb in tbl.to_batches(max_chunksize=step):
+                    if out_rb.num_rows > 0:
+                        yield _append_source_col(out_rb, source_label)
+                del rec_buf[:step]
+        if rec_buf:
+            flat = flatten_json_records(rec_buf, json_explode="NONE")
+            rows = [dict(zip(flat.main_columns, r, strict=False)) for r in flat.main_rows]
+            tbl = records_to_arrow_table(rows, column_order=flat.main_columns)
+            for out_rb in tbl.to_batches(max_chunksize=step):
+                if out_rb.num_rows > 0:
+                    yield _append_source_col(out_rb, source_label)
+        return
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        local_f = Path(tmp_dir) / Path(filename).name
+        with local_f.open("wb") as out_fh:
+            while True:
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                out_fh.write(bytes(chunk))
+        yield from iter_local_file_batches(
+            local_f,
+            filename,
+            source_label=source_label,
+            tenant_id=tenant_id,
+            batch_rows=step,
+        )
+
+
 def iter_local_file_batches(
     local_path: Path,
     filename: str,
@@ -91,17 +263,11 @@ def iter_local_file_batches(
     step = max(batch_rows, 1)
     suffix = Path(filename).suffix.lower()
 
-    def _with_source_col(rb: pa.RecordBatch) -> pa.RecordBatch:
-        if "_source_file" in rb.schema.names:
-            return rb
-        src_arr = pa.array([source_label] * rb.num_rows, type=pa.string())
-        return rb.append_column("_source_file", src_arr)
-
     if suffix in {".parquet", ".pq"}:
         pf = pq.ParquetFile(local_path)
         for rb in pf.iter_batches(batch_size=step):
             if rb.num_rows > 0:
-                yield _with_source_col(rb)
+                yield _append_source_col(rb, source_label)
         return
 
     with tempfile.TemporaryDirectory() as tmp_stage_str:
@@ -134,7 +300,7 @@ def iter_local_file_batches(
         pf = pq.ParquetFile(staged_pq)
         for rb in pf.iter_batches(batch_size=step):
             if rb.num_rows > 0:
-                yield _with_source_col(rb)
+                yield _append_source_col(rb, source_label)
 
 
 def _bytes_to_arrow_via_parser(filename: str, content: bytes, tenant_id: str) -> pa.Table:
@@ -185,9 +351,10 @@ class FileUploadConnector(BaseConnector):
         if not staging_path:
             return
         pq_file = resolve_path_under_root(staging_path, data_root=get_data_root())
-        tbl = pq.read_table(pq_file)
-        for rb in tbl.to_batches(max_chunksize=max(batch_rows, 1)):
-            yield ReadBatch(batch=rb)
+        pf = pq.ParquetFile(pq_file)
+        for rb in pf.iter_batches(batch_size=max(batch_rows, 1)):
+            if rb.num_rows > 0:
+                yield ReadBatch(batch=rb)
 
 
 class S3Connector(BaseConnector):
@@ -313,13 +480,11 @@ class S3Connector(BaseConnector):
         full_key, _tok = files[0]
         capped = min(max(limit, 1), 1000)
         fname = Path(full_key).name
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            local_f = Path(tmp_dir) / fname
-            self._download_to_temp(fs, full_key, local_f)
+        with fs.open(full_key, "rb") as remote_stream:
             collected: list[pa.RecordBatch] = []
             got = 0
-            for rb in iter_local_file_batches(
-                local_f,
+            for rb in iter_stream_batches(
+                remote_stream,
                 fname,
                 source_label=full_key,
                 tenant_id=self.tenant_id,
@@ -346,11 +511,9 @@ class S3Connector(BaseConnector):
         fs = self._get_fs()
         for full_key, cursor_tok in files:
             fname = Path(full_key).name
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                local_f = Path(tmp_dir) / fname
-                self._download_to_temp(fs, full_key, local_f)
-                for rb in iter_local_file_batches(
-                    local_f,
+            with fs.open(full_key, "rb") as remote_stream:
+                for rb in iter_stream_batches(
+                    remote_stream,
                     fname,
                     source_label=full_key,
                     tenant_id=self.tenant_id,

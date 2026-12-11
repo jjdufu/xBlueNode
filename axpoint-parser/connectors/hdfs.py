@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import fnmatch
-import tempfile
+import io
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urljoin
@@ -11,9 +12,38 @@ import httpx
 import pyarrow as pa
 
 from connectors.base import BaseConnector, ReadBatch
-from connectors.object_store import iter_local_file_batches
+from connectors.object_store import iter_stream_batches
 from schemas import ConnectorSpecModel, DiscoveredObject
 from security import SidecarError, check_outbound_url
+
+
+class _ByteChunkRawStream(io.RawIOBase):
+    """Adapt an httpx streaming byte iterator into an io.RawIOBase reader."""
+
+    def __init__(self, chunks: Iterator[bytes]) -> None:
+        super().__init__()
+        self._chunks = chunks
+        self._leftover = memoryview(b"")
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: Any) -> int:
+        mv = memoryview(b).cast("B")
+        target_len = len(mv)
+        if target_len == 0:
+            return 0
+        while len(self._leftover) == 0:
+            try:
+                nxt = next(self._chunks)
+            except StopIteration:
+                return 0
+            if nxt:
+                self._leftover = memoryview(nxt)
+        take = min(target_len, len(self._leftover))
+        mv[:take] = self._leftover[:take]
+        self._leftover = self._leftover[take:]
+        return take
 
 HDFS_SPEC = ConnectorSpecModel(
     connector_type="HDFS",
@@ -204,7 +234,8 @@ class HdfsConnector(BaseConnector):
         matched.sort(key=lambda item: item[1])
         return matched
 
-    def _stream_download(self, hdfs_path: str, dst: Path) -> None:
+    @contextmanager
+    def _open_webhdfs_stream(self, hdfs_path: str) -> Iterator[io.RawIOBase]:
         url = self._webhdfs_url(hdfs_path, "OPEN")
         client = self._get_client()
         for _hop in range(5):
@@ -226,10 +257,7 @@ class HdfsConnector(BaseConnector):
                         "CONNECTOR_QUERY_FAILED",
                         f"WebHDFS OPEN {hdfs_path!r} failed with HTTP {resp.status_code}",
                     )
-                with dst.open("wb") as out:
-                    for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
-                        if chunk:
-                            out.write(chunk)
+                yield _ByteChunkRawStream(resp.iter_bytes(chunk_size=1024 * 1024))
                 return
         raise SidecarError(
             422, "CONNECTOR_QUERY_FAILED", "WebHDFS OPEN exceeded redirect hop limit"
@@ -242,13 +270,11 @@ class HdfsConnector(BaseConnector):
         full_path, _tok = files[0]
         capped = min(max(limit, 1), 1000)
         fname = Path(full_path).name
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            local_f = Path(tmp_dir) / fname
-            self._stream_download(full_path, local_f)
+        with self._open_webhdfs_stream(full_path) as hdfs_stream:
             collected: list[pa.RecordBatch] = []
             got = 0
-            for rb in iter_local_file_batches(
-                local_f,
+            for rb in iter_stream_batches(
+                hdfs_stream,
                 fname,
                 source_label=full_path,
                 tenant_id=self.tenant_id,
@@ -274,11 +300,9 @@ class HdfsConnector(BaseConnector):
         files = self._iter_matching_files(ref, mode, cursor_from)
         for full_path, cursor_tok in files:
             fname = Path(full_path).name
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                local_f = Path(tmp_dir) / fname
-                self._stream_download(full_path, local_f)
-                for rb in iter_local_file_batches(
-                    local_f,
+            with self._open_webhdfs_stream(full_path) as hdfs_stream:
+                for rb in iter_stream_batches(
+                    hdfs_stream,
                     fname,
                     source_label=full_path,
                     tenant_id=self.tenant_id,

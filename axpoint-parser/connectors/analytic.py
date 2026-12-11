@@ -357,13 +357,26 @@ class DorisConnector(SqlAlchemyFamilyConnector):
     ) -> Iterator[ReadBatch]:
         if self.config.get("flight_port"):
             schema, table, query = extract_schema_and_table(ref, self.default_schema_name)
+            upper_mode = mode.upper()
+            eff_cur_col = cursor_column if upper_mode in {"APPEND", "UPSERT"} else None
+            has_cur = eff_cur_col is not None and cursor_from is not None
+            cur_lit = ":cursor_from"
+            if has_cur and cursor_from is not None:
+                cleaned_c = cursor_from.strip()
+                if cleaned_c.lstrip("-").replace(".", "", 1).isdigit():
+                    cur_lit = cleaned_c
+                else:
+                    cur_lit = "'" + cleaned_c.replace("'", "''") + "'"
             sql = build_select_sql(
                 schema=schema,
                 table=table,
                 custom_query=query,
-                cursor_column=cursor_column if mode.upper() == "APPEND" else None,
-                cursor_from=cursor_from if mode.upper() == "APPEND" else None,
-                quote_char="`",
+                columns=None,
+                mode=upper_mode,
+                cursor_column=eff_cur_col,
+                has_cursor_from=has_cur,
+                dialect="mysql",
+                param_placeholder=cur_lit,
             )
             flight_iter = self._try_flight_sql_batches(sql, batch_rows)
             if flight_iter is not None:

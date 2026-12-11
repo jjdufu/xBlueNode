@@ -394,52 +394,161 @@ class RedisConnector(BaseConnector):
             )
         return objects
 
-    def _read_pattern(
-        self, pattern: str, cursor_from: str | None, max_items: int | None = None
-    ) -> list[dict[str, Any]]:
-        cli = self._get_client()
-        records: list[dict[str, Any]] = []
-        for key in cli.scan_iter(match=pattern, count=1000):
-            k_str = str(key)
-            k_type = cli.type(k_str)
-            if k_type == "hash":
-                h = cli.hgetall(k_str)
-                records.append({"_key": k_str, **h})
-            elif k_type == "stream":
-                min_id = f"({cursor_from}" if cursor_from else "-"
-                entries = cli.xrange(k_str, min=min_id, max="+", count=max_items or 10_000)
-                for entry_id, fields in entries:
-                    records.append({"_key": k_str, "_id": str(entry_id), **fields})
-            elif k_type == "string":
-                raw = cli.get(k_str)
-                if isinstance(raw, str) and raw.startswith("{"):
-                    try:
-                        parsed = orjson.loads(raw)
-                        if isinstance(parsed, dict):
-                            records.append({"_key": k_str, **parsed})
-                            continue
-                    except orjson.JSONDecodeError:
-                        pass
-                records.append({"_key": k_str, "value": raw})
-            elif k_type == "list":
-                vals = cli.lrange(k_str, 0, (max_items or 1000) - 1)
-                for idx, v in enumerate(vals):
-                    records.append({"_key": k_str, "index": idx, "value": v})
-            elif k_type == "set":
-                for m in cli.smembers(k_str):
-                    records.append({"_key": k_str, "member": m})
-            elif k_type == "zset":
-                for member, score in cli.zrange(k_str, 0, -1, withscores=True):
-                    records.append({"_key": k_str, "member": member, "score": float(score)})
+    @staticmethod
+    def _unpack_redis_value(k_str: str, k_type: str, raw_val: Any) -> list[dict[str, Any]]:
+        if k_type == "hash" and isinstance(raw_val, dict):
+            return [{"_key": k_str, **raw_val}]
+        if k_type == "stream" and isinstance(raw_val, list):
+            return [
+                {
+                    "_key": k_str,
+                    "_id": str(entry_id),
+                    **(fields if isinstance(fields, dict) else {}),
+                }
+                for entry_id, fields in raw_val
+            ]
+        if k_type == "string":
+            if isinstance(raw_val, str) and raw_val.startswith("{"):
+                try:
+                    parsed = orjson.loads(raw_val)
+                    if isinstance(parsed, dict):
+                        return [{"_key": k_str, **parsed}]
+                except orjson.JSONDecodeError:
+                    pass
+            return [{"_key": k_str, "value": raw_val}]
+        if k_type == "list" and isinstance(raw_val, list):
+            return [{"_key": k_str, "index": idx, "value": v} for idx, v in enumerate(raw_val)]
+        if k_type == "set" and isinstance(raw_val, (set, list, tuple)):
+            return [{"_key": k_str, "member": m} for m in sorted(raw_val, key=str)]
+        if k_type == "zset" and isinstance(raw_val, list):
+            return [
+                {"_key": k_str, "member": member, "score": float(score)}
+                for member, score in raw_val
+            ]
+        return []
 
-            if max_items is not None and len(records) >= max_items:
-                return records[:max_items]
-        return records
+    def _iter_pattern_chunks(
+        self,
+        pattern: str,
+        *,
+        cursor_from: str | None,
+        batch_rows: int = 50_000,
+        max_items: int | None = None,
+    ) -> Iterator[list[dict[str, Any]]]:
+        cli = self._get_client()
+        step = max(batch_rows, 1)
+        if max_items is not None:
+            step = min(step, max(max_items, 1))
+        scan_batch = min(max(step, 200), 2_000)
+        buf: list[dict[str, Any]] = []
+        emitted = 0
+
+        has_scan_pipeline = callable(getattr(cli, "scan", None)) and callable(
+            getattr(cli, "pipeline", None)
+        )
+        if has_scan_pipeline:
+            scan_cursor: int | str = 0
+            while True:
+                scan_cursor, raw_keys = cli.scan(
+                    cursor=scan_cursor, match=pattern, count=scan_batch
+                )
+                keys = [str(k) for k in (raw_keys or ())]
+                if keys:
+                    type_pipe = cli.pipeline(transaction=False)
+                    for k_str in keys:
+                        type_pipe.type(k_str)
+                    k_types = [str(t) for t in type_pipe.execute()]
+
+                    val_pipe = cli.pipeline(transaction=False)
+                    queued_pairs: list[tuple[str, str]] = []
+                    for k_str, k_type in zip(keys, k_types, strict=False):
+                        if k_type == "hash":
+                            val_pipe.hgetall(k_str)
+                            queued_pairs.append((k_str, k_type))
+                        elif k_type == "stream":
+                            min_id = f"({cursor_from}" if cursor_from else "-"
+                            val_pipe.xrange(k_str, min=min_id, max="+", count=max_items or 10_000)
+                            queued_pairs.append((k_str, k_type))
+                        elif k_type == "string":
+                            val_pipe.get(k_str)
+                            queued_pairs.append((k_str, k_type))
+                        elif k_type == "list":
+                            val_pipe.lrange(k_str, 0, (max_items or 1_000) - 1)
+                            queued_pairs.append((k_str, k_type))
+                        elif k_type == "set":
+                            val_pipe.smembers(k_str)
+                            queued_pairs.append((k_str, k_type))
+                        elif k_type == "zset":
+                            val_pipe.zrange(k_str, 0, -1, withscores=True)
+                            queued_pairs.append((k_str, k_type))
+
+                    if queued_pairs:
+                        raw_vals = val_pipe.execute()
+                        for (k_str, k_type), raw_val in zip(queued_pairs, raw_vals, strict=False):
+                            buf.extend(self._unpack_redis_value(k_str, k_type, raw_val))
+
+                    while len(buf) >= step:
+                        chunk = buf[:step]
+                        del buf[:step]
+                        if max_items is not None and emitted + len(chunk) >= max_items:
+                            take = max_items - emitted
+                            if take > 0:
+                                yield chunk[:take]
+                            return
+                        emitted += len(chunk)
+                        yield chunk
+
+                if str(scan_cursor) == "0" or scan_cursor == 0:
+                    break
+        else:
+            for key in cli.scan_iter(match=pattern, count=scan_batch):
+                k_str = str(key)
+                k_type = str(cli.type(k_str))
+                raw_single: Any = None
+                if k_type == "hash":
+                    raw_single = cli.hgetall(k_str)
+                elif k_type == "stream":
+                    min_id = f"({cursor_from}" if cursor_from else "-"
+                    raw_single = cli.xrange(k_str, min=min_id, max="+", count=max_items or 10_000)
+                elif k_type == "string":
+                    raw_single = cli.get(k_str)
+                elif k_type == "list":
+                    raw_single = cli.lrange(k_str, 0, (max_items or 1_000) - 1)
+                elif k_type == "set":
+                    raw_single = cli.smembers(k_str)
+                elif k_type == "zset":
+                    raw_single = cli.zrange(k_str, 0, -1, withscores=True)
+                buf.extend(self._unpack_redis_value(k_str, k_type, raw_single))
+                while len(buf) >= step:
+                    chunk = buf[:step]
+                    del buf[:step]
+                    if max_items is not None and emitted + len(chunk) >= max_items:
+                        take = max_items - emitted
+                        if take > 0:
+                            yield chunk[:take]
+                        return
+                    emitted += len(chunk)
+                    yield chunk
+
+        if buf:
+            if max_items is not None and emitted + len(buf) > max_items:
+                take = max(max_items - emitted, 0)
+                if take > 0:
+                    yield buf[:take]
+            else:
+                yield buf
 
     def preview(self, ref: dict[str, Any], limit: int) -> pa.Table:
         pattern = str(ref.get("pattern") or "*")
-        recs = self._read_pattern(pattern, cursor_from=None, max_items=min(max(limit, 1), 1000))
-        return _flatten_docs_to_arrow(recs)
+        capped = min(max(limit, 1), 1000)
+        recs: list[dict[str, Any]] = []
+        for chunk in self._iter_pattern_chunks(
+            pattern, cursor_from=None, batch_rows=capped, max_items=capped
+        ):
+            recs.extend(chunk)
+            if len(recs) >= capped:
+                break
+        return _flatten_docs_to_arrow(recs[:capped])
 
     def read(
         self,
@@ -451,19 +560,22 @@ class RedisConnector(BaseConnector):
         stream_offsets: dict[str, str] | None = None,
     ) -> Iterator[ReadBatch]:
         pattern = str(ref.get("pattern") or "*")
-        recs = self._read_pattern(
-            pattern, cursor_from=cursor_from if mode.upper() == "APPEND" else None
-        )
-        if not recs:
-            return
-        tbl = _flatten_docs_to_arrow(recs)
-        max_c = (
-            format_cursor_value(recs[-1].get(cursor_column))
-            if cursor_column and recs[-1].get(cursor_column) is not None
-            else None
-        )
-        for rb in tbl.to_batches(max_chunksize=max(batch_rows, 1)):
-            yield ReadBatch(batch=rb, cursor_to=max_c)
+        step = max(batch_rows, 1)
+        eff_cursor = cursor_from if mode.upper() == "APPEND" else None
+        for chunk in self._iter_pattern_chunks(
+            pattern, cursor_from=eff_cursor, batch_rows=step
+        ):
+            if not chunk:
+                continue
+            tbl = _flatten_docs_to_arrow(chunk)
+            max_c = (
+                format_cursor_value(chunk[-1].get(cursor_column))
+                if cursor_column and chunk[-1].get(cursor_column) is not None
+                else None
+            )
+            for rb in tbl.to_batches(max_chunksize=step):
+                if rb.num_rows > 0:
+                    yield ReadBatch(batch=rb, cursor_to=max_c)
 
     def close(self) -> None:
         if self._client is not None:

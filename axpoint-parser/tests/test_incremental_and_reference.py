@@ -212,7 +212,7 @@ def test_install_cn_admin_divisions_reference(tmp_path: Path) -> None:
         data_root=tmp_path,
         catalog_dsn="",
     )
-    assert res.total_rows >= 3400
+    assert res.total_rows is not None and res.total_rows >= 3400
     assert all(c.pii_category == "NONE" for c in res.columns_schema)
     col_names = {c.name for c in res.columns_schema}
     expected_cols = {
