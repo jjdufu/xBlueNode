@@ -71,7 +71,7 @@
 
 ### `AxHub` 数据接入、同步与资产目录（`/api/axhub/*`，Step 02）
 
-- `GET /api/axhub/connector-types`（`DATA_READ`）：返回 33 种 `ConnectorType` 规格卡片（含受控扩展源 `EXTENSION_FEED`；当租户未启用对应扩展包或 `AXPOINT_ALLOWED_PACKS` 不放行时，Core 与 Sidecar 双重拦截 `EXTENSION_FEED` 并返回 `403 PACK_DISABLED`，Step 02 / Step 37）。
+- `GET /api/axhub/connector-types`（`DATA_READ`）：返回 35 种 `ConnectorType` 规格卡片（含 `HDFS`、`TRINO` 及受控扩展源 `EXTENSION_FEED`；当租户未启用对应扩展包或 `AXPOINT_ALLOWED_PACKS` 不放行时，Core 与 Sidecar 双重拦截 `EXTENSION_FEED` 并返回 `403 PACK_DISABLED`，Step 02 / Step 37）。
 - `GET /api/axhub/connections` / `POST /api/axhub/connections`（`DATA_READ` / `DATA_ADMIN`）：列表或创建连接；秘密字段拆分加密存入 `ds_credentials`，响应仅返回 `secret_fields_set`（永不回显秘密）。
 - `GET /api/axhub/connections/{id}` / `PATCH /api/axhub/connections/{id}` / `DELETE /api/axhub/connections/{id}`（`DATA_READ` / `DATA_ADMIN`）：读取、增量更新或删除连接（存在关联数据集时返回 `409`）。
 - `POST /api/axhub/connections/{id}/test` / `GET /api/axhub/connections/{id}/discover`（`DATA_ADMIN`）：连接测试（返回 `{ok, message, latency_ms}`）与远端对象发现（返回 `DiscoveredObject[]`）。
@@ -84,7 +84,8 @@
 - `GET /api/axhub/datasets/{id}/columns` / `PUT /api/axhub/datasets/{id}/columns/{column}`（`DATA_READ` / `DATA_ADMIN`）：列级目录元数据与人工 PII 确认。
 - `GET /api/axhub/datasets/{id}/quality-rules` / `POST /api/axhub/datasets/{id}/quality-rules` / `DELETE /api/axhub/quality-rules/{rule_id}`（`DATA_READ` / `DATA_ADMIN`）：数据质量规则管理。
 - `GET /api/axhub/datasets/{id}/lineage`（`DATA_READ`）：上下游资产血缘图（`?depth=3`）。
-- `POST /api/axhub/uploads` / `GET /api/axhub/uploads/{id}`（`DATA_SYNC` / `DATA_READ`）：统一文件上传（SHA-256 去重、`PARSE_FILE` 双轨入知识库与入湖）。
+- `POST /api/axhub/uploads` / `POST /api/axhub/uploads/preview` / `GET /api/axhub/uploads/{id}`（`DATA_SYNC` / `DATA_READ`）：统一流式文件上传（SHA-256 去重、`PARSE_FILE` 双轨入知识库与入湖，`>= 50 MiB` 或结构化文件默认跳过知识库入图）与解析预览；配套大文件分片上传接口 `POST /api/axhub/uploads/init`、`PUT /api/axhub/uploads/sessions/{id}/parts/{part}`（`1..=10000`，单分片 `1..=64 MiB`）、`POST /api/axhub/uploads/sessions/{id}/complete` 与 `DELETE /api/axhub/uploads/sessions/{id}`（`DATA_SYNC`）。
+- `GET /api/axhub/reference-datasets`（`DATA_READ`）/ `POST /api/axhub/reference-datasets/{key}/install`（`DATA_SYNC`）：列出并一键灌入内置标准参考维表（行政区划字典与标准告警码表）。
 - `POST /api/axhub/webhooks` / `GET /api/axhub/webhooks` / `DELETE /api/axhub/webhooks/{id}`（`DATA_ADMIN`）：Webhook 创建（一次性返回随机秘密）、列表与删除。
 - `POST /api/axhub/webhooks/{tenant_id}/{slug}/ingest`（外部入口，`HMAC_SHA256` 或 `Bearer` 签名校验）：幂等写入 `ds_webhook_buffer`（新投递 `202`，重复 `delivery_id` 返回 `200`）。
 - `GET /api/axhub/catalog/search` / `GET /api/axhub/glossary` / `POST /api/axhub/glossary` / `DELETE /api/axhub/glossary/{id}`（`DATA_READ` / `DATA_ADMIN`）：全文与同义词扩展资产目录检索及业务术语表管理。
@@ -119,7 +120,8 @@
 - `POST /api/analytics/ask` / `POST /api/analytics/ask/{turn_id}/feedback` / `GET /api/analytics/ask/sessions/{session_id}`（`DATA_READ`）：智能问数管线（第 0 阶段认证指标与领域对象槽位确定性编译、FTS+向量模式链接、`sql_guard` + 法定 `JOIN` 守卫 + `EXPLAIN` 自修复、数值逐字核验摘要、零依据确定性拒答、图表建议、多轮会话与少样本反馈），`context` 支持 `{dataset_ids, doc_ids, doc_title_prefix?, subgraph_slug?, endpoint_slugs, filters, drill_path, dashboard_id?}` 显式作用域硬隔离（越权目标返回 `403`），返回接地元数据 `{grounding_mode, verified_numbers, verified_citations, abstained, slot_payload?}`（Step 04 / Step 16 / Step 20）。
 - `POST /api/analytics/grounding-eval/run`（`GUARD_ADMIN` 或 `OPS_ADMIN`）/ `GET /api/analytics/grounding-eval/runs?limit=20`（`DATA_READ`）：执行内置 50 例云/端双轨（`CLOUD` + `LOCAL_7B`）反幻觉对抗基准并持久化或查询历史评测记录 `an_grounding_eval_runs`（Step 16）。
 - `GET /api/analytics/score-models?model_key=&maturity=&limit=&cursor=` / `GET /api/analytics/score-models/{id}`（`DATA_READ`）、`POST /api/analytics/score-models`（`DATA_ADMIN` → `201 ScoreModelRecord`，强制 `embargo_steps >= horizon_steps` 且初始落 `PROPOSED` 草稿态）与 `POST /api/analytics/score-models/{id}/promote`（`DATA_ADMIN` → `200 PromoteScoreModelResponse`，拦截 `BUILDER` 令牌，单事务原子晋升为 `CONFIRMED` 并记录 `SCORE_MODEL_PROMOTE` 审计，Step 37 / Step 38）。
-- `POST /api/analytics/transform/draft` / `PATCH /api/analytics/transform/{id}` / `POST /api/analytics/transform/{id}/apply` / `POST /api/analytics/transform/{id}/discard`（`DATA_SYNC`）：自然语言 → `SELECT` 变换草案 → 100 行脱敏预览 → 确认物化为 `DERIVED_VIEW` 派生数据集并级联同步。
+- `POST /api/analytics/transform/draft` / `PATCH /api/analytics/transform/{id}` / `POST /api/analytics/transform/{id}/apply` / `POST /api/analytics/transform/{id}/discard`（`DATA_SYNC`）：自然语言 → `SELECT` 变换草案 → 100 行脱敏预览 → 确认物化为 `DERIVED_VIEW` 派生数据集（支持 `SNAPSHOT | APPEND | UPSERT` 水位线增量物化与 `schedule_cron` 定时同步）。
+- `GET /api/analytics/data-apis` / `GET /api/analytics/data-apis/{id}` / `GET /api/analytics/data-apis/{id}/calls` / `POST /api/analytics/data-apis/{id}/test`（`DATA_READ`）与 `POST /api/analytics/data-apis` / `PATCH /api/analytics/data-apis/{id}` / `DELETE /api/analytics/data-apis/{id}`（`DATA_SYNC`）：管理原生参数化 Data API、在线调测与调用计量流水；运行时消费入口 `GET|POST /api/data-api/{tenant_id}/{slug}` 与 `GET /api/data-api/{tenant_id}/{slug}/openapi`（`DATA_READ`）继承调用方 `AxGuard` 行列脱敏并支持 `json | csv | geojson` 输出与 RPM 限流。
 - `GET /api/analytics/history`（`DATA_READ` 看本人，`DATA_ADMIN` 看全租户）：SQL/透视/指标/问数/变换执行历史分页查询。
 - `POST /api/chat/query`（`DATA_READ`）：支持 `session_id?`、`mode?: "AUTO"|"DOC"|"DATA"` 与会话级显式作用域 `scope?: ChatQueryScope {dataset_ids, doc_ids, doc_title_prefix?, subgraph_slug?, endpoint_slugs}`（五路超图召回在 SQL 层按 `doc_ids` 与转义 `doc_title_prefix` 过滤，`TenantCatalog` 与认证指标按 `dataset_ids` 硬裁剪，越权目标返回 `403`），覆盖 `DOC`（`[文N]` 段落引用越界剥离与零召回 `ABSTAINED` 拒答）、`DATA`、`HYBRID`（`[文N]` + `[表]` 双重核验合成）与 `related_nodes` 业务节点关联返回，附带 `{grounding_mode, verified_numbers, verified_citations, abstained, slot_payload?, applied_scope?}`（Step 04 / Step 16 / Step 20）。
 
@@ -279,12 +281,13 @@
 ### `POST /parse`
 `multipart/form-data`（字段 `file`），仅返回文本轨轻量结果 `ParseResponse {title, markdown, engine}`（不写 Parquet 暂存文件）。
 
-### `POST /parse/unified`（Step 01）
-`multipart/form-data`（`file`、`log_format?`、`json_explode?`、`ocr?`），返回 `UnifiedParseResponse {parse_id, title, source_format, engine, sha256, markdown, tables, warnings}`，表格轨 Parquet 暂存文件写入 `${AXPOINT_DATA_ROOT}/tenants/<tenant_id>/staging/<parse_id>/`。
+### `POST /parse/unified` / `POST /parse/unified_by_path` / `POST /parse/preview`（Step 01）
+`multipart/form-data` 或基于数据根目录相对路径解析（含 `Parquet` 零重编码直通暂存），返回 `UnifiedParseResponse {parse_id, title, source_format, engine, sha256, markdown, tables, warnings}`，表格轨 Parquet 暂存文件写入 `${AXPOINT_DATA_ROOT}/tenants/<tenant_id>/staging/<parse_id>/`。
 
 ### 连接器与 DuckLake 内部接口（Step 02 & Step 04）
 
-- `GET /connectors/types`：返回 32 个 `ConnectorSpecModel[]`。
+- `GET /connectors/types`：返回 34 个 Sidecar `ConnectorSpecModel[]`。
+- `GET /reference/catalog` / `POST /reference/install`：查询内置参考维表目录并写入当前租户 `DuckLake`。
 - `POST /connectors/test`：测试连接并返回 `TestResult {ok, message, latency_ms}`。
 - `POST /connectors/discover`：发现远端对象并返回 `DiscoveredObject[]`。
 - `POST /connectors/preview`：抽样预览远端对象（PII 样例脱敏）。

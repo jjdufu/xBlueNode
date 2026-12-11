@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import base64
+import os
+import subprocess
+import tempfile
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import clickhouse_connect
@@ -99,6 +104,7 @@ HIVE_SPEC = ConnectorSpecModel(
             "username": {"type": "string"},
             "auth": {"type": "string", "default": "NONE"},
             "kerberos_service_name": {"type": "string"},
+            "kerberos_principal": {"type": "string"},
         },
     },
     secret_fields=["password", "keytab_b64"],
@@ -297,6 +303,87 @@ class DorisConnector(SqlAlchemyFamilyConnector):
             tenant_id=tenant_id,
         )
 
+    def _try_flight_sql_batches(
+        self, sql: str, batch_rows: int
+    ) -> Iterator[pa.RecordBatch] | None:
+        flight_port = self.config.get("flight_port")
+        if not flight_port:
+            return None
+        try:
+            import pyarrow.flight as flight
+        except ImportError:
+            return None
+
+        host = str(self.config.get("host") or "").strip()
+        fport = int(flight_port)
+        check_outbound_host(host, fport, allow_private_network=self.allow_private_network)
+        user = str(self.config.get("username") or "root")
+        pw = str(self.secrets.get("password") or "")
+        client = flight.FlightClient(f"grpc://{host}:{fport}")
+        try:
+            token_pair = client.authenticate_basic_token(user, pw)
+            opts = flight.FlightCallOptions(headers=[token_pair])
+            desc = flight.FlightDescriptor.for_command(sql.encode("utf-8"))
+            info = client.get_flight_info(desc, opts)
+            if not info.endpoints:
+                return None
+
+            def _gen() -> Iterator[pa.RecordBatch]:
+                try:
+                    for ep in info.endpoints:
+                        reader = client.do_get(ep.ticket, opts)
+                        for chunk in reader:
+                            rb = chunk.data
+                            if rb.num_rows > 0:
+                                yield from pa.Table.from_batches([rb]).to_batches(
+                                    max_chunksize=max(batch_rows, 1)
+                                )
+                finally:
+                    client.close()
+
+            return _gen()
+        except Exception:
+            client.close()
+            return None
+
+    def read(
+        self,
+        ref: dict[str, Any],
+        mode: str,
+        cursor_column: str | None,
+        cursor_from: str | None,
+        batch_rows: int = 50_000,
+        stream_offsets: dict[str, str] | None = None,
+    ) -> Iterator[ReadBatch]:
+        if self.config.get("flight_port"):
+            schema, table, query = extract_schema_and_table(ref, self.default_schema_name)
+            sql = build_select_sql(
+                schema=schema,
+                table=table,
+                custom_query=query,
+                cursor_column=cursor_column if mode.upper() == "APPEND" else None,
+                cursor_from=cursor_from if mode.upper() == "APPEND" else None,
+                quote_char="`",
+            )
+            flight_iter = self._try_flight_sql_batches(sql, batch_rows)
+            if flight_iter is not None:
+                for rb in flight_iter:
+                    max_c: str | None = None
+                    if cursor_column and cursor_column in rb.schema.names and rb.num_rows > 0:
+                        vals = [v for v in rb[cursor_column].to_pylist() if v is not None]
+                        if vals:
+                            max_c = format_cursor_value(vals[-1])
+                    yield ReadBatch(batch=rb, cursor_to=max_c)
+                return
+        yield from super().read(
+            ref,
+            mode,
+            cursor_column,
+            cursor_from,
+            batch_rows=batch_rows,
+            stream_offsets=stream_offsets,
+        )
+
 
 class StarRocksConnector(DorisConnector):
     spec = STARROCKS_SPEC
@@ -326,6 +413,52 @@ class HiveConnector(BaseConnector):
         if not host:
             raise SidecarError(400, "INVALID_ARGUMENT", "Hive config missing 'host'")
         check_outbound_host(host, port, allow_private_network=allow_private_network)
+        self._krb_tmp_dir: tempfile.TemporaryDirectory[str] | None = None
+        self._prev_krb5cc: str | None = None
+
+    def _prepare_kerberos_keytab(self) -> None:
+        keytab_b64 = self.secrets.get("keytab_b64")
+        if not keytab_b64:
+            return
+        principal = str(
+            self.config.get("kerberos_principal") or self.config.get("username") or ""
+        ).strip()
+        if not principal:
+            raise SidecarError(
+                400,
+                "INVALID_ARGUMENT",
+                "Hive KERBEROS keytab_b64 requires kerberos_principal or username",
+            )
+        try:
+            raw_kt = base64.b64decode(keytab_b64, validate=True)
+        except Exception as exc:
+            raise SidecarError(400, "INVALID_ARGUMENT", f"invalid keytab_b64: {exc}") from exc
+
+        tmp_dir = tempfile.TemporaryDirectory(prefix="ax_krb_")
+        kt_path = Path(tmp_dir.name) / "client.keytab"
+        cc_path = Path(tmp_dir.name) / "krb5cc"
+        kt_path.write_bytes(raw_kt)
+        os.chmod(kt_path, 0o600)
+        env = dict(os.environ)
+        env["KRB5CCNAME"] = f"FILE:{cc_path}"
+        proc = subprocess.run(
+            ["kinit", "-kt", str(kt_path), principal],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode != 0:
+            tmp_dir.cleanup()
+            raise SidecarError(
+                422,
+                "CONNECTOR_AUTH_FAILED",
+                f"kinit failed (rc={proc.returncode}): {proc.stderr.strip()[:200]}",
+            )
+        self._krb_tmp_dir = tmp_dir
+        self._prev_krb5cc = os.environ.get("KRB5CCNAME")
+        os.environ["KRB5CCNAME"] = f"FILE:{cc_path}"
 
     def _connect(self) -> Any:
         try:
@@ -338,6 +471,8 @@ class HiveConnector(BaseConnector):
             ) from exc
 
         auth = str(self.config.get("auth") or "NONE").upper()
+        if auth == "KERBEROS":
+            self._prepare_kerberos_keytab()
         kwargs: dict[str, Any] = {
             "host": str(self.config["host"]),
             "port": int(self.config.get("port") or 10000),
@@ -351,6 +486,15 @@ class HiveConnector(BaseConnector):
         if auth == "KERBEROS" and self.config.get("kerberos_service_name"):
             kwargs["kerberos_service_name"] = str(self.config["kerberos_service_name"])
         return hive.connect(**kwargs)
+
+    def close(self) -> None:
+        if self._krb_tmp_dir is not None:
+            if self._prev_krb5cc is None:
+                os.environ.pop("KRB5CCNAME", None)
+            else:
+                os.environ["KRB5CCNAME"] = self._prev_krb5cc
+            self._krb_tmp_dir.cleanup()
+            self._krb_tmp_dir = None
 
     def test(self) -> tuple[bool, str]:
         try:

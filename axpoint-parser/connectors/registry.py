@@ -28,6 +28,7 @@ from connectors.domestic import (
 )
 from connectors.extension_feed import EXTENSION_FEED_SPEC, ExtensionFeedConnector
 from connectors.graphql_api import GRAPHQL_SPEC, GraphqlConnector
+from connectors.hdfs import HDFS_SPEC, HdfsConnector
 from connectors.nosql import (
     CASSANDRA_SPEC,
     ELASTICSEARCH_SPEC,
@@ -79,6 +80,7 @@ from connectors.timeseries import (
     IoTDbConnector,
     TDengineConnector,
 )
+from connectors.trino import TRINO_SPEC, TrinoConnector
 from connectors.webhook import WEBHOOK_SPEC, WebhookConnector
 from schemas import ConnectorSpecModel, ConnectorType
 from security import SidecarError
@@ -96,6 +98,7 @@ _REGISTRY_ORDER: list[tuple[ConnectorSpecModel, type[BaseConnector]]] = [
     (FILE_UPLOAD_SPEC, FileUploadConnector),
     (S3_SPEC, S3Connector),
     (SFTP_SPEC, SftpConnector),
+    (HDFS_SPEC, HdfsConnector),
     (POSTGRES_SPEC, PostgresConnector),
     (MYSQL_SPEC, MySqlConnector),
     (MSSQL_SPEC, MsSqlConnector),
@@ -110,6 +113,7 @@ _REGISTRY_ORDER: list[tuple[ConnectorSpecModel, type[BaseConnector]]] = [
     (DORIS_SPEC, DorisConnector),
     (STARROCKS_SPEC, StarRocksConnector),
     (HIVE_SPEC, HiveConnector),
+    (TRINO_SPEC, TrinoConnector),
     (MONGODB_SPEC, MongoDbConnector),
     (REDIS_SPEC, RedisConnector),
     (ELASTICSEARCH_SPEC, ElasticsearchConnector),
@@ -142,7 +146,7 @@ def is_driver_available(connector_type: ConnectorType) -> bool:
 
 
 def list_connector_specs() -> list[ConnectorSpecModel]:
-    """Return all 33 ConnectorSpecModel cards with runtime driver availability."""
+    """Return all 35 ConnectorSpecModel cards with runtime driver availability."""
     out: list[ConnectorSpecModel] = []
     for spec, _cls in _REGISTRY_ORDER:
         avail = is_driver_available(spec.connector_type)

@@ -837,6 +837,77 @@ pub struct SyncDatasetResponse {
     pub existing: bool,
 }
 
+/// Optional request body for `POST /api/axhub/datasets/{id}/sync`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncDatasetRequest {
+    /// When `true`, forces a full `SNAPSHOT` rebuild (clearing incremental watermark cursor first).
+    #[serde(default)]
+    pub full_refresh: bool,
+    /// Optional explicit watermark cursor override for incremental backfill (`Some("")` clears cursor).
+    #[serde(default)]
+    pub reset_cursor: Option<String>,
+}
+
+/// Built-in standard reference dataset descriptor returned by Sidecar `/reference/catalog`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReferenceDatasetSpec {
+    /// Machine registry key (e.g. `cn_admin_divisions`).
+    pub key: String,
+    /// Target `AxHub` dataset & `DuckLake` table name (e.g. `dim_cn_admin_divisions`).
+    pub dataset_name: String,
+    /// Human-readable display name.
+    pub display_name: String,
+    /// Business description.
+    pub description: String,
+    /// Category label (`GEOGRAPHY`, `TRANSPORT`, etc.).
+    pub category: String,
+    /// Standard row count.
+    pub row_count: i64,
+    /// Default dataset tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// Tenant-scoped reference dataset catalog item (`GET /api/axhub/reference-datasets`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReferenceDatasetItem {
+    /// Reference descriptor.
+    #[serde(flatten)]
+    pub spec: ReferenceDatasetSpec,
+    /// Whether already installed in this tenant.
+    pub installed: bool,
+    /// Installed dataset UUID if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset_id: Option<Uuid>,
+}
+
+/// Internal Sidecar request body for `POST /reference/install`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallReferenceSidecarRequest {
+    /// Owning tenant identifier.
+    pub tenant_id: String,
+    /// Backing `AxHub` dataset UUID string.
+    pub dataset_id: String,
+    /// Reference dataset registry key.
+    pub key: String,
+    /// Target `DuckLake` table name.
+    pub lake_table: String,
+    /// Batch UUID string.
+    pub batch_id: String,
+}
+
+/// Response body for `POST /api/axhub/reference-datasets/{key}/install`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallReferenceResponse {
+    /// Installed or refreshed dataset record.
+    pub dataset: Dataset,
+    /// Number of rows committed into `DuckLake`.
+    pub rows_written: i64,
+    /// `DuckLake` snapshot version committed.
+    pub snapshot_id: Option<i64>,
+}
+
 /// `DuckLake` snapshot metadata (`GET /api/axhub/datasets/{id}/snapshots`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LakeSnapshotInfo {
@@ -889,6 +960,80 @@ pub struct EnqueueUploadResponse {
     /// `true` if identical SHA-256 already committed in this tenant.
     #[serde(default)]
     pub deduplicated: bool,
+}
+
+/// Request body to initialize a multi-part chunked upload session (`POST /api/axhub/uploads/init`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitChunkedUploadRequest {
+    /// Original filename (e.g. `locationChongqing-2026052300.json`).
+    pub filename: String,
+    /// Optional total file size in bytes (informational).
+    #[serde(default)]
+    pub total_size_bytes: Option<u64>,
+    /// Requested chunk size in bytes (clamped between 1 MiB and 64 MiB).
+    #[serde(default)]
+    pub chunk_size_bytes: Option<u64>,
+    /// Whether to ingest parsed markdown into the knowledge hypergraph.
+    #[serde(default)]
+    pub to_knowledge: Option<bool>,
+    /// Whether to materialize parsed tabular datasets into `DuckLake`.
+    #[serde(default = "default_chunk_to_datasets")]
+    pub to_datasets: bool,
+    /// Optional target dataset name prefix.
+    #[serde(default)]
+    pub dataset_prefix: Option<String>,
+    /// Optional parser hints (`log_format`, `json_explode`, `ocr`, `record_tag`, `split_by`, `parse_nested_json`).
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+}
+
+const fn default_chunk_to_datasets() -> bool {
+    true
+}
+
+/// Response body for `POST /api/axhub/uploads/init`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InitChunkedUploadResponse {
+    /// Upload session UUID used for part uploads and completion.
+    pub session_id: Uuid,
+    /// Allocated upload record UUID.
+    pub upload_id: Uuid,
+    /// Effective part size in bytes.
+    pub chunk_size_bytes: u64,
+}
+
+/// Response body for `PUT /api/axhub/uploads/sessions/{session_id}/parts/{part_number}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadChunkPartResponse {
+    /// Upload session UUID.
+    pub session_id: Uuid,
+    /// 1-based part number stored.
+    pub part_number: u32,
+    /// Bytes written for this part.
+    pub size_bytes: u64,
+    /// Hex SHA-256 digest of this part.
+    pub sha256: String,
+}
+
+/// Request body for `POST /api/axhub/uploads/sessions/{session_id}/complete`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompleteChunkedUploadRequest {
+    /// Expected number of sequential parts (`1..=total_parts`).
+    pub total_parts: u32,
+}
+
+/// Sidecar request body for zero-copy path-based file parsing (`POST /parse/unified_by_path`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarParseByPathRequest {
+    /// Path relative to `AXPOINT_DATA_ROOT` (`tenants/{tenant}/uploads/{upload_id}/{sha256}`).
+    pub relative_path: String,
+    /// Original client filename used for format resolution and table naming.
+    pub filename: String,
+    /// Parser option hints.
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
 }
 
 /// Inbound webhook receiver metadata (`ds_webhooks`).

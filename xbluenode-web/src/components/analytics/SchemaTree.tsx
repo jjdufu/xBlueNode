@@ -147,7 +147,7 @@ export function SchemaTree({
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="demo_orders / amount"
+            placeholder={tx("搜索表名 / 字段…", "Search table / column…")}
             className="h-7 pl-8 text-xs"
             data-testid="schema-tree-search"
           />

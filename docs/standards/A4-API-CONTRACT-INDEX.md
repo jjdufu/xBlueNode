@@ -44,7 +44,8 @@
 | `GET /datasets/{id}/columns`、`PUT /datasets/{id}/columns/{column}` | `DATA_READ` / `DATA_ADMIN` | 同上 |
 | `GET /datasets/{id}/quality-rules`、`POST /datasets/{id}/quality-rules`、`DELETE /quality-rules/{rule_id}` | `DATA_READ` / `DATA_ADMIN` | §02.9.4 |
 | `GET /datasets/{id}/lineage` | `DATA_READ` | §02.9.5 |
-| `POST /uploads`、`POST /uploads/preview`、`GET /uploads/{id}` | `DATA_SYNC` / `DATA_READ` | §02.6.1 |
+| `POST /uploads`、`POST /uploads/preview`、`GET /uploads/{id}`、`POST /uploads/init`、`PUT /uploads/sessions/{id}/parts/{part}`、`POST /uploads/sessions/{id}/complete`、`DELETE /uploads/sessions/{id}` | `DATA_SYNC` / `DATA_READ` | §02.6.1、[API_CONTRACT.md](../API_CONTRACT.md) §1 |
+| `GET /reference-datasets`、`POST /reference-datasets/{key}/install` | `DATA_READ` / `DATA_SYNC` | [API_CONTRACT.md](../API_CONTRACT.md) §1 |
 | `POST /webhooks`、`GET /webhooks`、`DELETE /webhooks/{id}` | `DATA_ADMIN` | §02.7.3 |
 | `POST /webhooks/{tenant_id}/{slug}/ingest` | Webhook 秘密（HMAC / Bearer） | §02.7.3 |
 | `GET /catalog/search`、`GET /glossary`、`POST /glossary`、`DELETE /glossary/{id}` | `DATA_READ` / `DATA_ADMIN` | §02.9.5 |
@@ -90,6 +91,8 @@
 | `POST /grounding-eval/run`、`GET /grounding-eval/runs` | `GUARD_ADMIN` \| `OPS_ADMIN` / `DATA_READ` | [02-STEP16](../../plans/completed/v2-ux-and-grounded-ai-step15-22/grounded-ai/02-STEP16-ONTOLOGY-GROUNDED-ASK-AND-CITATION-GUARD.md) §16.5 |
 | `GET /score-models`、`POST /score-models`、`GET /score-models/{id}`、`POST /score-models/{id}/promote` | `DATA_READ` / `DATA_ADMIN` | [02-STEP37](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.0、§37.1 |
 | `POST /transform/draft`、`PATCH /transform/{id}`、`POST /transform/{id}/apply`、`POST /transform/{id}/discard` | `DATA_SYNC` | §04.7 |
+| `GET /data-apis`、`POST /data-apis`、`GET /data-apis/{id}`、`PATCH /data-apis/{id}`、`DELETE /data-apis/{id}`、`POST /data-apis/{id}/test`、`GET /data-apis/{id}/calls` | `DATA_READ` / `DATA_SYNC` | [API_CONTRACT.md](../API_CONTRACT.md) §1 |
+| `GET /api/data-api/{tenant_id}/{slug}`、`POST /api/data-api/{tenant_id}/{slug}`、`GET /api/data-api/{tenant_id}/{slug}/openapi` | `DATA_READ` | [API_CONTRACT.md](../API_CONTRACT.md) §1 |
 | `GET /history` | `DATA_READ` | §04.9 |
 
 ## 6. AxFlow（`/api/axflow`）
@@ -204,9 +207,9 @@
 | 方法与路径 | Step | 定义 |
 | :--- | :--- | :--- |
 | `GET /health` | 00 | 公开（容器健康检查） |
-| `POST /parse`、`POST /parse/unified` | 01 | [02](../../plans/completed/v1-foundation-step00-14/02-STEP01-AXPARSER-FILE-PARSING.md) §01.2 |
+| `POST /parse`、`POST /parse/unified`、`POST /parse/unified_by_path`、`POST /parse/preview` | 01 / 基线增量 | [02](../../plans/completed/v1-foundation-step00-14/02-STEP01-AXPARSER-FILE-PARSING.md) §01.2、[API_CONTRACT.md](../API_CONTRACT.md) §2 |
 | `GET /connectors/types`、`POST /connectors/test`、`POST /connectors/discover`、`POST /connectors/preview`、`POST /connectors/sync` | 02 | [03](../../plans/completed/v1-foundation-step00-14/03-STEP02-AXHUB-CONNECTORS-AND-SYNC.md) §02.3.4 |
-| `POST /lake/commit_staging`、`POST /lake/maintenance`、`POST /lake/preview`、`GET /lake/snapshots` | 02 | 同上 |
+| `POST /lake/commit_staging`、`POST /lake/maintenance`、`POST /lake/preview`、`GET /lake/snapshots`、`GET /reference/catalog`、`POST /reference/install` | 02 / 基线增量 | 同上、[API_CONTRACT.md](../API_CONTRACT.md) §2 |
 | `POST /lake/materialize` | 04 | [05](../../plans/completed/v1-foundation-step00-14/05-STEP04-AXANALYTICS-OLAP-AND-NL2SQL.md) §04.7 |
 | `POST /render/chart` | 12 | [10](../../plans/completed/v1-foundation-step00-14/10-STEP11-12-XBLUEVIEW-TWIN-DASHBOARD-EXPORT.md) §12.3 |
 | `POST /export/{format}` | 12 | §12.4 |

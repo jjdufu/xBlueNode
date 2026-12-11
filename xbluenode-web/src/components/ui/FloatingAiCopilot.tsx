@@ -776,7 +776,7 @@ export function FloatingAiCopilot({
           role="dialog"
           aria-label={tx("全局 AI 助手", "Global AI Copilot")}
           className={cn(
-            "fixed right-3 z-50 w-[430px] max-w-[calc(100vw-2rem)] h-[min(74vh,720px)] max-h-[calc(100vh-5rem)] rounded-xl border border-border bg-card text-card-foreground shadow-2xl flex flex-col overflow-hidden",
+            "fixed right-3 z-40 w-[430px] max-w-[calc(100vw-2rem)] h-[min(74vh,720px)] max-h-[calc(100vh-5rem)] rounded-xl border border-border ring-1 ring-black/10 dark:ring-white/10 bg-card text-card-foreground shadow-2xl flex flex-col overflow-hidden",
             panelBottomClass
           )}
         >
@@ -1013,7 +1013,7 @@ export function FloatingAiCopilot({
                           ),
                         }));
                       }}
-                      className="h-6 px-1.5 text-[11px] font-mono-tech"
+                      className="h-6 w-full px-1.5 text-[11px] font-mono-tech"
                     >
                       {agents.map((a) => (
                         <option key={a.id} value={a.id}>

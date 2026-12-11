@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ColumnMeta, Dataset, PaginatedList } from "./axhub";
-import { requestJson } from "./client.ts";
+import { requestBlob, requestJson } from "./client.ts";
 import type {
   AggFn,
   ConnectorType,
@@ -9,6 +9,7 @@ import type {
   GroundingMode,
   PiiCategory,
   RollupGrain,
+  SyncMode,
   WidgetKind,
 } from "./enums";
 
@@ -465,6 +466,10 @@ export interface TransformDraft {
   sql_text: string;
   preview: TransformPreview;
   target_dataset_name: string;
+  sync_mode?: SyncMode;
+  cursor_column?: string | null;
+  primary_key?: string[];
+  schedule_cron?: string | null;
   status: TransformDraftStatus;
   dataset_id: string | null;
   created_at: string;
@@ -475,6 +480,72 @@ export interface CreateTransformDraftRequest {
   sql_text?: string;
   source_datasets: string[];
   target_dataset_name: string;
+  sync_mode?: SyncMode;
+  cursor_column?: string;
+  primary_key?: string[];
+  schedule_cron?: string;
+}
+
+export interface DataApiEndpoint {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  sql_template: string;
+  params_schema: QueryParamSpec[];
+  rate_limit_rpm: number;
+  max_rows: number;
+  enabled: boolean;
+  call_count: number;
+  last_called_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateDataApiRequest {
+  slug: string;
+  name: string;
+  description?: string;
+  sql_template: string;
+  params_schema?: QueryParamSpec[];
+  rate_limit_rpm?: number;
+  max_rows?: number;
+  enabled?: boolean;
+}
+
+export interface UpdateDataApiRequest {
+  name?: string;
+  description?: string;
+  sql_template?: string;
+  params_schema?: QueryParamSpec[];
+  rate_limit_rpm?: number;
+  max_rows?: number;
+  enabled?: boolean;
+}
+
+export interface DataApiCallLog {
+  id: number;
+  api_id: string;
+  caller_user_id: string | null;
+  format: "json" | "csv" | "geojson" | string;
+  status_code: number;
+  row_count: number;
+  duration_ms: number;
+  params_json: Record<string, unknown>;
+  error_code: string | null;
+  created_at: string;
+}
+
+export interface DataApiInvokeJsonResponse {
+  api: string;
+  name: string;
+  format: "json";
+  columns: QueryColumn[];
+  rows: Record<string, unknown>[];
+  row_count: number;
+  truncated: boolean;
+  duration_ms: number;
 }
 
 export interface ApplyTransformResponse {
@@ -675,6 +746,58 @@ export const analyticsApi = {
     );
     return PromoteScoreModelResponseSchema.parse(raw);
   },
+
+  listDataApis: () => requestJson<DataApiEndpoint[]>("/api/analytics/data-apis"),
+
+  createDataApi: (payload: CreateDataApiRequest) =>
+    jsonPost<DataApiEndpoint>("/api/analytics/data-apis", payload),
+
+  updateDataApi: (id: string, payload: UpdateDataApiRequest) =>
+    jsonPatch<DataApiEndpoint>(
+      `/api/analytics/data-apis/${encodeURIComponent(id)}`,
+      payload
+    ),
+
+  deleteDataApi: (id: string) =>
+    requestJson<{ deleted: boolean }>(
+      `/api/analytics/data-apis/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    ),
+
+  listDataApiCalls: (id: string, limit = 30) =>
+    requestJson<DataApiCallLog[]>(
+      `/api/analytics/data-apis/${encodeURIComponent(id)}/calls?limit=${limit}`
+    ),
+
+  testDataApiJson: (
+    id: string,
+    params: Record<string, unknown>,
+    limit?: number
+  ) =>
+    jsonPost<DataApiInvokeJsonResponse>(
+      `/api/analytics/data-apis/${encodeURIComponent(id)}/test`,
+      {
+        params,
+        format: "json",
+        ...(limit !== undefined ? { limit } : {}),
+      }
+    ),
+
+  downloadDataApiExport: (
+    id: string,
+    format: "csv" | "geojson",
+    params: Record<string, unknown>,
+    limit?: number
+  ) =>
+    requestBlob(`/api/analytics/data-apis/${encodeURIComponent(id)}/test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        params,
+        format,
+        ...(limit !== undefined ? { limit } : {}),
+      }),
+    }),
 };
 
 export const ScoreModelRecordSchema = z.object({

@@ -203,7 +203,7 @@ export function NodeInspector({
 
       {/* Compact Key-Value Metric Snapshot Rows (Opens Wide Bottom Chart + Explain Panel on click) */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1">
             <TrendingUp className="h-3.5 w-3.5 text-xblue" />
             {tx("时序指标快照", "Metric Snapshot")}

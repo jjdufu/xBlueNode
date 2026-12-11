@@ -33,6 +33,8 @@
 | 0023 | `0023_sim_events_and_geoshape.sql` | Step 28 | `xb_nodes.geo_shape`、`ax_sim_base_nodes` / `ax_sim_overlay_nodes` 空间几何列，以及 `ax_sim_scenarios` 定时/条件事件队列与 `deadline_report` 列 | [06-STEP28](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/06-STEP28-SIM-EVENT-QUEUE-DEADLINE-AND-RUST-GEOSHAPE.md) §28.1 |
 | 0024 | `0024_streams_and_harness_runs.sql` | Step 29 | `ds_datasets` 常驻流租约与 `LOG_CDC` 位点列、单主流租约函数、`xb_competency_suites`、`xb_harness_runs` 及 `HARNESS_VERIFY_RUN` 审计动作 | [07-STEP29](../../plans/completed/v3-craft-and-world-runtime-step23-30/world-runtime/07-STEP29-STREAM-WORKERS-LOG-CDC-AND-AUTONOMOUS-HARNESS.md) §29.1 |
 | 0025 | `0025_pack_states_replay_and_scoring.sql` | Step 36 | 租户扩展包运行态 `ax_pack_states`、防泄漏评分模型注册表 `an_score_models`（`embargo_steps >= horizon_steps`）、面板分槽回放表 `ax_sim_replays`、`ax_flow_deployments.suspended` 冻结列与四端枚举扩展 | [01-STEP36](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/01-STEP36-PANEL-REPLAY-KERNEL-AND-ASOF-GUARD.md) §36.1 |
+| 0026 | `0026_bigdata_connectors_and_chunked_uploads.sql` | 基线增量 | 扩充大数据连接器枚举（`HDFS` / `TRINO`）及分片流式上传与 `Parquet` 直通支持 | [API_CONTRACT.md](../API_CONTRACT.md) §1 |
+| 0027 | `0027_data_apis_and_incremental_transforms.sql` | 基线增量 | 原生参数化 Data API 表 `an_data_apis`、调用计量表 `an_data_api_calls`（强制租户 RLS）及 `an_transform_drafts` 增量物化水位线列 | [API_CONTRACT.md](../API_CONTRACT.md) §1 |
 
 Step 01 与 Step 06 不含迁移（Step 06 使用 0006 中的映射表与 0004 中的时序表）。
 
@@ -65,7 +67,9 @@ Step 01 与 Step 06 不含迁移（Step 06 使用 0006 中的映射表与 0004 �
 | `xb_metric_rollups`、`xb_rollup_watermarks`、`xb_rollup_dirty`、`xb_entity_links`、`xb_graph_algo_results` | 0004 | — | 03 | 是 |
 | `xb_link_metric_series`、`xb_runtime_certifications` | 0021 | — | 26 | 是 |
 | `xb_competency_suites`、`xb_harness_runs` | 0024 | — | 29 | 是 |
-| `an_metrics`、`an_saved_queries`、`an_query_history`、`an_transform_drafts` | 0005 | — | 04 | 是 |
+| `an_metrics`、`an_saved_queries`、`an_query_history` | 0005 | — | 04 | 是 |
+| `an_transform_drafts` | 0005 | 0027（`sync_mode`、`cursor_column`、`primary_key`、`schedule_cron`） | 04 / 基线增量 | 是 |
+| `an_data_apis`、`an_data_api_calls` | 0027 | — | 基线增量 | 是 |
 | `an_ask_turns` | 0005 | 0016（接地路径与核验计数列） | 04 / 16 | 是 |
 | `an_grounding_eval_runs` | 0016 | — | 16 | 是 |
 | `xb_subgraphs` | 0006 | 0013（密级）、0017（开发沙盒元数据） | 05 / 13 / 17 | 是 |

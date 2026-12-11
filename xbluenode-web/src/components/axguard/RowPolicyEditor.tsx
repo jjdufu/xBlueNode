@@ -344,7 +344,7 @@ export function RowPolicyEditor({
             <Select
               value={targetRef}
               onChange={(e) => setTargetRef(e.target.value)}
-              className="h-8 text-xs"
+              className="h-8 w-56 text-xs"
             >
               {datasets.map((ds) => (
                 <option key={ds.id} value={ds.id}>
@@ -356,7 +356,7 @@ export function RowPolicyEditor({
             <Select
               value={targetRef}
               onChange={(e) => setTargetRef(e.target.value)}
-              className="h-8 text-xs"
+              className="h-8 w-56 text-xs"
             >
               {nodeTypes.map((nt) => (
                 <option key={nt.name} value={nt.name}>

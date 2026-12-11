@@ -527,15 +527,18 @@ export function ProviderTable({
                           P{p.priority}
                         </Badge>
                       </td>
-                      <td className="px-3 py-3 space-y-0.5">
+                      <td className="px-2.5 py-3 space-y-0.5 max-w-[200px]">
                         <div className="font-semibold flex items-center gap-1.5">
-                          <span>{p.name}</span>
+                          <span className="truncate">{p.name}</span>
                           {!p.enabled ? (
                             <StatusBadge status="DISABLED" />
                           ) : null}
                         </div>
-                        <div className="font-mono-tech text-[11px] text-muted-foreground">
-                          {p.model} · {p.base_url}
+                        <div className="font-mono-tech text-[11px] text-muted-foreground truncate" title={`${p.model} · ${p.base_url}`}>
+                          {p.model}
+                        </div>
+                        <div className="font-mono-tech text-[10px] text-muted-foreground/80 truncate" title={p.base_url}>
+                          {p.base_url}
                         </div>
                       </td>
                       <td className="px-3 py-3 whitespace-nowrap">
@@ -586,7 +589,7 @@ export function ProviderTable({
                           ) : null}
                         </div>
                       </td>
-                      <td className="px-3 py-3">
+                      <td className="px-2.5 py-3 min-w-[140px]">
                         <div className="flex flex-wrap gap-1">
                           {p.purposes.map((pur) => (
                             <Badge key={pur} variant="neutral">

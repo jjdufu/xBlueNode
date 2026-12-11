@@ -1468,30 +1468,31 @@ export function XBlueStudioPage() {
             setSelectedEdgeIndex(0);
           }
         }}
+        compact
         items={[
           {
             key: "basic",
-            label: tx("基础", "General"),
+            label: tx("基础", "Info"),
             testId: "inspector-tab-basic",
           },
           {
             key: "properties",
-            label: tx("属性指标", "Fields"),
+            label: tx("字段", "Fields"),
             testId: "inspector-tab-properties",
           },
           {
             key: "rules",
-            label: tx("聚合派生", "Rules"),
+            label: tx("规则", "Rules"),
             testId: "inspector-tab-rules",
           },
           {
             key: "edge",
-            label: `${tx("关系", "Relations")} (${workingDoc.edge_types.length})`,
+            label: `${tx("关系", "Links")}(${workingDoc.edge_types.length})`,
             testId: "inspector-tab-edge",
           },
           {
             key: "mappings",
-            label: `${tx("映射", "Mappings")} (${workingDoc.mappings.length})`,
+            label: `${tx("映射", "Maps")}(${workingDoc.mappings.length})`,
             testId: "inspector-tab-mappings",
           },
         ]}
@@ -2033,7 +2034,7 @@ export function XBlueStudioPage() {
             panes={[
               {
                 id: "canvas",
-                defaultSize: !isCanvasFullscreen && inspectorOpen ? 77 : 100,
+                defaultSize: !isCanvasFullscreen && inspectorOpen ? 72 : 100,
                 minSize: 35,
                 handleTestId: "resizable-handle-right",
                 className:
@@ -2044,11 +2045,11 @@ export function XBlueStudioPage() {
                 ? [
                     {
                       id: "inspector",
-                      defaultSize: 23,
-                      defaultPx: 320,
-                      minSize: 18,
-                      minPx: 300,
-                      maxSize: 45,
+                      defaultSize: 28,
+                      defaultPx: 356,
+                      minSize: 22,
+                      minPx: 328,
+                      maxSize: 48,
                       className: "pl-1",
                       children: (
                         <Card className="w-full h-full min-h-0 p-3 flex flex-col gap-2.5 overflow-hidden">

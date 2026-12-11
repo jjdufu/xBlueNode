@@ -153,22 +153,40 @@ export function ResizableWorkspace({
     return () => ro.disconnect();
   }, [direction]);
 
+  const paneIdsKey = panes.map((p) => p.id).join("|");
+
   const initialLayout = useMemo(
-    () => readPersistedLayout(effectiveStorageKey, panes),
+    () =>
+      panes.length > 1
+        ? readPersistedLayout(effectiveStorageKey, panes)
+        : undefined,
     [effectiveStorageKey, panes]
   );
 
   const defaultPercentLayout = useMemo<Layout>(() => {
+    if (panes.length === 0) return {};
+    if (panes.length === 1) {
+      return { [panes[0]!.id]: 100 };
+    }
     const hasDefaultPx =
-      containerExtent > 0 && panes.some((p) => typeof p.defaultPx === "number" && p.defaultPx > 0);
+      containerExtent > 0 &&
+      panes.some((p) => typeof p.defaultPx === "number" && p.defaultPx > 0);
     if (!hasDefaultPx) {
       const map: Layout = {};
-      for (const p of panes) {
-        map[p.id] = p.defaultSize;
-      }
+      const totalDef = panes.reduce((s, p) => s + Math.max(1, p.defaultSize), 0);
+      let acc = 0;
+      panes.forEach((p, idx) => {
+        if (idx === panes.length - 1) {
+          map[p.id] = Math.max(1, Math.round((100 - acc) * 10) / 10);
+        } else {
+          const pct = Math.round(((Math.max(1, p.defaultSize) / totalDef) * 100) * 10) / 10;
+          map[p.id] = pct;
+          acc += pct;
+        }
+      });
       return map;
     }
-    const map: Layout = {};
+    const fixedPctMap: Record<string, number> = {};
     let fixedPctSum = 0;
     const flexPanes: WorkspacePaneSpec[] = [];
     for (const p of panes) {
@@ -179,43 +197,80 @@ export function ResizableWorkspace({
           maxPct,
           Math.max(minPct, Math.round((p.defaultPx / containerExtent) * 1000) / 10)
         );
-        map[p.id] = pct;
+        fixedPctMap[p.id] = pct;
         fixedPctSum += pct;
       } else {
         flexPanes.push(p);
       }
     }
-    const remaining = Math.max(10, 100 - fixedPctSum);
+    const remaining = Math.max(10, Math.round((100 - fixedPctSum) * 10) / 10);
     const flexWeightSum = flexPanes.reduce((s, p) => s + Math.max(1, p.defaultSize), 0);
-    for (const p of flexPanes) {
-      map[p.id] =
-        flexWeightSum > 0
-          ? Math.round(((Math.max(1, p.defaultSize) / flexWeightSum) * remaining) * 10) / 10
-          : remaining / Math.max(1, flexPanes.length);
+    const flexPctMap: Record<string, number> = {};
+    let flexAcc = 0;
+    flexPanes.forEach((p, idx) => {
+      if (idx === flexPanes.length - 1) {
+        flexPctMap[p.id] = Math.max(1, Math.round((remaining - flexAcc) * 10) / 10);
+      } else {
+        const pct =
+          flexWeightSum > 0
+            ? Math.round(((Math.max(1, p.defaultSize) / flexWeightSum) * remaining) * 10) / 10
+            : Math.round((remaining / Math.max(1, flexPanes.length)) * 10) / 10;
+        flexPctMap[p.id] = pct;
+        flexAcc += pct;
+      }
+    });
+    const map: Layout = {};
+    for (const p of panes) {
+      map[p.id] = fixedPctMap[p.id] ?? flexPctMap[p.id] ?? p.defaultSize;
     }
     return map;
   }, [containerExtent, panes]);
 
-  // Apply pixel-calibrated default width once on initial mount when no v2 layout is persisted yet
+  // Apply pixel-calibrated default width once per multi-pane shape when no v2 layout is persisted yet
   const appliedDefaultPxKeyRef = useRef<string>("");
   const paneShapeKey = panes.map((p) => `${p.id}:${p.defaultPx ?? ""}`).join("|");
   useEffect(() => {
-    if (containerExtent <= 0 || !groupRef.current) return;
+    if (panes.length <= 1 || containerExtent <= 0 || !groupRef.current) return;
     if (initialLayout) return;
     if (!panes.some((p) => typeof p.defaultPx === "number" && p.defaultPx > 0)) {
       return;
     }
     const sig = `${effectiveStorageKey}|${paneShapeKey}`;
     if (appliedDefaultPxKeyRef.current === sig) return;
-    appliedDefaultPxKeyRef.current = sig;
-    groupRef.current.setLayout(defaultPercentLayout);
+
+    const rafId = window.requestAnimationFrame(() => {
+      const grp = groupRef.current;
+      if (!grp) return;
+      try {
+        const current = grp.getLayout();
+        const currentKeys = Object.keys(current);
+        // Only apply when react-resizable-panels has registered the exact same set of panels
+        if (
+          currentKeys.length !== panes.length ||
+          !panes.every((p) => p.id in current)
+        ) {
+          return;
+        }
+        appliedDefaultPxKeyRef.current = sig;
+        grp.setLayout(defaultPercentLayout);
+      } catch {
+        // Ignore transient panel-count mismatch during collapse/expand transitions
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
   }, [containerExtent, defaultPercentLayout, effectiveStorageKey, initialLayout, paneShapeKey, panes]);
 
   const handlePersist = useCallback(
     (layout: Layout) => {
+      // Never overwrite multi-pane saved widths with a single-pane collapsed layout (e.g. { canvas: 100 })
+      if (panes.length <= 1) return;
+      const keys = Object.keys(layout);
+      if (keys.length !== panes.length || !panes.every((p) => p.id in layout)) {
+        return;
+      }
       writePersistedLayout(effectiveStorageKey, layout);
     },
-    [effectiveStorageKey]
+    [effectiveStorageKey, panes]
   );
 
   const handleSeparatorDoubleClick = useCallback(
@@ -247,18 +302,22 @@ export function ResizableWorkspace({
         requestAnimationFrame(() => {
           const current = groupRef.current?.getLayout();
           if (current) {
-            writePersistedLayout(effectiveStorageKey, current);
+            handlePersist(current);
           }
         });
         return;
       }
 
-      if (groupRef.current) {
-        const next = groupRef.current.setLayout(defaultPercentLayout);
-        writePersistedLayout(effectiveStorageKey, next);
+      if (groupRef.current && panes.length > 1) {
+        try {
+          const next = groupRef.current.setLayout(defaultPercentLayout);
+          handlePersist(next);
+        } catch {
+          // Ignore transient panel-count mismatch
+        }
       }
     },
-    [defaultPercentLayout, effectiveStorageKey, panes]
+    [defaultPercentLayout, handlePersist, panes]
   );
 
   return (
@@ -266,6 +325,7 @@ export function ResizableWorkspace({
       <Group
         id={`workspace-group-${shortId}`}
         data-testid={testId ?? `resizable-workspace-${shortId}`}
+        data-pane-ids={paneIdsKey}
         orientation={direction}
         groupRef={groupRef}
         defaultLayout={initialLayout}

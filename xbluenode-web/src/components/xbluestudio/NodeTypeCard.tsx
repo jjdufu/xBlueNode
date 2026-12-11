@@ -701,7 +701,7 @@ export function NodeTypeCard({
           <label className="block font-medium mb-1">
             {tx("色条标识", "Accent Color")}
           </label>
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 shrink-0">
               {COLOR_SWATCHES.map((hex) => (
                 <button
@@ -724,7 +724,7 @@ export function NodeTypeCard({
               value={nodeType.color}
               disabled={!canEdit}
               onChange={(e) => onChange({ ...nodeType, color: e.target.value })}
-              className="h-8 w-28 min-w-[104px] shrink-0 px-2.5 text-xs font-mono-tech"
+              className="h-8 w-24 min-w-[84px] shrink-0 px-2 text-xs font-mono-tech"
               placeholder="#2563eb"
             />
           </div>
@@ -775,14 +775,14 @@ export function NodeTypeCard({
           {tx("领域说明", "Description")}
         </label>
         <Textarea
-          rows={2}
+          rows={3}
           value={nodeType.description}
           disabled={!canEdit}
           onChange={(e) =>
             onChange({ ...nodeType, description: e.target.value })
           }
           placeholder={tx("区域履约仓储中心", "Regional fulfillment hub")}
-          className="text-xs"
+          className="text-xs resize-y overflow-y-auto"
         />
       </div>
 

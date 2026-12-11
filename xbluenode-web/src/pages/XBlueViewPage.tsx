@@ -961,27 +961,43 @@ export function XBlueViewPage() {
                   onSubmit={(e) => void handleCreateDashboard(e)}
                   className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end text-xs"
                 >
-                  <div className="md:col-span-2 space-y-1">
+                  <div className="md:col-span-4 space-y-1">
                     <label className="text-muted-foreground block">
                       {tx("驾驶舱名称", "Name")}
                     </label>
                     <Input
                       value={newName}
                       onChange={(e) => setNewName(e.target.value)}
-                      placeholder={tx("供应链总览", "Supply Overview")}
+                      placeholder={tx("业务态势总览", "Operations Overview")}
                       className="h-8 text-xs"
                     />
                   </div>
-                  <div className="md:col-span-2 space-y-1">
+                  <div className="md:col-span-4 space-y-1">
                     <label className="text-muted-foreground block">Slug</label>
                     <Input
                       value={newSlug}
                       onChange={(e) => setNewSlug(e.target.value)}
-                      placeholder="supply-overview"
+                      placeholder="ops-overview"
                       className="h-8 text-xs font-mono-tech"
                     />
                   </div>
-                  <div className="md:col-span-2 space-y-1">
+                  <div className="md:col-span-4 space-y-1">
+                    <label className="text-muted-foreground block">
+                      {tx("主题", "Theme")}
+                    </label>
+                    <Select
+                      value={newTheme}
+                      onChange={(e) =>
+                        setNewTheme(e.target.value as DashboardTheme)
+                      }
+                      className="h-8 w-full text-xs"
+                    >
+                      <option value="light">{tx("浅色", "Light")}</option>
+                      <option value="dark">{tx("深色", "Dark")}</option>
+                      <option value="screen">{tx("大屏", "Screen")}</option>
+                    </Select>
+                  </div>
+                  <div className="md:col-span-5 space-y-1">
                     <label className="text-muted-foreground block">
                       {tx("描述", "Description")}
                     </label>
@@ -989,13 +1005,13 @@ export function XBlueViewPage() {
                       value={newDesc}
                       onChange={(e) => setNewDesc(e.target.value)}
                       placeholder={tx(
-                        "华东供应链实时监控",
-                        "East China supply monitoring"
+                        "核心业务指标实时态势监控",
+                        "Real-time operational monitoring"
                       )}
                       className="h-8 text-xs"
                     />
                   </div>
-                  <div className="md:col-span-3 space-y-1">
+                  <div className="md:col-span-4 space-y-1">
                     <label className="text-muted-foreground block">
                       {tx("布局模式", "Layout")}
                     </label>
@@ -1017,23 +1033,7 @@ export function XBlueViewPage() {
                       ]}
                     />
                   </div>
-                  <div className="md:col-span-1 space-y-1">
-                    <label className="text-muted-foreground block">
-                      {tx("主题", "Theme")}
-                    </label>
-                    <Select
-                      value={newTheme}
-                      onChange={(e) =>
-                        setNewTheme(e.target.value as DashboardTheme)
-                      }
-                      className="h-8 w-full text-xs"
-                    >
-                      <option value="light">{tx("浅色", "Light")}</option>
-                      <option value="dark">{tx("深色", "Dark")}</option>
-                      <option value="screen">{tx("大屏", "Screen")}</option>
-                    </Select>
-                  </div>
-                  <div className="md:col-span-2 flex gap-2">
+                  <div className="md:col-span-3 flex gap-2">
                     <Button type="submit" disabled={creating} className="flex-1">
                       {creating
                         ? tx("创建中…", "Creating…")

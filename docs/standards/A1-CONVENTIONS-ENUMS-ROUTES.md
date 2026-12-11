@@ -35,9 +35,9 @@ Rust Crate 全集（`axpoint-core/crates/`）：`axpoint-domain`、`axpoint-llm`
 | 系统 | `/api/health`、`/api/stats`、`/api/graph/topology` | `routes/system.rs` | `lib/api/client.ts` | 仓库已有 |
 | 认证 | `/api/auth/*` | `routes/auth.rs` | `lib/api/auth.ts` | Step 00（开发令牌）/ Step 13（完整） |
 | AxQuery / 文档 | `/api/documents/*`、`/api/chat/*` | `routes/documents.rs` | `lib/api/rag.ts` | 仓库已有 |
-| AxHub | `/api/axhub/*` | `routes/axhub.rs` | `lib/api/axhub.ts` | Step 02 |
+| AxHub | `/api/axhub/*` | `routes/axhub.rs`、`routes/axhub_uploads.rs` | `lib/api/axhub.ts` | Step 02 |
 | AxGraph / xBlueStudio | `/api/xblue/*` | `routes/xblue.rs`、`routes/xblue_graphql.rs` | `lib/api/xblue.ts` | 仓库已有 / Step 05（领域对象与动态 GraphQL） |
-| AxAnalytics | `/api/analytics/*` | `routes/analytics.rs` | `lib/api/analytics.ts` | Step 04 |
+| AxAnalytics / Data API | `/api/analytics/*`、`/api/data-api/{tenant_id}/{slug}*` | `routes/analytics.rs`、`routes/data_api.rs` | `lib/api/analytics.ts` | Step 04 |
 | AxFlow | `/api/axflow/*` | `routes/axflow.rs` | `lib/api/axflow.ts` | 仓库已有 |
 | AxAgent | `/api/axagent/*` | `routes/axagent.rs` | `lib/api/axagent.ts` | Step 09 |
 | 已发布端点 | `/api/published/{env}/{tenant_id}/{slug}` | `routes/published.rs` | — | Step 09 |
@@ -88,7 +88,7 @@ Rust 中定义在 `axpoint-domain/src/enums.rs`（`#[serde(rename_all = "SCREAMI
 | `DataType` | `STRING` `INT64` `FLOAT64` `DECIMAL` `BOOLEAN` `DATE` `TIMESTAMP` `BINARY` `JSON` `LIST` `STRUCT` | 列画像、结果列、属性定义 |
 | `PiiCategory` | `NONE` `PHONE` `ID_CARD` `EMAIL` `BANK_CARD` `NAME` `ADDRESS` `SECRET` | 列画像、属性定义、脱敏 |
 | `MaskRule` | `NONE` `MASK_PHONE` `MASK_ID_CARD` `MASK_EMAIL` `MASK_BANK_CARD` `MASK_NAME` `MASK_ADDRESS` `HMAC_HASH` `REDACT` | 脱敏策略 |
-| `ConnectorType` | 文件类：`FILE_UPLOAD` `S3` `SFTP`；关系库：`POSTGRES` `MYSQL` `MSSQL` `ORACLE` `SQLITE` `CLICKHOUSE` `DAMENG` `KINGBASE` `OPENGAUSS` `OCEANBASE` `TIDB` `DORIS` `STARROCKS` `HIVE`；NoSQL：`MONGODB` `REDIS` `ELASTICSEARCH` `CASSANDRA` `HBASE` `NEO4J`；时序：`INFLUXDB` `TDENGINE` `IOTDB`；消息：`KAFKA` `MQTT` `PULSAR`；接口与受控扩展：`REST_API` `GRAPHQL` `WEBHOOK` `EXTENSION_FEED` | `ds_connections.connector_type` |
+| `ConnectorType` | 文件类：`FILE_UPLOAD` `S3` `SFTP` `HDFS`；关系库与联邦：`POSTGRES` `MYSQL` `MSSQL` `ORACLE` `SQLITE` `CLICKHOUSE` `DAMENG` `KINGBASE` `OPENGAUSS` `OCEANBASE` `TIDB` `DORIS` `STARROCKS` `HIVE` `TRINO`；NoSQL：`MONGODB` `REDIS` `ELASTICSEARCH` `CASSANDRA` `HBASE` `NEO4J`；时序：`INFLUXDB` `TDENGINE` `IOTDB`；消息：`KAFKA` `MQTT` `PULSAR`；接口与受控扩展：`REST_API` `GRAPHQL` `WEBHOOK` `EXTENSION_FEED` | `ds_connections.connector_type` |
 | `SourceKind` | `FILE_TABLE` `SQL_TABLE` `NOSQL_COLLECTION` `TIMESERIES` `STREAM` `API_RESOURCE` `WEBHOOK_STREAM` `DERIVED_VIEW` | `ds_datasets.source_kind` |
 | `SyncMode` | `SNAPSHOT` `APPEND` `UPSERT` `LOG_CDC` | `ds_datasets.sync_mode` |
 | `QualityRuleKind` | `NOT_NULL` `UNIQUE` `RANGE` `REGEX` `ENUM_SET` `FRESHNESS_MINUTES` `ROW_COUNT_MIN` | `ds_quality_rules.rule_kind` |

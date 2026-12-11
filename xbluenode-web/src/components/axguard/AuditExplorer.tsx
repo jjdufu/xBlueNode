@@ -551,7 +551,7 @@ export function AuditExplorer({
       </div>
 
       {/* Multi-Dimensional Filter Bar + Export CSV */}
-      <Card className="p-3.5 flex flex-wrap items-end gap-2.5">
+      <Card className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
         <div className="space-y-1">
           <label className="block text-[11px] text-muted-foreground">
             {tx("动作类型", "Action")}
@@ -559,7 +559,7 @@ export function AuditExplorer({
           <Select
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}
-            className="h-8"
+            className="h-8 w-full"
           >
             <option value="">{tx("全部动作", "All Actions")}</option>
             {AUDIT_ACTIONS.map((act) => (
@@ -578,7 +578,7 @@ export function AuditExplorer({
             placeholder="ops_admin"
             value={usernameFilter}
             onChange={(e) => setUsernameFilter(e.target.value)}
-            className="h-8 w-32 text-xs font-mono-tech"
+            className="h-8 w-full text-xs font-mono-tech"
           />
         </div>
 
@@ -590,7 +590,7 @@ export function AuditExplorer({
             placeholder="dataset:..."
             value={resourceFilter}
             onChange={(e) => setResourceFilter(e.target.value)}
-            className="h-8 w-40 text-xs font-mono-tech"
+            className="h-8 w-full text-xs font-mono-tech"
           />
         </div>
 
@@ -603,7 +603,7 @@ export function AuditExplorer({
             placeholder="200"
             value={statusCodeFilter}
             onChange={(e) => setStatusCodeFilter(e.target.value)}
-            className="h-8 w-24 text-xs font-mono-tech"
+            className="h-8 w-full text-xs font-mono-tech"
           />
         </div>
 
@@ -615,7 +615,7 @@ export function AuditExplorer({
             type="datetime-local"
             value={fromTime}
             onChange={(e) => setFromTime(e.target.value)}
-            className="h-8 w-44 text-xs font-mono-tech"
+            className="h-8 w-full text-xs font-mono-tech"
           />
         </div>
 
@@ -627,11 +627,11 @@ export function AuditExplorer({
             type="datetime-local"
             value={toTime}
             onChange={(e) => setToTime(e.target.value)}
-            className="h-8 w-44 text-xs font-mono-tech"
+            className="h-8 w-full text-xs font-mono-tech"
           />
         </div>
 
-        <div className="flex items-center gap-2 ml-auto">
+        <div className="sm:col-span-2 flex items-center justify-end gap-2">
           <Button
             variant="outline"
             type="button"

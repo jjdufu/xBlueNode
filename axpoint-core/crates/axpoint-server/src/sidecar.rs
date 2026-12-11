@@ -11,8 +11,8 @@ use axpoint_domain::analytics::{
 use axpoint_domain::axhub::{
     CommitStagingRequest, ConnectionTestResult, ConnectorSpecDto, DiscoveredObject,
     LakeMaintenanceRequest, LakeMaintenanceResult, LakePreviewRequest, LakeSnapshotInfo,
-    PreviewResponse, SidecarConnectorRequest, SidecarPreviewRequest, SidecarSyncRequest,
-    SidecarSyncResult, UnifiedParseResponse,
+    PreviewResponse, SidecarConnectorRequest, SidecarParseByPathRequest, SidecarPreviewRequest,
+    SidecarSyncRequest, SidecarSyncResult, UnifiedParseResponse,
 };
 use axpoint_domain::enums::ExportFormat;
 use axpoint_domain::export::{RenderChartRequest, SidecarExportRequest, SidecarExportResponse};
@@ -30,6 +30,8 @@ const SIDECAR_CHART_TIMEOUT: Duration = Duration::from_secs(30);
 const SIDECAR_EXPORT_TIMEOUT: Duration = Duration::from_secs(180);
 const SIDECAR_PII_TIMEOUT: Duration = Duration::from_secs(30);
 const SIDECAR_SCORING_TIMEOUT: Duration = Duration::from_secs(120);
+const SIDECAR_PARSE_PATH_TIMEOUT: Duration = Duration::from_mins(30);
+const SIDECAR_COMMIT_STAGING_TIMEOUT: Duration = Duration::from_mins(30);
 
 #[derive(Debug, Deserialize)]
 struct SidecarErrorEnvelope {
@@ -103,7 +105,7 @@ fn map_sidecar_error(status: StatusCode, raw_body: &str) -> AppError {
         StatusCode::PAYLOAD_TOO_LARGE => AppError::PayloadTooLarge("UPLOAD_TOO_LARGE"),
         StatusCode::UNSUPPORTED_MEDIA_TYPE => AppError::Unsupported("UNSUPPORTED_FORMAT"),
         StatusCode::UNPROCESSABLE_ENTITY => match code {
-            "SCHEMA_BREAKING_CHANGE" => AppError::Unprocessable {
+            "SCHEMA_BREAKING_CHANGE" | "SCHEMA_DRIFT_BLOCKED" => AppError::Unprocessable {
                 code: "SCHEMA_BREAKING_CHANGE",
                 message: msg,
             },
@@ -209,6 +211,40 @@ impl SidecarPort for HttpSidecarClient {
             .send()
             .await
             .map_err(|err| AppError::Parser(format!("sidecar /parse/unified failed: {err}")))?;
+
+        Self::decode_response(resp).await
+    }
+
+    async fn parse_unified_by_path(
+        &self,
+        tenant_id: &str,
+        timezone: &str,
+        relative_path: &str,
+        filename: &str,
+        options: &BTreeMap<String, String>,
+    ) -> Result<UnifiedParseResponse, AppError> {
+        let req_body = SidecarParseByPathRequest {
+            relative_path: relative_path.to_owned(),
+            filename: filename.to_owned(),
+            options: options.clone(),
+        };
+        let resp = self
+            .http
+            .post(self.endpoint("/parse/unified_by_path"))
+            .header("X-AxPoint-Tenant", tenant_id)
+            .header("X-AxPoint-Timezone", timezone)
+            .header("traceparent", outbound_traceparent())
+            .timeout(SIDECAR_PARSE_PATH_TIMEOUT)
+            .json(&req_body)
+            .send()
+            .await
+            .map_err(|err| {
+                if err.is_timeout() {
+                    AppError::Timeout("SIDECAR_PARSE_TIMEOUT")
+                } else {
+                    AppError::Parser(format!("sidecar /parse/unified_by_path failed: {err}"))
+                }
+            })?;
 
         Self::decode_response(resp).await
     }
@@ -330,11 +366,16 @@ impl SidecarPort for HttpSidecarClient {
             .header("X-AxPoint-Tenant", tenant_id)
             .header("X-AxPoint-Timezone", timezone)
             .header("traceparent", outbound_traceparent())
+            .timeout(SIDECAR_COMMIT_STAGING_TIMEOUT)
             .json(req)
             .send()
             .await
             .map_err(|err| {
-                AppError::Parser(format!("sidecar /lake/commit_staging failed: {err}"))
+                if err.is_timeout() {
+                    AppError::Timeout("SIDECAR_COMMIT_TIMEOUT")
+                } else {
+                    AppError::Parser(format!("sidecar /lake/commit_staging failed: {err}"))
+                }
             })?;
 
         Self::decode_response(resp).await
@@ -428,6 +469,40 @@ impl SidecarPort for HttpSidecarClient {
             .send()
             .await
             .map_err(|err| AppError::Parser(format!("sidecar /lake/materialize failed: {err}")))?;
+
+        Self::decode_response(resp).await
+    }
+
+    async fn list_reference_catalog(
+        &self,
+    ) -> Result<Vec<axpoint_domain::axhub::ReferenceDatasetSpec>, AppError> {
+        let resp = self
+            .http
+            .get(self.endpoint("/reference/catalog"))
+            .header("traceparent", outbound_traceparent())
+            .send()
+            .await
+            .map_err(|err| AppError::Parser(format!("sidecar /reference/catalog failed: {err}")))?;
+
+        Self::decode_response(resp).await
+    }
+
+    async fn install_reference_dataset(
+        &self,
+        tenant_id: &str,
+        timezone: &str,
+        req: &axpoint_domain::axhub::InstallReferenceSidecarRequest,
+    ) -> Result<SidecarSyncResult, AppError> {
+        let resp = self
+            .http
+            .post(self.endpoint("/reference/install"))
+            .header("X-AxPoint-Tenant", tenant_id)
+            .header("X-AxPoint-Timezone", timezone)
+            .header("traceparent", outbound_traceparent())
+            .json(req)
+            .send()
+            .await
+            .map_err(|err| AppError::Parser(format!("sidecar /reference/install failed: {err}")))?;
 
         Self::decode_response(resp).await
     }

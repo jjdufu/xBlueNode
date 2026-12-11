@@ -27,6 +27,22 @@ impl FromRequestParts<AppState> for AuthPrincipal {
             }
         }
 
+        let bearer_from_api_key: Option<String> = if parts.headers.contains_key(AUTHORIZATION) {
+            None
+        } else if let Some(raw_key) = parts.headers.get("x-api-key") {
+            let key_str = raw_key
+                .to_str()
+                .map_err(|_| HttpError(AppError::Unauthorized("TOKEN_INVALID")))?
+                .trim();
+            if key_str.is_empty() {
+                None
+            } else {
+                Some(format!("Bearer {key_str}"))
+            }
+        } else {
+            None
+        };
+
         let auth_header = match parts.headers.get(AUTHORIZATION) {
             Some(raw) => {
                 let s = raw
@@ -34,7 +50,7 @@ impl FromRequestParts<AppState> for AuthPrincipal {
                     .map_err(|_| HttpError(AppError::Unauthorized("TOKEN_INVALID")))?;
                 Some(s)
             }
-            None => None,
+            None => bearer_from_api_key.as_deref(),
         };
 
         let principal = state.authenticator.authenticate(auth_header).await?;

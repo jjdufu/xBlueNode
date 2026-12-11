@@ -1074,9 +1074,9 @@ function StudioCanvasInner({
       className="relative flex flex-col flex-1 min-h-[360px] w-full rounded-md border border-border bg-muted/15 overflow-hidden"
       data-testid="xbluestudio-canvas"
     >
-      {/* Docked Canvas Header Toolbar (Zero Card Occlusion) */}
-      <div className="z-10 flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-border bg-card/95 shrink-0">
-        <div className="flex-1 min-w-0 flex flex-nowrap items-center gap-1.5 overflow-x-auto">
+      {/* Docked Canvas Header Toolbar (Zero Card Occlusion, Multi-Line Safe) */}
+      <div className="z-10 flex items-start justify-between gap-2 px-2.5 py-1.5 border-b border-border bg-card/95 shrink-0">
+        <div className="flex-1 min-w-0 flex flex-wrap items-center gap-1.5">
           <SegmentedControl<StudioCanvasViewMode>
             value={viewMode}
             onChange={setViewMode}
@@ -1317,7 +1317,7 @@ function StudioCanvasInner({
                 <Select
                   value={newEdgeSrc}
                   onChange={(e) => setNewEdgeSrc(e.target.value)}
-                  className="h-8 px-1.5 font-mono-tech"
+                  className="h-8 w-full px-1.5 font-mono-tech"
                 >
                   <option value="">{tx("源类型", "Source")}</option>
                   {nodeTypes.map((nt) => (
@@ -1336,7 +1336,7 @@ function StudioCanvasInner({
                 <Select
                   value={newEdgeDst}
                   onChange={(e) => setNewEdgeDst(e.target.value)}
-                  className="h-8 px-1.5 font-mono-tech"
+                  className="h-8 w-full px-1.5 font-mono-tech"
                 >
                   <option value="">{tx("目标类型", "Target")}</option>
                   {nodeTypes.map((nt) => (

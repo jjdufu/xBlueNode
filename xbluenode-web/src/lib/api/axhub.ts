@@ -216,6 +216,29 @@ export interface EnqueueUploadResponse {
   deduplicated: boolean;
 }
 
+export interface InitChunkedUploadRequest {
+  filename: string;
+  total_size_bytes?: number;
+  chunk_size_bytes?: number;
+  to_knowledge?: boolean;
+  to_datasets?: boolean;
+  dataset_prefix?: string;
+  options?: Record<string, string>;
+}
+
+export interface InitChunkedUploadResponse {
+  session_id: string;
+  upload_id: string;
+  chunk_size_bytes: number;
+}
+
+export interface UploadChunkPartResponse {
+  session_id: string;
+  part_number: number;
+  size_bytes: number;
+  sha256: string;
+}
+
 export interface ParsedTablePreview {
   table_name: string;
   origin: string;
@@ -286,6 +309,24 @@ export interface LineageEdge {
   dst_id: string;
   via: string;
   created_at: string;
+}
+
+export interface ReferenceDatasetItem {
+  key: string;
+  dataset_name: string;
+  display_name: string;
+  description: string;
+  category: string;
+  row_count: number;
+  tags: string[];
+  installed: boolean;
+  dataset_id?: string | null;
+}
+
+export interface InstallReferenceResponse {
+  dataset: Dataset;
+  rows_written: number;
+  snapshot_id: number | null;
 }
 
 export interface CredentialSummary {
@@ -475,10 +516,19 @@ export const axhubApi = {
       { method: "DELETE" }
     ),
 
-  syncDataset: (id: string) =>
+  syncDataset: (
+    id: string,
+    options?: { full_refresh?: boolean; reset_cursor?: string }
+  ) =>
     requestJson<{ job_id: string; existing?: boolean }>(
       `/api/axhub/datasets/${encodeURIComponent(id)}/sync`,
-      { method: "POST" }
+      options
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(options),
+          }
+        : { method: "POST" }
     ),
 
   listSyncJobs: (id: string, limit = 20) =>
@@ -566,6 +616,39 @@ export const axhubApi = {
       body: formData,
     }),
 
+  initChunkedUpload: (payload: InitChunkedUploadRequest) =>
+    requestJson<InitChunkedUploadResponse>("/api/axhub/uploads/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  uploadChunkPart: (sessionId: string, partNumber: number, chunk: Blob) =>
+    requestJson<UploadChunkPartResponse>(
+      `/api/axhub/uploads/sessions/${encodeURIComponent(sessionId)}/parts/${partNumber}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: chunk,
+      }
+    ),
+
+  completeChunkedUpload: (sessionId: string, totalParts: number) =>
+    requestJson<EnqueueUploadResponse>(
+      `/api/axhub/uploads/sessions/${encodeURIComponent(sessionId)}/complete`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ total_parts: totalParts }),
+      }
+    ),
+
+  abortChunkedUpload: (sessionId: string) =>
+    requestJson<{ aborted: boolean }>(
+      `/api/axhub/uploads/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
+    ),
+
   previewUpload: (formData: FormData) =>
     requestJson<UnifiedParsePreviewResponse>("/api/axhub/uploads/preview", {
       method: "POST",
@@ -620,5 +703,14 @@ export const axhubApi = {
     requestJson<{ deleted: boolean }>(
       `/api/axhub/glossary/${encodeURIComponent(id)}`,
       { method: "DELETE" }
+    ),
+
+  listReferenceDatasets: () =>
+    requestJson<ReferenceDatasetItem[]>("/api/axhub/reference-datasets"),
+
+  installReferenceDataset: (key: string) =>
+    requestJson<InstallReferenceResponse>(
+      `/api/axhub/reference-datasets/${encodeURIComponent(key)}/install`,
+      { method: "POST" }
     ),
 };

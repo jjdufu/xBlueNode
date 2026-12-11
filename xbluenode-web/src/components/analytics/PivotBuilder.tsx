@@ -467,7 +467,7 @@ export function PivotBuilder({
           <Select
             value={selectedDataset}
             onChange={(e) => handleDatasetChange(e.target.value)}
-            className="h-8 font-mono-tech"
+            className="h-8 w-56 font-mono-tech"
             data-testid="pivot-dataset-select"
           >
             {sourceOptions.length === 0 && (
@@ -488,7 +488,7 @@ export function PivotBuilder({
               <Select
                 value={timeBucketField}
                 onChange={(e) => setTimeBucketField(e.target.value)}
-                className="h-8 font-mono-tech"
+                className="h-8 w-36 font-mono-tech"
                 data-testid="pivot-time-field-select"
               >
                 <option value="">{tx("关闭", "Off")}</option>

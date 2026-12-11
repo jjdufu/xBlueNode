@@ -4,6 +4,7 @@ import {
   Award,
   BarChart3,
   Code2,
+  Globe,
   Sparkles,
   TableProperties,
   Wand2,
@@ -29,6 +30,7 @@ import {
   ChartStudioPanel,
   type ChartStudioSeed,
 } from "@/components/analytics/ChartStudioPanel";
+import { DataApiManager } from "@/components/analytics/DataApiManager";
 import { MetricManager } from "@/components/analytics/MetricManager";
 import {
   PinToDashboardModal,
@@ -47,7 +49,7 @@ import {
 } from "@/components/ui/primitives";
 import { AxQueryPage } from "@/pages/AxQueryPage";
 
-type StudioTab = "ask" | "sql" | "chart" | "pivot" | "metrics" | "transform";
+type StudioTab = "ask" | "sql" | "chart" | "pivot" | "metrics" | "transform" | "data-api";
 
 function resolveAnalyticsTab(rawTab: string | null): StudioTab {
   const normalized = (rawTab ?? "").trim().toLowerCase();
@@ -69,6 +71,9 @@ function resolveAnalyticsTab(rawTab: string | null): StudioTab {
   }
   if (normalized === "transform" || normalized === "federation") {
     return "transform";
+  }
+  if (normalized === "data-api" || normalized === "api" || normalized === "apis") {
+    return "data-api";
   }
   return "sql";
 }
@@ -129,6 +134,7 @@ export function AnalyticsStudioPage() {
   const [chartStudioSeed, setChartStudioSeed] =
     useState<ChartStudioSeed | null>(null);
   const [pinDraft, setPinDraft] = useState<PinChartDraftSpec | null>(null);
+  const [dataApiSeedSql, setDataApiSeedSql] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveTab(resolveAnalyticsTab(tabParam));
@@ -403,9 +409,15 @@ export function AnalyticsStudioPage() {
                 },
                 {
                   key: "transform",
-                  label: tx("数据变换", "Transform"),
+                  label: tx("增量建模", "Transforms"),
                   icon: <Wand2 className="h-3.5 w-3.5" />,
                   testId: "analytics-tab-transform",
+                },
+                {
+                  key: "data-api",
+                  label: tx("数据 API", "Data API"),
+                  icon: <Globe className="h-3.5 w-3.5 text-xblue" />,
+                  testId: "analytics-tab-data-api",
                 },
               ]}
             />
@@ -421,15 +433,22 @@ export function AnalyticsStudioPage() {
         />
       ) : (
         <div className="flex flex-1 min-h-0 overflow-hidden">
-          {activeTab === "metrics" ? (
+          {activeTab === "metrics" || activeTab === "data-api" ? (
             <div className="flex-1 min-w-0 min-h-0 overflow-y-auto p-1">
-              <MetricManager
-                catalog={catalog}
-                metrics={metrics}
-                onRefreshMetrics={loadMetrics}
-                onOpenChartStudio={handleOpenChartStudio}
-                onPinToDashboard={setPinDraft}
-              />
+              {activeTab === "metrics" ? (
+                <MetricManager
+                  catalog={catalog}
+                  metrics={metrics}
+                  onRefreshMetrics={loadMetrics}
+                  onOpenChartStudio={handleOpenChartStudio}
+                  onPinToDashboard={setPinDraft}
+                />
+              ) : (
+                <DataApiManager
+                  seedSql={dataApiSeedSql}
+                  onClearSeedSql={() => setDataApiSeedSql(null)}
+                />
+              )}
             </div>
           ) : (
             <ResizableWorkspace
@@ -496,6 +515,22 @@ export function AnalyticsStudioPage() {
                                     void handleDeleteSavedQuery(id)
                                   }
                                 />
+                                {sqlText.trim().length > 0 && (
+                                  <div className="flex justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setDataApiSeedSql(sqlText.trim());
+                                        handleSwitchTab("data-api");
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded border border-xblue/40 bg-xblue-soft/60 px-2.5 py-1 text-[11px] font-medium text-xblue hover:bg-xblue-soft transition"
+                                      data-testid="publish-sql-as-data-api-btn"
+                                    >
+                                      <Globe className="h-3 w-3" />
+                                      {tx("将当前 SQL 发布为 Data API", "Publish SQL as Data API")}
+                                    </button>
+                                  </div>
+                                )}
                                 {sqlError && (
                                   <Card
                                     className="shrink-0 border-red-500/30 bg-red-500/5 p-3 text-xs text-red-600 dark:text-red-400"

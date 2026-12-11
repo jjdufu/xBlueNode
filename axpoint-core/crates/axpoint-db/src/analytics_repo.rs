@@ -5,13 +5,14 @@ use std::str::FromStr;
 
 use axpoint_domain::AppError;
 use axpoint_domain::analytics::{
-    AskCitation, AskFeedbackKind, AskIntent, AskTurnRecord, CreateMetricRequest,
-    CreateSavedQueryRequest, FewShotTurn, GroundingEvalRunRecord, GroundingEvalTrack,
-    LinkedColumnHit, LinkedMetricHit, LinkedObjects, MetricDef, MetricDimension, NewAskTurnInput,
-    NewGroundingEvalRunInput, NewQueryHistoryEntry, NewScoreModelInput, NewTransformDraftInput,
-    PromoteScoreModelResponse, QueryHistoryEntry, QueryHistoryKind, QueryHistoryListQuery,
-    QueryHistoryStatus, QueryParamSpec, SavedQuery, SavedQueryKind, SchemaRecallBundle,
-    ScoreModelListQuery, ScoreModelRecord, TransformDraft, TransformDraftStatus, TransformPreview,
+    AskCitation, AskFeedbackKind, AskIntent, AskTurnRecord, CreateDataApiRequest,
+    CreateMetricRequest, CreateSavedQueryRequest, DataApiCallLog, DataApiEndpoint, FewShotTurn,
+    GroundingEvalRunRecord, GroundingEvalTrack, LinkedColumnHit, LinkedMetricHit, LinkedObjects,
+    MetricDef, MetricDimension, NewAskTurnInput, NewDataApiCallInput, NewGroundingEvalRunInput,
+    NewQueryHistoryEntry, NewScoreModelInput, NewTransformDraftInput, PromoteScoreModelResponse,
+    QueryHistoryEntry, QueryHistoryKind, QueryHistoryListQuery, QueryHistoryStatus, QueryParamSpec,
+    SavedQuery, SavedQueryKind, SchemaRecallBundle, ScoreModelListQuery, ScoreModelRecord,
+    TransformDraft, TransformDraftStatus, TransformPreview, UpdateDataApiRequest,
     UpdateMetricRequest, UpdateSavedQueryRequest, ds_column_embedding_id,
 };
 use axpoint_domain::axhub::{ColumnProfile, Dataset, DatasetStatus, PaginatedList, SchemaPolicy};
@@ -635,6 +636,7 @@ fn decode_ask_turn_row(row: &sqlx::postgres::PgRow) -> Result<AskTurnRecord, App
 
 fn decode_transform_draft_row(row: &sqlx::postgres::PgRow) -> Result<TransformDraft, AppError> {
     let status = parse_transform_draft_status(&row.get::<String, _>("status"))?;
+    let sync_mode = SyncMode::from_str(&row.get::<String, _>("sync_mode"))?;
     let preview_val: serde_json::Value = row.get("preview");
     let preview: TransformPreview = serde_json::from_value(preview_val).unwrap_or_default();
 
@@ -646,10 +648,64 @@ fn decode_transform_draft_row(row: &sqlx::postgres::PgRow) -> Result<TransformDr
         sql_text: row.get("sql_text"),
         preview,
         target_dataset_name: row.get("target_dataset_name"),
+        sync_mode,
+        cursor_column: row.get("cursor_column"),
+        primary_key: row.get("primary_key"),
+        schedule_cron: row.get("schedule_cron"),
         status,
         dataset_id: row.get("dataset_id"),
         created_at: row.get("created_at"),
     })
+}
+
+fn decode_data_api_row(row: &sqlx::postgres::PgRow) -> DataApiEndpoint {
+    let params_val: serde_json::Value = row.get("params_schema");
+    let params_schema: Vec<QueryParamSpec> =
+        serde_json::from_value(params_val).unwrap_or_default();
+    DataApiEndpoint {
+        id: row.get("id"),
+        slug: row.get("slug"),
+        name: row.get("name"),
+        description: row.get("description"),
+        sql_template: row.get("sql_template"),
+        params_schema,
+        rate_limit_rpm: row.get("rate_limit_rpm"),
+        max_rows: row.get("max_rows"),
+        enabled: row.get("enabled"),
+        call_count: row.get("call_count"),
+        last_called_at: row.get("last_called_at"),
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    }
+}
+
+fn decode_data_api_call_row(row: &sqlx::postgres::PgRow) -> DataApiCallLog {
+    DataApiCallLog {
+        id: row.get("id"),
+        api_id: row.get("api_id"),
+        caller_user_id: row.get("caller_user_id"),
+        format: row.get("format"),
+        status_code: row.get("status_code"),
+        row_count: row.get("row_count"),
+        duration_ms: row.get("duration_ms"),
+        params_json: row.get("params_json"),
+        error_code: row.get("error_code"),
+        created_at: row.get("created_at"),
+    }
+}
+
+fn is_valid_data_api_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    if bytes.len() < 2 || bytes.len() > 63 {
+        return false;
+    }
+    if bytes.first().is_none_or(|b| !b.is_ascii_lowercase()) {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
 }
 
 fn decode_dataset_row(row: &sqlx::postgres::PgRow) -> Result<Dataset, AppError> {
@@ -2907,14 +2963,26 @@ impl AnalyticsRepository for PgStore {
         })?;
 
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let sync_mode_str = match input.sync_mode {
+            SyncMode::Snapshot => "SNAPSHOT",
+            SyncMode::Append => "APPEND",
+            SyncMode::Upsert => "UPSERT",
+            SyncMode::LogCdc => {
+                return Err(AppError::bad(
+                    "INVALID_ARGUMENT",
+                    "LOG_CDC is not valid for DERIVED_VIEW transforms",
+                ));
+            }
+        };
         let row = sqlx::query(
             "INSERT INTO an_transform_drafts (
                  tenant_id, user_id, instruction, source_dataset_ids, sql_text,
-                 preview, target_dataset_name, status
+                 preview, target_dataset_name, sync_mode, cursor_column, primary_key, schedule_cron, status
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'DRAFT')
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'DRAFT')
              RETURNING id, user_id, instruction, source_dataset_ids, sql_text,
-                       preview, target_dataset_name, status, dataset_id, created_at",
+                       preview, target_dataset_name, sync_mode, cursor_column, primary_key,
+                       schedule_cron, status, dataset_id, created_at",
         )
         .bind(tenant_id)
         .bind(input.user_id)
@@ -2923,6 +2991,10 @@ impl AnalyticsRepository for PgStore {
         .bind(&input.sql_text)
         .bind(preview_json)
         .bind(target_name)
+        .bind(sync_mode_str)
+        .bind(&input.cursor_column)
+        .bind(&input.primary_key)
+        .bind(&input.schedule_cron)
         .fetch_one(&mut *tx)
         .await
         .map_err(|err| AppError::Database(format!("insert an_transform_drafts failed: {err}")))?;
@@ -2941,7 +3013,8 @@ impl AnalyticsRepository for PgStore {
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
         let maybe_row = sqlx::query(
             "SELECT id, user_id, instruction, source_dataset_ids, sql_text,
-                    preview, target_dataset_name, status, dataset_id, created_at
+                    preview, target_dataset_name, sync_mode, cursor_column, primary_key,
+                    schedule_cron, status, dataset_id, created_at
                FROM an_transform_drafts
               WHERE id = $1",
         )
@@ -2999,7 +3072,8 @@ impl AnalyticsRepository for PgStore {
                     preview = $3
               WHERE id = $1
               RETURNING id, user_id, instruction, source_dataset_ids, sql_text,
-                        preview, target_dataset_name, status, dataset_id, created_at",
+                        preview, target_dataset_name, sync_mode, cursor_column, primary_key,
+                        schedule_cron, status, dataset_id, created_at",
         )
         .bind(id)
         .bind(sql_text)
@@ -3046,7 +3120,8 @@ impl AnalyticsRepository for PgStore {
                     dataset_id = $2
               WHERE id = $1
               RETURNING id, user_id, instruction, source_dataset_ids, sql_text,
-                        preview, target_dataset_name, status, dataset_id, created_at",
+                        preview, target_dataset_name, sync_mode, cursor_column, primary_key,
+                        schedule_cron, status, dataset_id, created_at",
         )
         .bind(id)
         .bind(dataset_id)
@@ -3092,7 +3167,8 @@ impl AnalyticsRepository for PgStore {
                 SET status = 'DISCARDED'
               WHERE id = $1
               RETURNING id, user_id, instruction, source_dataset_ids, sql_text,
-                        preview, target_dataset_name, status, dataset_id, created_at",
+                        preview, target_dataset_name, sync_mode, cursor_column, primary_key,
+                        schedule_cron, status, dataset_id, created_at",
         )
         .bind(id)
         .fetch_one(&mut *tx)
@@ -3498,6 +3574,310 @@ impl AnalyticsRepository for PgStore {
             model,
             demoted_model_id,
         }))
+    }
+
+    async fn list_data_apis(&self, tenant_id: &str) -> Result<Vec<DataApiEndpoint>, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let rows = sqlx::query(
+            "SELECT id, slug, name, description, sql_template, params_schema,
+                    rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                    created_by, created_at, updated_at
+               FROM an_data_apis
+              ORDER BY created_at DESC",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("list an_data_apis failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit list_data_apis tx: {err}")))?;
+        Ok(rows.iter().map(decode_data_api_row).collect())
+    }
+
+    async fn get_data_api(
+        &self,
+        tenant_id: &str,
+        id: Uuid,
+    ) -> Result<Option<DataApiEndpoint>, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let maybe = sqlx::query(
+            "SELECT id, slug, name, description, sql_template, params_schema,
+                    rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                    created_by, created_at, updated_at
+               FROM an_data_apis
+              WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("get an_data_apis failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit get_data_api tx: {err}")))?;
+        Ok(maybe.as_ref().map(decode_data_api_row))
+    }
+
+    async fn get_data_api_by_slug(
+        &self,
+        tenant_id: &str,
+        slug: &str,
+    ) -> Result<Option<DataApiEndpoint>, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let maybe = sqlx::query(
+            "SELECT id, slug, name, description, sql_template, params_schema,
+                    rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                    created_by, created_at, updated_at
+               FROM an_data_apis
+              WHERE slug = $1",
+        )
+        .bind(slug.trim())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("get an_data_apis by slug failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit get_data_api_by_slug tx: {err}")))?;
+        Ok(maybe.as_ref().map(decode_data_api_row))
+    }
+
+    async fn create_data_api(
+        &self,
+        tenant_id: &str,
+        created_by: Option<Uuid>,
+        req: CreateDataApiRequest,
+    ) -> Result<DataApiEndpoint, AppError> {
+        let slug = req.slug.trim();
+        if !is_valid_data_api_slug(slug) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                format!("data api slug '{slug}' must match ^[a-z][a-z0-9_-]{{1,62}}$"),
+            ));
+        }
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err(AppError::bad("INVALID_ARGUMENT", "data api name cannot be empty"));
+        }
+        if !(1..=60_000).contains(&req.rate_limit_rpm) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "rate_limit_rpm must be in 1..=60000",
+            ));
+        }
+        if !(1..=50_000).contains(&req.max_rows) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "max_rows must be in 1..=50000",
+            ));
+        }
+        let params_json = serde_json::to_value(&req.params_schema).map_err(|err| {
+            AppError::bad("INVALID_ARGUMENT", format!("serialize params_schema: {err}"))
+        })?;
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let row = sqlx::query(
+            "INSERT INTO an_data_apis (
+                 tenant_id, slug, name, description, sql_template, params_schema,
+                 rate_limit_rpm, max_rows, enabled, created_by
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             RETURNING id, slug, name, description, sql_template, params_schema,
+                       rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                       created_by, created_at, updated_at",
+        )
+        .bind(tenant_id)
+        .bind(slug)
+        .bind(name)
+        .bind(req.description.trim())
+        .bind(req.sql_template.trim())
+        .bind(params_json)
+        .bind(req.rate_limit_rpm)
+        .bind(req.max_rows)
+        .bind(req.enabled)
+        .bind(created_by)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| {
+            if let sqlx::Error::Database(ref db_err) = err
+                && db_err.code().as_deref() == Some("23505")
+            {
+                return AppError::Conflict("DATA_API_SLUG_TAKEN");
+            }
+            AppError::Database(format!("insert an_data_apis failed: {err}"))
+        })?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit create_data_api tx: {err}")))?;
+        Ok(decode_data_api_row(&row))
+    }
+
+    async fn update_data_api(
+        &self,
+        tenant_id: &str,
+        id: Uuid,
+        req: UpdateDataApiRequest,
+    ) -> Result<Option<DataApiEndpoint>, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let existing_opt = sqlx::query(
+            "SELECT id, slug, name, description, sql_template, params_schema,
+                    rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                    created_by, created_at, updated_at
+               FROM an_data_apis
+              WHERE id = $1
+              FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("lock an_data_apis failed: {err}")))?;
+
+        let Some(existing_row) = existing_opt else {
+            tx.commit()
+                .await
+                .map_err(|err| AppError::Database(format!("commit noop update_data_api: {err}")))?;
+            return Ok(None);
+        };
+        let existing = decode_data_api_row(&existing_row);
+        let name = req.name.map_or(existing.name, |s| s.trim().to_owned());
+        let description = req
+            .description
+            .map_or(existing.description, |s| s.trim().to_owned());
+        let sql_template = req
+            .sql_template
+            .map_or(existing.sql_template, |s| s.trim().to_owned());
+        let params_schema = req.params_schema.unwrap_or(existing.params_schema);
+        let rate_limit_rpm = req.rate_limit_rpm.unwrap_or(existing.rate_limit_rpm);
+        let max_rows = req.max_rows.unwrap_or(existing.max_rows);
+        let enabled = req.enabled.unwrap_or(existing.enabled);
+
+        if !(1..=60_000).contains(&rate_limit_rpm) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "rate_limit_rpm must be in 1..=60000",
+            ));
+        }
+        if !(1..=50_000).contains(&max_rows) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "max_rows must be in 1..=50000",
+            ));
+        }
+        let params_json = serde_json::to_value(&params_schema).map_err(|err| {
+            AppError::bad("INVALID_ARGUMENT", format!("serialize params_schema: {err}"))
+        })?;
+
+        let updated = sqlx::query(
+            "UPDATE an_data_apis
+                SET name = $2,
+                    description = $3,
+                    sql_template = $4,
+                    params_schema = $5,
+                    rate_limit_rpm = $6,
+                    max_rows = $7,
+                    enabled = $8,
+                    updated_at = NOW()
+              WHERE id = $1
+             RETURNING id, slug, name, description, sql_template, params_schema,
+                       rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                       created_by, created_at, updated_at",
+        )
+        .bind(id)
+        .bind(&name)
+        .bind(&description)
+        .bind(&sql_template)
+        .bind(params_json)
+        .bind(rate_limit_rpm)
+        .bind(max_rows)
+        .bind(enabled)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("update an_data_apis failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit update_data_api tx: {err}")))?;
+        Ok(Some(decode_data_api_row(&updated)))
+    }
+
+    async fn delete_data_api(&self, tenant_id: &str, id: Uuid) -> Result<bool, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let res = sqlx::query("DELETE FROM an_data_apis WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| AppError::Database(format!("delete an_data_apis failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit delete_data_api tx: {err}")))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn record_data_api_call(
+        &self,
+        tenant_id: &str,
+        input: NewDataApiCallInput,
+    ) -> Result<(), AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        sqlx::query(
+            "INSERT INTO an_data_api_calls (
+                 tenant_id, api_id, caller_user_id, format, status_code,
+                 row_count, duration_ms, params_json, error_code
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(tenant_id)
+        .bind(input.api_id)
+        .bind(input.caller_user_id)
+        .bind(&input.format)
+        .bind(input.status_code)
+        .bind(input.row_count)
+        .bind(input.duration_ms)
+        .bind(input.params_json)
+        .bind(&input.error_code)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("insert an_data_api_calls failed: {err}")))?;
+
+        sqlx::query(
+            "UPDATE an_data_apis
+                SET call_count = call_count + 1,
+                    last_called_at = NOW()
+              WHERE id = $1",
+        )
+        .bind(input.api_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("increment an_data_apis call_count: {err}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit record_data_api_call tx: {err}")))?;
+        Ok(())
+    }
+
+    async fn list_data_api_calls(
+        &self,
+        tenant_id: &str,
+        api_id: Uuid,
+        limit: u32,
+    ) -> Result<Vec<DataApiCallLog>, AppError> {
+        let capped = i64::from(limit.clamp(1, 200));
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let rows = sqlx::query(
+            "SELECT id, api_id, caller_user_id, format, status_code,
+                    row_count, duration_ms, params_json, error_code, created_at
+               FROM an_data_api_calls
+              WHERE api_id = $1
+              ORDER BY created_at DESC
+              LIMIT $2",
+        )
+        .bind(api_id)
+        .bind(capped)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("list an_data_api_calls failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit list_data_api_calls tx: {err}")))?;
+        Ok(rows.iter().map(decode_data_api_call_row).collect())
     }
 }
 

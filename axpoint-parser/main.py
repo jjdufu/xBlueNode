@@ -18,6 +18,7 @@ from connectors.base import arrow_table_to_preview
 from connectors.registry import create_connector, list_connector_specs
 from exporters import export_document, normalize_export_format
 from lake.maintenance import run_maintenance
+from lake.reference import install_reference_dataset, list_reference_catalog
 from lake.writer import (
     commit_staging,
     drop_lake_table,
@@ -26,7 +27,12 @@ from lake.writer import (
     preview_lake,
     sync_dataset,
 )
-from parsers.engine import parse_bytes_to_markdown, parse_preview, parse_unified
+from parsers.engine import (
+    parse_bytes_to_markdown,
+    parse_preview,
+    parse_unified,
+    parse_unified_by_path,
+)
 from pii import analyze_texts, anonymize_texts
 from schemas import (
     CommitStagingRequest,
@@ -35,17 +41,20 @@ from schemas import (
     ConnectorSpecModel,
     DiscoveredObject,
     DropLakeTableRequest,
+    InstallReferenceRequest,
     LakeMaintenanceRequest,
     LakeMaintenanceResult,
     LakePreviewRequest,
     LakeSnapshotInfo,
     MaterializeRequest,
+    ParseByPathRequest,
     ParseResponse,
     PiiAnalyzeRequest,
     PiiAnalyzeResponse,
     PiiAnonymizeRequest,
     PiiAnonymizeResponse,
     PreviewResponse,
+    ReferenceDatasetSpec,
     RenderChartRequest,
     SidecarExportRequest,
     SidecarExportResponse,
@@ -277,6 +286,23 @@ async def parse_unified_endpoint(
     )
 
 
+@app.post("/parse/unified_by_path", response_model=UnifiedParseResponse)
+async def parse_unified_by_path_endpoint(
+    request: Request,
+    body: ParseByPathRequest,
+) -> UnifiedParseResponse:
+    tenant_id = _header_tenant(request)
+    tz = _header_timezone(request)
+    return await asyncio.to_thread(
+        parse_unified_by_path,
+        body.relative_path,
+        body.filename,
+        tenant_id=tenant_id,
+        timezone=tz,
+        options=body.options,
+    )
+
+
 @app.post("/parse/preview", response_model=UnifiedParseResponse)
 async def parse_preview_endpoint(
     request: Request,
@@ -421,6 +447,31 @@ async def post_lake_materialize(request: Request, req: MaterializeRequest) -> Sy
             )
     tz = _header_timezone(request)
     return materialize_derived_view(req, timezone_str=tz)
+
+
+@app.get("/reference/catalog", response_model=list[ReferenceDatasetSpec])
+async def get_reference_catalog() -> list[ReferenceDatasetSpec]:
+    return list_reference_catalog()
+
+
+@app.post(
+    "/reference/install",
+    response_model=SyncResult,
+    response_model_by_alias=True,
+)
+async def post_reference_install(request: Request, req: InstallReferenceRequest) -> SyncResult:
+    raw_hdr_tenant = request.headers.get("x-axpoint-tenant", "").strip()
+    body_tenant = validate_tenant_id(req.tenant_id)
+    if raw_hdr_tenant:
+        hdr_tenant = validate_tenant_id(raw_hdr_tenant)
+        if hdr_tenant != body_tenant:
+            raise SidecarError(
+                403,
+                "PERMISSION_DENIED",
+                "x-axpoint-tenant header does not match request tenant_id",
+            )
+    tz = _header_timezone(request)
+    return install_reference_dataset(req, timezone_str=tz)
 
 
 @app.post("/lake/preview", response_model=PreviewResponse)

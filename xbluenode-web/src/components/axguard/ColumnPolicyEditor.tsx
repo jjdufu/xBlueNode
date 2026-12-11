@@ -387,7 +387,7 @@ export function ColumnPolicyEditor({
             <Select
               value={targetRef}
               onChange={(e) => setTargetRef(e.target.value)}
-              className="h-8 text-xs"
+              className="h-8 w-56 text-xs"
             >
               {datasets.map((ds) => (
                 <option key={ds.id} value={ds.id}>
@@ -399,7 +399,7 @@ export function ColumnPolicyEditor({
             <Select
               value={targetRef}
               onChange={(e) => setTargetRef(e.target.value)}
-              className="h-8 text-xs"
+              className="h-8 w-56 text-xs"
             >
               {nodeTypes.map((nt) => (
                 <option key={nt.name} value={nt.name}>
@@ -413,15 +413,15 @@ export function ColumnPolicyEditor({
             placeholder={
               targetKind === "DATASET"
                 ? "00000000-0000-0000-0000-000000001310"
-                : "Warehouse"
+                : "HighRiskVehicle"
             }
             value={targetRef}
             onChange={(e) => setTargetRef(e.target.value)}
-            className="h-8 w-60 text-xs font-mono-tech"
+            className="h-8 w-full sm:w-80 text-xs font-mono-tech"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+        <div className="w-full flex flex-wrap items-center justify-between gap-3 text-[11px] text-muted-foreground">
           <div className="flex items-center gap-1.5">
             <ShieldCheck className="h-3.5 w-3.5 text-xblue shrink-0" />
             <span>

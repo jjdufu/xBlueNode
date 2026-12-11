@@ -351,8 +351,8 @@ export function MappingEditor({
         <EmptyState title={tx("暂无数据映射规则", "No data mappings")} />
       ) : (
         <div className="space-y-3 rounded-md border border-border bg-muted/10 p-3">
-          {/* Strictly <= 2 Columns per Row in Narrow Sidebar */}
-          <div className="grid grid-cols-2 gap-2">
+          {/* Single-column stack for long identifiers so narrow inspector never crushes inputs */}
+          <div className="grid grid-cols-1 gap-2.5">
             <div>
               <label className="block font-medium mb-1">
                 {tx("映射名称", "Mapping Name")}
@@ -361,7 +361,7 @@ export function MappingEditor({
                 value={currentMapping.name}
                 disabled={!canEdit}
                 onChange={(e) => updateCurrent({ name: e.target.value })}
-                placeholder="orders_to_order_nodes"
+                placeholder="map_vehicles_to_nodes"
                 className="h-8 text-xs font-mono-tech"
               />
             </div>

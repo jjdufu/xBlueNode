@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::axhub::{ColumnMeta, Dataset};
 use crate::enums::{
     AggFn, ConnectorType, DataType, DesignMaturity, GroundingMode, Permission, PiiCategory,
-    RollupGrain, WidgetKind,
+    RollupGrain, SyncMode, WidgetKind,
 };
 
 /// Principal context passed into [`crate::ports::AnalyticsQueryPort`] methods.
@@ -1527,6 +1527,10 @@ pub struct TransformPreview {
     pub removed_columns: Vec<String>,
 }
 
+const fn default_sync_mode_snapshot() -> SyncMode {
+    SyncMode::Snapshot
+}
+
 /// AI data transformation draft stored in `an_transform_drafts` (`§04.7`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransformDraft {
@@ -1544,6 +1548,18 @@ pub struct TransformDraft {
     pub preview: TransformPreview,
     /// Target `DERIVED_VIEW` dataset name.
     pub target_dataset_name: String,
+    /// Materialization strategy (`SNAPSHOT` | `APPEND` | `UPSERT`).
+    #[serde(default = "default_sync_mode_snapshot")]
+    pub sync_mode: SyncMode,
+    /// Optional monotonic watermark column for incremental `APPEND`/`UPSERT` materialization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_column: Option<String>,
+    /// Optional merge keys for `UPSERT` materialization.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub primary_key: Vec<String>,
+    /// Optional 5-field cron schedule for automated refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_cron: Option<String>,
     /// Draft status.
     pub status: TransformDraftStatus,
     /// Created dataset UUID once applied.
@@ -1567,6 +1583,18 @@ pub struct NewTransformDraftInput {
     pub preview: TransformPreview,
     /// Target dataset name (`^[a-z][a-z0-9_]{0,62}$`).
     pub target_dataset_name: String,
+    /// Materialization strategy (`SNAPSHOT` | `APPEND` | `UPSERT`).
+    #[serde(default = "default_sync_mode_snapshot")]
+    pub sync_mode: SyncMode,
+    /// Optional monotonic watermark column for incremental materialization.
+    #[serde(default)]
+    pub cursor_column: Option<String>,
+    /// Optional merge keys for `UPSERT` materialization.
+    #[serde(default)]
+    pub primary_key: Vec<String>,
+    /// Optional 5-field cron schedule.
+    #[serde(default)]
+    pub schedule_cron: Option<String>,
 }
 
 /// Request body for `POST /api/analytics/transform/draft`.
@@ -1583,6 +1611,18 @@ pub struct CreateTransformDraftRequest {
     pub source_datasets: Vec<Uuid>,
     /// Target `DERIVED_VIEW` dataset machine name (`^[a-z][a-z0-9_]{0,62}$`).
     pub target_dataset_name: String,
+    /// Optional materialization strategy (`SNAPSHOT` default, or `APPEND` / `UPSERT` for incremental pipelines).
+    #[serde(default = "default_sync_mode_snapshot")]
+    pub sync_mode: SyncMode,
+    /// Optional monotonic watermark column in query output for incremental `APPEND`/`UPSERT`.
+    #[serde(default)]
+    pub cursor_column: Option<String>,
+    /// Optional merge key columns for `UPSERT` deduplication.
+    #[serde(default)]
+    pub primary_key: Vec<String>,
+    /// Optional 5-field cron expression for scheduled incremental refresh.
+    #[serde(default)]
+    pub schedule_cron: Option<String>,
 }
 
 /// Request body for `PATCH /api/analytics/transform/{id}`.
@@ -1604,7 +1644,7 @@ pub struct ApplyTransformResponse {
     pub job_id: Uuid,
 }
 
-/// Internal Sidecar request for `POST /lake/materialize` (`§04.7`).
+/// Internal Sidecar request for `POST /lake/materialize` (`§04.7` + incremental modeling).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MaterializeRequest {
     /// Owning tenant identifier.
@@ -1617,6 +1657,18 @@ pub struct MaterializeRequest {
     pub sql: String,
     /// Idempotent sync batch UUID string.
     pub batch_id: String,
+    /// Materialization strategy (`SNAPSHOT` | `APPEND` | `UPSERT`).
+    #[serde(default = "default_sync_mode_snapshot")]
+    pub sync_mode: SyncMode,
+    /// Optional watermark column name in derived output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_column: Option<String>,
+    /// Previous committed high-watermark value (exclusive lower bound).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_from: Option<String>,
+    /// Merge key columns used by `UPSERT` mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub primary_key: Vec<String>,
 }
 
 /// Deterministic `UUIDv5` namespace helper for `DS_COLUMN` embeddings (`UUIDv5(dataset_id, column_name)` per `§04.6.3`).
@@ -1858,6 +1910,151 @@ pub struct SidecarScoreTrainResponse {
     pub embargo_dropped_rows: i64,
     /// Out-of-sample evaluation metrics across `validation_windows`.
     pub metrics_json: serde_json::Value,
+}
+
+/// Published parameterized SQL Data API endpoint stored in `an_data_apis`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataApiEndpoint {
+    /// Endpoint UUID.
+    pub id: Uuid,
+    /// URL slug unique per tenant (`^[a-z][a-z0-9_-]{1,62}$`).
+    pub slug: String,
+    /// Human-readable API title.
+    pub name: String,
+    /// API business description.
+    pub description: String,
+    /// Read-only parameterized `DuckDB` SQL template using `:param` placeholders.
+    pub sql_template: String,
+    /// Declared typed parameter specs (`QueryParamSpec`).
+    pub params_schema: Vec<QueryParamSpec>,
+    /// Per-caller requests-per-minute rate limit.
+    pub rate_limit_rpm: i32,
+    /// Maximum rows returned per call (`1..=50_000`).
+    pub max_rows: i32,
+    /// Whether the runtime endpoint accepts external calls.
+    pub enabled: bool,
+    /// Cumulative invocation count.
+    pub call_count: i64,
+    /// Timestamp of most recent invocation.
+    pub last_called_at: Option<DateTime<Utc>>,
+    /// Creator user UUID.
+    pub created_by: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Request body for `POST /api/analytics/data-apis`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateDataApiRequest {
+    /// URL slug (`^[a-z][a-z0-9_-]{1,62}$`).
+    pub slug: String,
+    /// Human-readable API name.
+    pub name: String,
+    /// Optional business description.
+    #[serde(default)]
+    pub description: String,
+    /// Parameterized read-only SQL template using `:param` placeholders.
+    pub sql_template: String,
+    /// Typed parameter definitions.
+    #[serde(default)]
+    pub params_schema: Vec<QueryParamSpec>,
+    /// Rate limit in requests per minute (`1..=60_000`, default `120`).
+    #[serde(default = "default_data_api_rpm")]
+    pub rate_limit_rpm: i32,
+    /// Max rows per invocation (`1..=50_000`, default `1_000`).
+    #[serde(default = "default_data_api_max_rows")]
+    pub max_rows: i32,
+    /// Whether immediately enabled (`true` default).
+    #[serde(default = "default_data_api_enabled")]
+    pub enabled: bool,
+}
+
+const fn default_data_api_rpm() -> i32 {
+    120
+}
+
+const fn default_data_api_max_rows() -> i32 {
+    1_000
+}
+
+const fn default_data_api_enabled() -> bool {
+    true
+}
+
+/// Request body for `PATCH /api/analytics/data-apis/{id}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateDataApiRequest {
+    /// Updated display name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Updated description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Updated parameterized SQL template.
+    #[serde(default)]
+    pub sql_template: Option<String>,
+    /// Updated typed parameter schema.
+    #[serde(default)]
+    pub params_schema: Option<Vec<QueryParamSpec>>,
+    /// Updated requests-per-minute limit.
+    #[serde(default)]
+    pub rate_limit_rpm: Option<i32>,
+    /// Updated max rows cap.
+    #[serde(default)]
+    pub max_rows: Option<i32>,
+    /// Updated enabled toggle.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// Metered invocation log entry from `an_data_api_calls`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataApiCallLog {
+    /// Monotonic log ID.
+    pub id: i64,
+    /// Target `an_data_apis.id`.
+    pub api_id: Uuid,
+    /// Authenticated caller user UUID.
+    pub caller_user_id: Option<Uuid>,
+    /// Output format (`json` | `csv` | `geojson`).
+    pub format: String,
+    /// HTTP status code returned.
+    pub status_code: i32,
+    /// Number of rows returned.
+    pub row_count: i32,
+    /// Execution latency in milliseconds.
+    pub duration_ms: i64,
+    /// Bound input parameters snapshot.
+    pub params_json: serde_json::Value,
+    /// Optional error code on failure.
+    pub error_code: Option<String>,
+    /// Invocation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Persistence input for recording a Data API invocation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewDataApiCallInput {
+    /// Target `an_data_apis.id`.
+    pub api_id: Uuid,
+    /// Caller user UUID.
+    pub caller_user_id: Option<Uuid>,
+    /// Output format (`json` | `csv` | `geojson`).
+    pub format: String,
+    /// HTTP status code.
+    pub status_code: i32,
+    /// Returned row count.
+    pub row_count: i32,
+    /// Execution duration in milliseconds.
+    pub duration_ms: i64,
+    /// Bound input parameters JSON.
+    pub params_json: serde_json::Value,
+    /// Optional error code.
+    pub error_code: Option<String>,
 }
 
 #[cfg(test)]

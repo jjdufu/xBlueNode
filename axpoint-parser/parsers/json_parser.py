@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import tempfile
 from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -8,8 +9,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import ijson
 import orjson
+import polars as pl
+import pyarrow as pa
+import pyarrow.parquet as pq
 from genson import SchemaBuilder
 
 from parsers.base import ParseContext, ParseResult
@@ -18,11 +23,13 @@ from parsers.blocks import (
     normalize_table_name,
     render_markdown_table,
 )
+from parsers.profiler import profile_polars_df
 from parsers.staging import write_rows_to_staging
 from schemas import ExtractedTable
 from security import SidecarError
 
-_STREAM_THRESHOLD_BYTES = 64 * 1024 * 1024
+_STREAM_THRESHOLD_BYTES = 32 * 1024 * 1024
+_STREAM_BATCH_ROWS = 100_000
 _MAX_FLATTEN_DEPTH = 6
 _MAX_SPLIT_GROUPS = 32
 _DISCRIMINATOR_CANDIDATES: tuple[str, ...] = (
@@ -377,12 +384,15 @@ class JsonParser:
         preview_limit_raw = ctx.options.get("preview_limit", "").strip()
         preview_limit = int(preview_limit_raw) if preview_limit_raw.isdigit() else 0
 
-        if is_jsonl:
+        if is_jsonl and len(data) <= _STREAM_THRESHOLD_BYTES:
             records, origin = self._read_jsonl(data, ctx)
             engine = "orjson-jsonl"
         elif len(data) > _STREAM_THRESHOLD_BYTES:
-            records, origin = self._read_large_ijson(data)
-            engine = "ijson-stream"
+            suffix = Path(ctx.filename).suffix.lower() or ".json"
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
+                tmp.write(data)
+                tmp.flush()
+                return self._parse_large_path_streaming(Path(tmp.name), ctx)
         else:
             try:
                 parsed = orjson.loads(data)
@@ -635,6 +645,240 @@ class JsonParser:
             tables=tables,
         )
 
+    def parse_path(self, path: Path, ctx: ParseContext) -> ParseResult:
+        """Stream-parse multi-GB JSON/JSONL/NDJSON-of-arrays directly from disk to Parquet."""
+        file_size = path.stat().st_size
+        split_by_opt = ctx.options.get("split_by", "").strip()
+        is_jsonl_opt = ctx.options.get("log_format", "").strip().lower() == "jsonl"
+        if file_size <= _STREAM_THRESHOLD_BYTES and not (
+            is_jsonl_opt and file_size > 16 * 1024 * 1024
+        ):
+            return self.parse(path.read_bytes(), ctx)
+        if split_by_opt and split_by_opt.upper() not in {"OFF", "NONE", "FALSE", "AUTO"}:
+            if file_size <= 128 * 1024 * 1024:
+                return self.parse(path.read_bytes(), ctx)
+        return self._parse_large_path_streaming(path, ctx)
+
+    def _detect_ndjson_of_arrays(self, path: Path) -> bool:
+        """Return True if the file contains multiple lines each holding a JSON array."""
+        non_empty = 0
+        array_lines = 0
+        with path.open("rb") as fh:
+            for _ in range(16):
+                raw_line = fh.readline()
+                if not raw_line:
+                    break
+                line = raw_line.strip()
+                if not line:
+                    continue
+                non_empty += 1
+                if line.startswith(b"[") and line.endswith(b"]"):
+                    array_lines += 1
+        return non_empty >= 2 and array_lines == non_empty
+
+    def _parse_large_path_streaming(self, path: Path, ctx: ParseContext) -> ParseResult:
+        stem = Path(ctx.filename).stem or "table"
+        table_name = normalize_table_name(stem, ctx.used_table_names)
+        ctx.staging_dir.mkdir(parents=True, exist_ok=True)
+        out_pq = ctx.staging_dir / f"{table_name}.parquet"
+
+        is_array_lines = self._detect_ndjson_of_arrays(path)
+        source_format = (
+            "jsonl"
+            if is_array_lines or path.suffix.lower() in {".jsonl", ".ndjson"}
+            else "json"
+        )
+        if is_array_lines:
+            raw_cols, norm_cols, comments, total_rows = self._stream_ndjson_to_parquet(
+                path, out_pq, ctx, array_lines=True
+            )
+            engine = "orjson-stream-parquet"
+            origin = "record_path=$[*][*]"
+        else:
+            raw_cols, norm_cols, comments, total_rows, engine = self._stream_duckdb_or_pyarrow_json(
+                path, out_pq, ctx
+            )
+            origin = "record_path=$[*]"
+
+        sample_df = pl.read_parquet(out_pq, n_rows=100_000)
+        if norm_cols != list(sample_df.columns) and len(norm_cols) == len(sample_df.columns):
+            sample_df = sample_df.rename(dict(zip(sample_df.columns, norm_cols, strict=True)))
+
+        profiles = profile_polars_df(
+            sample_df,
+            timezone_str=ctx.timezone,
+            source_comments=comments,
+        )
+        preview_rows = [sample_df.columns, *[list(r) for r in sample_df.head(20).iter_rows()]]
+        md_preview = render_markdown_table(preview_rows, max_rows=20)
+        rel_path = f"tenants/{ctx.tenant_id}/staging/{ctx.parse_id}/{table_name}.parquet"
+
+        if not ctx.write_staging and out_pq.exists():
+            out_pq.unlink(missing_ok=True)
+
+        extracted = ExtractedTable(
+            table_name=table_name,
+            origin=origin,
+            row_count=total_rows,
+            staging_path=rel_path,
+            columns=profiles,
+            header_rows=1,
+        )
+        col_summary = ", ".join(f"`{c.name}` ({c.data_type})" for c in profiles)
+        md = (
+            f"# {stem}\n\n"
+            f"- **文件名**：`{ctx.filename}`\n"
+            f"- **解析引擎**：`{engine}`（流式列存，共 {total_rows} 行）\n"
+            f"- **列清单**：{col_summary}\n\n"
+            f"{md_preview}"
+        )
+        return ParseResult(
+            title=stem,
+            source_format=source_format,
+            engine=engine,
+            markdown=md,
+            tables=[extracted],
+        )
+
+    def _stream_duckdb_or_pyarrow_json(
+        self, path: Path, out_pq: Path, ctx: ParseContext
+    ) -> tuple[list[str], list[str], list[str], int, str]:
+        """Use DuckDB read_json_auto -> Parquet, falling back to line-streaming PyArrow."""
+        try:
+            con = duckdb.connect()
+            try:
+                src_q = "'" + str(path).replace("'", "''") + "'"
+                dst_q = "'" + str(out_pq).replace("'", "''") + "'"
+                desc_rows = con.execute(
+                    f"DESCRIBE SELECT * FROM read_json_auto({src_q}, "
+                    f"maximum_object_size=67108864, ignore_errors=true)"
+                ).fetchall()
+                raw_cols = [str(r[0]) for r in desc_rows]
+                if not raw_cols:
+                    raise ValueError("no columns detected by read_json_auto")
+                norm_cols, comments, renamed = normalize_column_names(raw_cols)
+                for orig, new in renamed:
+                    ctx.add_warning("COLUMN_RENAMED", f"column {orig!r} normalized to {new!r}")
+                proj = ", ".join(
+                    f'"{orig.replace(chr(34), chr(34) * 2)}" AS '
+                    f'"{new.replace(chr(34), chr(34) * 2)}"'
+                    for orig, new in zip(raw_cols, norm_cols, strict=True)
+                )
+                con.execute(
+                    f"COPY (SELECT {proj} FROM read_json_auto({src_q}, "
+                    f"maximum_object_size=67108864, ignore_errors=true)) "
+                    f"TO {dst_q} (FORMAT PARQUET, COMPRESSION ZSTD)"
+                )
+            finally:
+                con.close()
+            total_rows = int(pq.ParquetFile(out_pq).metadata.num_rows)
+            return raw_cols, norm_cols, comments, total_rows, "duckdb-copy-json"
+        except Exception:
+            raw_cols, norm_cols, comments, total_rows = self._stream_ndjson_to_parquet(
+                path, out_pq, ctx, array_lines=False
+            )
+            return raw_cols, norm_cols, comments, total_rows, "orjson-stream-parquet"
+
+    def _stream_ndjson_to_parquet(
+        self,
+        path: Path,
+        out_pq: Path,
+        ctx: ParseContext,
+        *,
+        array_lines: bool,
+    ) -> tuple[list[str], list[str], list[str], int]:
+        """Stream NDJSON or NDJSON-of-arrays line-by-line into Zstd Parquet with bounded RAM."""
+        sample_records: list[dict[str, Any]] = []
+        with path.open("rb") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    parsed = orjson.loads(line)
+                except orjson.JSONDecodeError:
+                    continue
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        sample_records.append(item if isinstance(item, dict) else {"value": item})
+                        if len(sample_records) >= 4_000:
+                            break
+                elif isinstance(parsed, dict):
+                    sample_records.append(parsed)
+                if len(sample_records) >= 4_000:
+                    break
+
+        if not sample_records:
+            raise SidecarError(422, "PARSE_MALFORMED", "no valid JSON records found in stream")
+
+        raw_cols, arrow_types = _infer_stream_arrow_schema(sample_records)
+        norm_cols, comments, renamed = normalize_column_names(raw_cols)
+        for orig, new in renamed:
+            ctx.add_warning("COLUMN_RENAMED", f"column {orig!r} normalized to {new!r}")
+
+        pa_schema = pa.schema(
+            [
+                pa.field(nc, atype, nullable=True)
+                for nc, atype in zip(norm_cols, arrow_types, strict=True)
+            ]
+        )
+        col_buffers: list[list[Any]] = [[] for _ in raw_cols]
+        col_specs = list(zip(raw_cols, arrow_types, col_buffers, strict=True))
+        buffered = 0
+        total_rows = 0
+        malformed = 0
+
+        writer = pq.ParquetWriter(out_pq, pa_schema, compression="zstd")
+        try:
+            with path.open("rb") as fh:
+                for raw_line in fh:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        parsed = orjson.loads(line)
+                    except orjson.JSONDecodeError:
+                        malformed += 1
+                        continue
+
+                    if isinstance(parsed, list):
+                        row_iter = parsed
+                    elif isinstance(parsed, dict):
+                        row_iter = [parsed]
+                    elif not array_lines:
+                        row_iter = [{"value": parsed}]
+                    else:
+                        malformed += 1
+                        continue
+
+                    for rec in row_iter:
+                        rec_dict = rec if isinstance(rec, dict) else {"value": rec}
+                        for raw_k, atype, buf in col_specs:
+                            buf.append(_coerce_stream_scalar(rec_dict.get(raw_k), atype))
+                        buffered += 1
+                        total_rows += 1
+                        if buffered >= _STREAM_BATCH_ROWS:
+                            arrays = [
+                                pa.array(buf, type=atype)
+                                for _rk, atype, buf in col_specs
+                            ]
+                            writer.write_table(pa.Table.from_arrays(arrays, schema=pa_schema))
+                            for _rk, _at, buf in col_specs:
+                                buf.clear()
+                            buffered = 0
+
+            if buffered > 0:
+                arrays = [pa.array(buf, type=atype) for _rk, atype, buf in col_specs]
+                writer.write_table(pa.Table.from_arrays(arrays, schema=pa_schema))
+                for _rk, _at, buf in col_specs:
+                    buf.clear()
+        finally:
+            writer.close()
+
+        if malformed > 0:
+            ctx.add_warning("ROW_MALFORMED", f"skipped {malformed} malformed JSON lines")
+        return raw_cols, norm_cols, comments, total_rows
+
     def _read_jsonl(self, data: bytes, ctx: ParseContext) -> tuple[list[dict[str, Any]], str]:
         records: list[dict[str, Any]] = []
         malformed = 0
@@ -649,6 +893,9 @@ class JsonParser:
                 continue
             if isinstance(obj, dict):
                 records.append(obj)
+            elif isinstance(obj, list):
+                for item in obj:
+                    records.append(item if isinstance(item, dict) else {"value": item})
             else:
                 records.append({"value": obj})
 
@@ -668,3 +915,72 @@ class JsonParser:
                 422, "PARSE_MALFORMED", f"streaming JSON parse error: {exc}"
             ) from exc
         return records, "record_path=$[*]"
+
+
+def _infer_stream_arrow_schema(
+    sample_records: Sequence[dict[str, Any]],
+) -> tuple[list[str], list[pa.DataType]]:
+    """Infer ordered column names and Arrow types from sampled JSON records."""
+    col_order: list[str] = []
+    seen_types: dict[str, set[str]] = {}
+    for rec in sample_records:
+        for k, v in rec.items():
+            if k not in seen_types:
+                seen_types[k] = set()
+                col_order.append(k)
+            if v is None:
+                continue
+            if isinstance(v, bool):
+                seen_types[k].add("bool")
+            elif isinstance(v, int):
+                seen_types[k].add("int")
+            elif isinstance(v, float):
+                seen_types[k].add("float")
+            elif isinstance(v, str):
+                seen_types[k].add("str")
+            else:
+                seen_types[k].add("json")
+
+    arrow_types: list[pa.DataType] = []
+    for col in col_order:
+        kinds = seen_types[col]
+        if kinds == {"int"}:
+            arrow_types.append(pa.int64())
+        elif kinds <= {"int", "float"} and kinds:
+            arrow_types.append(pa.float64())
+        elif kinds == {"bool"}:
+            arrow_types.append(pa.bool_())
+        else:
+            arrow_types.append(pa.string())
+    return col_order, arrow_types
+
+
+def _coerce_stream_scalar(val: Any, target_type: pa.DataType) -> Any:
+    """Coerce a JSON value cleanly to target Arrow scalar type without failing on drift."""
+    if val is None:
+        return None
+    if pa.types.is_int64(target_type):
+        if isinstance(val, bool):
+            return int(val)
+        if isinstance(val, int):
+            return val
+        try:
+            return int(val)
+        except (ValueError, TypeError):
+            return None
+    if pa.types.is_float64(target_type):
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return float(val)
+        try:
+            return float(val)
+        except (ValueError, TypeError):
+            return None
+    if pa.types.is_boolean(target_type):
+        if isinstance(val, bool):
+            return val
+        return str(val).strip().lower() in {"true", "1", "yes"}
+    if isinstance(val, str):
+        return val
+    if isinstance(val, (dict, list)):
+        return orjson.dumps(val).decode("utf-8")
+    return str(val)

@@ -108,18 +108,21 @@ export function WidgetFrame({
           {isEditing && (
             <span
               className="text-muted-foreground shrink-0"
-              title={tx("拖拽移动", "Drag to move")}
+              title={`${tx("拖拽移动", "Drag to move")} · ${getWidgetKindLabel(widget.widget_kind, isZh)}`}
             >
               <GripVertical className="h-3.5 w-3.5" />
             </span>
           )}
-          <h4 className="text-xs font-semibold truncate">
+          <h4
+            className="text-xs font-semibold truncate"
+            title={widget.title || getWidgetKindLabel(widget.widget_kind, isZh)}
+          >
             {widget.title || getWidgetKindLabel(widget.widget_kind, isZh)}
           </h4>
           {isEditing && (
             <Badge
               variant="outline"
-              className="text-[10px]"
+              className="hidden 2xl:inline-flex text-[10px]"
               title={widget.widget_kind}
             >
               {getWidgetKindLabel(widget.widget_kind, isZh)}
@@ -132,7 +135,7 @@ export function WidgetFrame({
           onMouseDown={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          {!isScreen && (
+          {!isScreen && !isEditing && (
             <span className="text-[10px] font-mono-tech text-muted-foreground hidden sm:inline mr-1">
               {tEnum(widget.refresh_mode)}
             </span>
@@ -212,7 +215,11 @@ export function WidgetFrame({
       )}
 
       {/* Body */}
-      <div className="flex-1 min-h-0 p-2.5 overflow-y-auto relative">
+      <div
+        className={`flex-1 min-h-0 overflow-y-auto relative ${
+          widget.widget_kind === "MARKDOWN_NOTE" ? "px-3 py-1.5" : "p-2.5"
+        }`}
+      >
         {error ? (
           <div className="h-full flex items-center justify-center text-xs text-muted-foreground text-center px-2">
             {tx(`加载失败: ${error}`, `Load error: ${error}`)}

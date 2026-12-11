@@ -16,24 +16,26 @@ use crate::agent::{
 };
 use crate::analytics::{
     AnalyticsPrincipal, AskFeedbackKind, AskTurnRecord, AxqlCompilePlan, AxqlQueryRequest,
-    AxqlQueryResponse, CreateMetricRequest, CreateSavedQueryRequest, FewShotTurn,
-    GroundingEvalRunRecord, MaterializeRequest, MetricDef, MetricQuery, MetricQueryResult,
-    NewAskTurnInput, NewGroundingEvalRunInput, NewQueryHistoryEntry, NewScoreModelInput,
-    NewTransformDraftInput, PivotResult, PivotSpec, PromoteScoreModelResponse, QueryHistoryEntry,
-    QueryHistoryListQuery, QueryRequest, QueryResult, SavedQuery, SchemaRecallBundle,
-    ScoreModelListQuery, ScoreModelRecord, SidecarScoreEvaluateRequest,
-    SidecarScoreEvaluateResponse, SidecarScoreTrainRequest, SidecarScoreTrainResponse,
-    TransformDraft, TransformPreview, UpdateMetricRequest, UpdateSavedQueryRequest,
+    AxqlQueryResponse, CreateDataApiRequest, CreateMetricRequest, CreateSavedQueryRequest,
+    DataApiCallLog, DataApiEndpoint, FewShotTurn, GroundingEvalRunRecord, MaterializeRequest,
+    MetricDef, MetricQuery, MetricQueryResult, NewAskTurnInput, NewDataApiCallInput,
+    NewGroundingEvalRunInput, NewQueryHistoryEntry, NewScoreModelInput, NewTransformDraftInput,
+    PivotResult, PivotSpec, PromoteScoreModelResponse, QueryHistoryEntry, QueryHistoryListQuery,
+    QueryRequest, QueryResult, SavedQuery, SchemaRecallBundle, ScoreModelListQuery,
+    ScoreModelRecord, SidecarScoreEvaluateRequest, SidecarScoreEvaluateResponse,
+    SidecarScoreTrainRequest, SidecarScoreTrainResponse, TransformDraft, TransformPreview,
+    UpdateDataApiRequest, UpdateMetricRequest, UpdateSavedQueryRequest,
 };
 use crate::axhub::{
     CatalogSearchHit, ColumnMeta, CommitStagingRequest, Connection, ConnectionStatus,
     ConnectionTestResult, ConnectorSpecDto, CreateDatasetRequest, CreateGlossaryTermRequest,
     CreateQualityRuleRequest, CreateWebhookRequest, Dataset, DatasetListQuery, DiscoveredObject,
-    GlossaryTerm, LakeMaintenanceRequest, LakeMaintenanceResult, LakePreviewRequest,
-    LakeSnapshotInfo, LeasedStreamDataset, LineageEdge, NewConnectionInput, NewUploadInput,
-    PaginatedList, PreviewResponse, QualityReport, QualityRule, ResolvedWebhook, ScheduledDataset,
-    SealedCredential, SidecarConnectorRequest, SidecarPreviewRequest, SidecarSyncRequest,
-    SidecarSyncResult, SyncDatasetResponse, SyncJob, UnifiedParseResponse, UpdateColumnMetaRequest,
+    GlossaryTerm, InstallReferenceSidecarRequest, LakeMaintenanceRequest, LakeMaintenanceResult,
+    LakePreviewRequest, LakeSnapshotInfo, LeasedStreamDataset, LineageEdge, NewConnectionInput,
+    NewUploadInput, PaginatedList, PreviewResponse, QualityReport, QualityRule,
+    ReferenceDatasetSpec, ResolvedWebhook, ScheduledDataset, SealedCredential,
+    SidecarConnectorRequest, SidecarPreviewRequest, SidecarSyncRequest, SidecarSyncResult,
+    SyncDatasetResponse, SyncJob, UnifiedParseResponse, UpdateColumnMetaRequest,
     UpdateConnectionInput, UpdateDatasetRequest, UploadRecord, WebhookBufferItem, WebhookConfig,
 };
 use crate::builder::{
@@ -812,6 +814,26 @@ pub trait DatasetRepository: Send + Sync {
     ) -> impl Future<Output = Result<u64, AppError>> + Send {
         std::future::ready(Ok(0))
     }
+
+    /// Sets or clears `ds_datasets.cursor_value` (used by full-refresh or cursor-backfill sync triggers).
+    fn set_dataset_cursor(
+        &self,
+        _tenant_id: &str,
+        _dataset_id: Uuid,
+        _cursor_value: Option<&str>,
+    ) -> impl Future<Output = Result<(), AppError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    /// Commits schema/row stats from a built-in reference dimension install directly onto `ds_datasets`.
+    fn apply_reference_sync_result(
+        &self,
+        _tenant_id: &str,
+        _dataset_id: Uuid,
+        _result: &SidecarSyncResult,
+    ) -> impl Future<Output = Result<Dataset, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("REFERENCE_INSTALL_UNSUPPORTED")))
+    }
 }
 
 /// Internal HTTP port to the `axpoint-parser` Sidecar (`02-STEP01` & `03-STEP02`).
@@ -823,6 +845,16 @@ pub trait SidecarPort: Send + Sync {
         timezone: &str,
         filename: &str,
         bytes: Vec<u8>,
+        options: &BTreeMap<String, String>,
+    ) -> impl Future<Output = Result<UnifiedParseResponse, AppError>> + Send;
+
+    /// Invokes `POST /parse/unified_by_path` on the Sidecar for zero-copy streaming parsing of persisted uploads.
+    fn parse_unified_by_path(
+        &self,
+        tenant_id: &str,
+        timezone: &str,
+        relative_path: &str,
+        filename: &str,
         options: &BTreeMap<String, String>,
     ) -> impl Future<Output = Result<UnifiedParseResponse, AppError>> + Send;
 
@@ -905,6 +937,23 @@ pub trait SidecarPort: Send + Sync {
         timezone: &str,
         req: &MaterializeRequest,
     ) -> impl Future<Output = Result<SidecarSyncResult, AppError>> + Send;
+
+    /// Fetches built-in standard reference dimension catalog from Sidecar `GET /reference/catalog`.
+    fn list_reference_catalog(
+        &self,
+    ) -> impl Future<Output = Result<Vec<ReferenceDatasetSpec>, AppError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Installs or refreshes a built-in reference dimension table via Sidecar `POST /reference/install`.
+    fn install_reference_dataset(
+        &self,
+        _tenant_id: &str,
+        _timezone: &str,
+        _req: &InstallReferenceSidecarRequest,
+    ) -> impl Future<Output = Result<SidecarSyncResult, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("REFERENCE_INSTALL_UNSUPPORTED")))
+    }
 
     /// Invokes `POST /render/chart` on the Sidecar to render an `ECharts` option as `SVG` or `PNG` (`10-STEP11-12` §12.3).
     fn render_chart(
@@ -1420,6 +1469,80 @@ pub trait AnalyticsRepository: Send + Sync {
         _input: NewScoreModelInput,
     ) -> impl Future<Output = Result<ScoreModelRecord, AppError>> + Send {
         std::future::ready(Err(AppError::Unsupported("SCORE_MODEL_UNSUPPORTED")))
+    }
+
+    /// Lists all published Data APIs in `tenant_id` (`an_data_apis`).
+    fn list_data_apis(
+        &self,
+        _tenant_id: &str,
+    ) -> impl Future<Output = Result<Vec<DataApiEndpoint>, AppError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Loads a Data API by UUID.
+    fn get_data_api(
+        &self,
+        _tenant_id: &str,
+        _id: Uuid,
+    ) -> impl Future<Output = Result<Option<DataApiEndpoint>, AppError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Loads a Data API by slug.
+    fn get_data_api_by_slug(
+        &self,
+        _tenant_id: &str,
+        _slug: &str,
+    ) -> impl Future<Output = Result<Option<DataApiEndpoint>, AppError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Creates a new Data API endpoint in `an_data_apis`.
+    fn create_data_api(
+        &self,
+        _tenant_id: &str,
+        _created_by: Option<Uuid>,
+        _req: CreateDataApiRequest,
+    ) -> impl Future<Output = Result<DataApiEndpoint, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("DATA_API_UNSUPPORTED")))
+    }
+
+    /// Updates an existing Data API endpoint.
+    fn update_data_api(
+        &self,
+        _tenant_id: &str,
+        _id: Uuid,
+        _req: UpdateDataApiRequest,
+    ) -> impl Future<Output = Result<Option<DataApiEndpoint>, AppError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Deletes a Data API endpoint by UUID.
+    fn delete_data_api(
+        &self,
+        _tenant_id: &str,
+        _id: Uuid,
+    ) -> impl Future<Output = Result<bool, AppError>> + Send {
+        std::future::ready(Ok(false))
+    }
+
+    /// Records a Data API invocation in `an_data_api_calls` and increments `call_count`.
+    fn record_data_api_call(
+        &self,
+        _tenant_id: &str,
+        _input: NewDataApiCallInput,
+    ) -> impl Future<Output = Result<(), AppError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    /// Lists recent invocation logs for a Data API endpoint.
+    fn list_data_api_calls(
+        &self,
+        _tenant_id: &str,
+        _api_id: Uuid,
+        _limit: u32,
+    ) -> impl Future<Output = Result<Vec<DataApiCallLog>, AppError>> + Send {
+        std::future::ready(Ok(Vec::new()))
     }
 
     /// Atomically promotes `model_id` from `PROPOSED` to `CONFIRMED` and demotes any prior `CONFIRMED` row for the same `model_key` (`02-STEP37` §37.0).

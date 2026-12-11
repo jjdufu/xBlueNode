@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import fnmatch
 import io
+import tempfile
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from connectors.base import BaseConnector, ReadBatch
+from parsers.base import ParseContext
 from parsers.engine import parse_unified
+from parsers.registry import resolve_parser
 from schemas import ConnectorSpecModel, DiscoveredObject
 from security import (
     SidecarError,
@@ -76,15 +79,81 @@ SFTP_SPEC = ConnectorSpecModel(
 )
 
 
+def iter_local_file_batches(
+    local_path: Path,
+    filename: str,
+    *,
+    source_label: str,
+    tenant_id: str,
+    batch_rows: int = 50_000,
+) -> Iterator[pa.RecordBatch]:
+    """Stream any local CSV/JSON/NDJSON/Parquet/Office file into Arrow RecordBatches."""
+    step = max(batch_rows, 1)
+    suffix = Path(filename).suffix.lower()
+
+    def _with_source_col(rb: pa.RecordBatch) -> pa.RecordBatch:
+        if "_source_file" in rb.schema.names:
+            return rb
+        src_arr = pa.array([source_label] * rb.num_rows, type=pa.string())
+        return rb.append_column("_source_file", src_arr)
+
+    if suffix in {".parquet", ".pq"}:
+        pf = pq.ParquetFile(local_path)
+        for rb in pf.iter_batches(batch_size=step):
+            if rb.num_rows > 0:
+                yield _with_source_col(rb)
+        return
+
+    with tempfile.TemporaryDirectory() as tmp_stage_str:
+        stage_dir = Path(tmp_stage_str)
+        ctx = ParseContext(
+            tenant_id=tenant_id,
+            parse_id=str(uuid.uuid4()),
+            staging_dir=stage_dir,
+            filename=filename,
+            options={},
+            write_staging=True,
+        )
+        with local_path.open("rb") as fh:
+            head = fh.read(65_536)
+        parser = resolve_parser(head, ctx)
+        parse_path_fn = getattr(parser, "parse_path", None)
+        if callable(parse_path_fn):
+            res = parse_path_fn(local_path, ctx)
+        else:
+            res = parser.parse(local_path.read_bytes(), ctx)
+        if not res.tables:
+            return
+        staged_pq = stage_dir / f"{res.tables[0].table_name}.parquet"
+        if not staged_pq.is_file():
+            staged_pq = resolve_path_under_root(
+                res.tables[0].staging_path, data_root=get_data_root()
+            )
+        if not staged_pq.is_file():
+            return
+        pf = pq.ParquetFile(staged_pq)
+        for rb in pf.iter_batches(batch_size=step):
+            if rb.num_rows > 0:
+                yield _with_source_col(rb)
+
+
 def _bytes_to_arrow_via_parser(filename: str, content: bytes, tenant_id: str) -> pa.Table:
     suffix = Path(filename).suffix.lower()
-    if suffix == ".parquet":
+    if suffix in {".parquet", ".pq"}:
         return pq.read_table(io.BytesIO(content))
     res = parse_unified(filename, content, tenant_id=tenant_id)
     if not res.tables:
         return pa.table({})
     first_pq = resolve_path_under_root(res.tables[0].staging_path, data_root=get_data_root())
-    return pq.read_table(first_pq)
+    try:
+        return pq.read_table(first_pq)
+    finally:
+        for tbl in res.tables:
+            try:
+                p = resolve_path_under_root(tbl.staging_path, data_root=get_data_root())
+                p.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 class FileUploadConnector(BaseConnector):
@@ -204,8 +273,10 @@ class S3Connector(BaseConnector):
     ) -> list[tuple[str, str]]:
         fs = self._get_fs()
         bucket = str(self.config.get("bucket") or "")
+        prefix = str(self.config.get("prefix") or "").lstrip("/")
         glob_pat = str(ref.get("glob") or ref.get("key") or "*")
-        entries = fs.find(bucket, detail=True)
+        scan_root = f"{bucket}/{prefix}".rstrip("/") if prefix else bucket
+        entries = fs.find(scan_root, detail=True)
         matched: list[tuple[str, str]] = []
         for full_key, info in entries.items():
             if info.get("type") == "directory":
@@ -226,16 +297,41 @@ class S3Connector(BaseConnector):
         matched.sort(key=lambda item: item[1])
         return matched
 
+    def _download_to_temp(self, fs: Any, full_key: str, dst: Path) -> None:
+        with fs.open(full_key, "rb") as src, dst.open("wb") as out:
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+
     def preview(self, ref: dict[str, Any], limit: int) -> pa.Table:
         files = self._iter_matching_files(ref, "SNAPSHOT", None)
         if not files:
             return pa.table({})
         fs = self._get_fs()
         full_key, _tok = files[0]
-        with fs.open(full_key, "rb") as fh:
-            raw = fh.read()
-        tbl = _bytes_to_arrow_via_parser(Path(full_key).name, raw, self.tenant_id)
-        return tbl.slice(0, min(max(limit, 1), 1000))
+        capped = min(max(limit, 1), 1000)
+        fname = Path(full_key).name
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            local_f = Path(tmp_dir) / fname
+            self._download_to_temp(fs, full_key, local_f)
+            collected: list[pa.RecordBatch] = []
+            got = 0
+            for rb in iter_local_file_batches(
+                local_f,
+                fname,
+                source_label=full_key,
+                tenant_id=self.tenant_id,
+                batch_rows=capped,
+            ):
+                collected.append(rb)
+                got += rb.num_rows
+                if got >= capped:
+                    break
+            if not collected:
+                return pa.table({})
+            return pa.Table.from_batches(collected).slice(0, capped)
 
     def read(
         self,
@@ -249,17 +345,18 @@ class S3Connector(BaseConnector):
         files = self._iter_matching_files(ref, mode, cursor_from)
         fs = self._get_fs()
         for full_key, cursor_tok in files:
-            with fs.open(full_key, "rb") as fh:
-                raw = fh.read()
-            tbl = _bytes_to_arrow_via_parser(Path(full_key).name, raw, self.tenant_id)
-            if tbl.num_rows == 0:
-                continue
-            pl_df = pl.from_arrow(tbl)
-            assert isinstance(pl_df, pl.DataFrame)
-            pl_df = pl_df.with_columns(pl.lit(full_key).alias("_source_file"))
-            out_tbl = pl_df.to_arrow()
-            for rb in out_tbl.to_batches(max_chunksize=max(batch_rows, 1)):
-                yield ReadBatch(batch=rb, cursor_to=cursor_tok)
+            fname = Path(full_key).name
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                local_f = Path(tmp_dir) / fname
+                self._download_to_temp(fs, full_key, local_f)
+                for rb in iter_local_file_batches(
+                    local_f,
+                    fname,
+                    source_label=full_key,
+                    tenant_id=self.tenant_id,
+                    batch_rows=batch_rows,
+                ):
+                    yield ReadBatch(batch=rb, cursor_to=cursor_tok)
 
 
 class SftpConnector(BaseConnector):

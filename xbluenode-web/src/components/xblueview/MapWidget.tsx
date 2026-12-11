@@ -547,8 +547,18 @@ export function MapWidget({
     }
 
     return () => {
-      for (const m of markers) m.remove();
-      map.remove();
+      for (const m of markers) {
+        try {
+          m.remove();
+        } catch {
+          // Ignore MapLibre marker cleanup race
+        }
+      }
+      try {
+        map.remove();
+      } catch {
+        // Ignore MapLibre WebGL unmount cleanup race
+      }
       maplibreRef.current = null;
     };
   }, [
@@ -593,7 +603,11 @@ export function MapWidget({
 
     const ro = new ResizeObserver(() => {
       if (!chart.isDisposed() && el.clientWidth > 0 && el.clientHeight > 0) {
-        chart.resize({ width: el.clientWidth, height: el.clientHeight });
+        try {
+          chart.resize({ width: el.clientWidth, height: el.clientHeight });
+        } catch {
+          // Ignore ZRender motionBlur 0x0 back-buffer error during rapid grid resize
+        }
       }
     });
     ro.observe(el);
@@ -836,66 +850,70 @@ export function MapWidget({
       });
     }
 
-    chart.setOption(
-      {
-        animation: false,
-        tooltip: {
-          trigger: "item",
-          backgroundColor: cardBg,
-          borderColor: gridLine,
-          textStyle: { color: fg, fontSize: 12 },
-          formatter: (params: unknown) => {
-            const p = params as {
-              data?: { node?: GeoNodePoint; name?: string; value?: unknown };
-            };
-            const node = p.data?.node;
-            if (!node) {
-              return p.data?.name ? `${p.data.name}` : "";
-            }
-            return `${node.title} (${node.nodeKey})<br/>${tx("坐标", "Coords")}: ${node.lng.toFixed(3)}, ${node.lat.toFixed(3)}${
-              node.metricValue !== null
-                ? `<br/>${tx("指标", "Value")}: ${fmtNum(node.metricValue, 2)}`
-                : ""
-            }`;
+    try {
+      chart.setOption(
+        {
+          animation: false,
+          tooltip: {
+            trigger: "item",
+            backgroundColor: cardBg,
+            borderColor: gridLine,
+            textStyle: { color: fg, fontSize: 12 },
+            formatter: (params: unknown) => {
+              const p = params as {
+                data?: { node?: GeoNodePoint; name?: string; value?: unknown };
+              };
+              const node = p.data?.node;
+              if (!node) {
+                return p.data?.name ? `${p.data.name}` : "";
+              }
+              return `${node.title} (${node.nodeKey})<br/>${tx("坐标", "Coords")}: ${node.lng.toFixed(3)}, ${node.lat.toFixed(3)}${
+                node.metricValue !== null
+                  ? `<br/>${tx("指标", "Value")}: ${fmtNum(node.metricValue, 2)}`
+                  : ""
+              }`;
+            },
           },
+          grid: {
+            top: 24,
+            right: 28,
+            bottom: 42,
+            left: 56,
+            containLabel: true,
+          },
+          xAxis: {
+            type: "value",
+            name: tx("经度 (Lng)", "Lng"),
+            nameLocation: "middle",
+            nameGap: 24,
+            nameTextStyle: { color: muted, fontSize: 10 },
+            min: minLng,
+            max: maxLng,
+            splitNumber: 4,
+            axisLabel: { color: muted, fontSize: 10, hideOverlap: true },
+            axisLine: { lineStyle: { color: gridLine } },
+            splitLine: { lineStyle: { color: gridLine, type: "dashed" } },
+          },
+          yAxis: {
+            type: "value",
+            name: tx("纬度 (Lat)", "Lat"),
+            nameLocation: "middle",
+            nameGap: 38,
+            nameTextStyle: { color: muted, fontSize: 10 },
+            min: minLat,
+            max: maxLat,
+            splitNumber: 4,
+            axisLabel: { color: muted, fontSize: 10, hideOverlap: true },
+            axisLine: { lineStyle: { color: gridLine } },
+            splitLine: { lineStyle: { color: gridLine, type: "dashed" } },
+          },
+          series: cartesianSeries,
         },
-        grid: {
-          top: 28,
-          right: 36,
-          bottom: 28,
-          left: 48,
-          containLabel: true,
-        },
-        xAxis: {
-          type: "value",
-          name: tx("经度", "Lng"),
-          nameLocation: "end",
-          nameGap: 5,
-          nameTextStyle: { color: muted, fontSize: 10 },
-          min: minLng,
-          max: maxLng,
-          splitNumber: 4,
-          axisLabel: { color: muted, fontSize: 10, hideOverlap: true },
-          axisLine: { lineStyle: { color: gridLine } },
-          splitLine: { lineStyle: { color: gridLine, type: "dashed" } },
-        },
-        yAxis: {
-          type: "value",
-          name: tx("纬度", "Lat"),
-          nameLocation: "end",
-          nameGap: 8,
-          nameTextStyle: { color: muted, fontSize: 10, align: "left" },
-          min: minLat,
-          max: maxLat,
-          splitNumber: 4,
-          axisLabel: { color: muted, fontSize: 10, hideOverlap: true },
-          axisLine: { lineStyle: { color: gridLine } },
-          splitLine: { lineStyle: { color: gridLine, type: "dashed" } },
-        },
-        series: cartesianSeries,
-      },
-      true
-    );
+        true
+      );
+    } catch {
+      // Ignore transient ZRender motionBlur drawImage error on hidden/0x0 canvas
+    }
   }, [
     effectiveDark,
     flyLines,

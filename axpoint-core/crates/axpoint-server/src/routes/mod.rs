@@ -7,8 +7,10 @@ mod axflow;
 mod axflow_rules;
 mod axguard;
 mod axhub;
+mod axhub_uploads;
 mod axops;
 pub(crate) mod axsim;
+mod data_api;
 pub(crate) mod documents;
 mod mcp;
 pub(crate) mod published;
@@ -34,6 +36,7 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .merge(documents::router())
         .merge(axhub::router())
         .merge(analytics::router())
+        .merge(data_api::router())
         .merge(xblue::router())
         .merge(axflow::router())
         .merge(axagent::router())

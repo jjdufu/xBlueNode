@@ -146,6 +146,8 @@ define_str_enum! {
         S3 => "S3",
         /// SSH File Transfer Protocol server.
         Sftp => "SFTP",
+        /// Apache Hadoop Distributed File System (`WebHDFS`).
+        Hdfs => "HDFS",
         /// PostgreSQL database.
         Postgres => "POSTGRES",
         /// `MySQL` / `MariaDB` database.
@@ -174,6 +176,8 @@ define_str_enum! {
         Starrocks => "STARROCKS",
         /// Apache Hive data warehouse.
         Hive => "HIVE",
+        /// `Trino` / `Presto` distributed federated SQL query engine.
+        Trino => "TRINO",
         /// `MongoDB` document store.
         Mongodb => "MONGODB",
         /// Redis key-value store.

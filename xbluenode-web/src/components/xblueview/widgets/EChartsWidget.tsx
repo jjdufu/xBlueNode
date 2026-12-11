@@ -152,7 +152,12 @@ export function EChartsWidget({
     setHitPointsJson(JSON.stringify(pts));
   }, []);
 
+  const hasChartData = Boolean(
+    data && (data.rows.length > 0 || widget.widget_kind === "GAUGE")
+  );
+
   useEffect(() => {
+    if (!hasChartData) return;
     const el = containerRef.current;
     if (!el) return;
 
@@ -179,8 +184,12 @@ export function EChartsWidget({
 
     const ro = new ResizeObserver(() => {
       if (!chart.isDisposed() && el.clientWidth > 0 && el.clientHeight > 0) {
-        chart.resize({ width: el.clientWidth, height: el.clientHeight });
-        refreshHitPoints();
+        try {
+          chart.resize({ width: el.clientWidth, height: el.clientHeight });
+          refreshHitPoints();
+        } catch {
+          // Ignore transient ZRender resize errors during layout transitions
+        }
       }
     });
     ro.observe(el);
@@ -196,16 +205,20 @@ export function EChartsWidget({
         // Ignore ZRender 0x0 canvas dispose error during unmount
       }
     };
-  }, [refreshHitPoints]);
+  }, [hasChartData, refreshHitPoints]);
 
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || chart.isDisposed() || !computed) return;
-    chart.setOption(computed.option as echarts.EChartsOption, true);
-    refreshHitPoints();
-  }, [computed, refreshHitPoints]);
+    try {
+      chart.setOption(computed.option as echarts.EChartsOption, true);
+      refreshHitPoints();
+    } catch {
+      // Ignore transient ZRender canvas errors during rapid unmount/resize
+    }
+  }, [computed, hasChartData, refreshHitPoints]);
 
-  if (!data || (data.rows.length === 0 && widget.widget_kind !== "GAUGE")) {
+  if (!hasChartData) {
     return (
       <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
         {tx("暂无图表数据", "No chart data")}

@@ -35,6 +35,7 @@ ConnectorType = Literal[
     "FILE_UPLOAD",
     "S3",
     "SFTP",
+    "HDFS",
     "POSTGRES",
     "MYSQL",
     "MSSQL",
@@ -49,6 +50,7 @@ ConnectorType = Literal[
     "DORIS",
     "STARROCKS",
     "HIVE",
+    "TRINO",
     "MONGODB",
     "REDIS",
     "ELASTICSEARCH",
@@ -175,6 +177,14 @@ class ParseResponse(BaseModel):
     title: str
     markdown: str
     engine: str
+
+
+class ParseByPathRequest(BaseModel):
+    """Zero-copy disk-path parsing request for POST /parse/unified_by_path."""
+
+    relative_path: str
+    filename: str
+    options: dict[str, str] = Field(default_factory=dict)
 
 
 class ConnectorSpecModel(BaseModel):
@@ -393,12 +403,38 @@ class DropLakeTableRequest(BaseModel):
 
 
 class MaterializeRequest(BaseModel):
-    """Request body for POST /lake/materialize (Step 04 DERIVED_VIEW)."""
+    """Request body for POST /lake/materialize (Step 04 DERIVED_VIEW + incremental mode)."""
 
     tenant_id: str
     dataset_id: str = ""
     lake_table: str
     sql: str
+    batch_id: str
+    sync_mode: Literal["SNAPSHOT", "APPEND", "UPSERT"] = "SNAPSHOT"
+    cursor_column: str | None = None
+    cursor_from: str | None = None
+    primary_key: list[str] = Field(default_factory=list)
+
+
+class ReferenceDatasetSpec(BaseModel):
+    """Metadata for a built-in standard reference dimension table."""
+
+    key: str
+    dataset_name: str
+    display_name: str
+    description: str
+    category: str
+    row_count: int
+    tags: list[str] = Field(default_factory=list)
+
+
+class InstallReferenceRequest(BaseModel):
+    """Request body for POST /reference/install."""
+
+    tenant_id: str
+    dataset_id: str = ""
+    key: str
+    lake_table: str
     batch_id: str
 
 

@@ -627,6 +627,57 @@ async fn execute_sql_with_telemetry(
     }
 }
 
+/// Executes guarded SQL for an authenticated principal (used by `routes/data_api.rs`).
+pub(crate) async fn execute_sql_for_auth(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    client_ip: String,
+    req: QueryRequest,
+) -> Result<QueryResult, AppError> {
+    execute_sql_with_telemetry(state, CallerCtx::from_auth_with_ip(principal, client_ip), req).await
+}
+
+/// Validates a parameterized Data API SQL template against tenant catalog + `sql_guard` using typed sample params.
+pub(crate) async fn validate_data_api_sql(
+    state: &AppState,
+    tenant_id: &str,
+    sql_template: &str,
+    params_schema: &[axpoint_domain::analytics::QueryParamSpec],
+) -> Result<(), AppError> {
+    let trimmed = sql_template.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "sql_template cannot be empty",
+        ));
+    }
+    let (catalog, _, _, _) = load_tenant_catalog_and_live(state, tenant_id, false).await?;
+    let mut sample_params = BTreeMap::new();
+    for spec in params_schema {
+        let val = spec.default.clone().unwrap_or_else(|| match spec.data_type {
+            DataType::Int64 => serde_json::json!(0),
+            DataType::Float64 | DataType::Decimal => serde_json::json!(0.0),
+            DataType::Boolean => serde_json::json!(false),
+            DataType::Date => serde_json::json!("2026-01-01"),
+            DataType::Timestamp => serde_json::json!("2026-01-01T00:00:00Z"),
+            _ => serde_json::json!(""),
+        });
+        sample_params.insert(spec.name.clone(), val);
+    }
+    let _guarded = axpoint_analytics::guard(
+        trimmed,
+        &catalog,
+        &axpoint_analytics::GuardOptions {
+            max_rows: 100,
+            allow_live: false,
+            params: sample_params,
+            policy: None,
+            ..axpoint_analytics::GuardOptions::default()
+        },
+    )?;
+    Ok(())
+}
+
 async fn run_sql_handler(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -2132,6 +2183,56 @@ async fn get_ask_session_handler(
     Ok(Json(turns))
 }
 
+struct TransformIncrementalOpts {
+    cursor_column: Option<String>,
+    primary_key: Vec<String>,
+    schedule_cron: Option<String>,
+}
+
+fn validate_transform_incremental_opts(
+    req: &CreateTransformDraftRequest,
+) -> Result<TransformIncrementalOpts, AppError> {
+    let schedule_cron = req
+        .schedule_cron
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if let Some(ref cron_expr) = schedule_cron {
+        let _ = crate::routes::to_six_field_cron(cron_expr)?;
+    }
+    let cursor_column = req
+        .cursor_column
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let primary_key: Vec<String> = req
+        .primary_key
+        .iter()
+        .map(|k| k.trim())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if req.sync_mode == SyncMode::Append && cursor_column.is_none() {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "APPEND derived view requires cursor_column",
+        ));
+    }
+    if req.sync_mode == SyncMode::Upsert && primary_key.is_empty() && cursor_column.is_none() {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "UPSERT derived view requires primary_key or cursor_column",
+        ));
+    }
+    Ok(TransformIncrementalOpts {
+        cursor_column,
+        primary_key,
+        schedule_cron,
+    })
+}
+
 async fn create_transform_draft_handler(
     State(state): State<AppState>,
     principal: AuthPrincipal,
@@ -2205,6 +2306,8 @@ async fn create_transform_draft_handler(
         tracing::warn!(error = %err, "record_query_history for transform draft failed");
     }
 
+    let inc = validate_transform_incremental_opts(&req)?;
+
     let draft = state
         .store
         .create_transform_draft(
@@ -2216,6 +2319,10 @@ async fn create_transform_draft_handler(
                 sql_text: plan.clean_sql,
                 preview: plan.preview,
                 target_dataset_name: req.target_dataset_name,
+                sync_mode: req.sync_mode,
+                cursor_column: inc.cursor_column,
+                primary_key: inc.primary_key,
+                schedule_cron: inc.schedule_cron,
             },
         )
         .await?;
@@ -2328,15 +2435,19 @@ async fn apply_transform_draft_handler(
                     "clean_sql": plan.clean_sql,
                     "depends_on": plan.depends_on,
                 }),
-                sync_mode: SyncMode::Snapshot,
-                primary_key: Vec::new(),
-                cursor_column: None,
+                sync_mode: existing.sync_mode,
+                primary_key: existing.primary_key.clone(),
+                cursor_column: existing.cursor_column.clone(),
                 delete_column: None,
                 schema_policy: SchemaPolicy::Evolve,
-                schedule_cron: None,
+                schedule_cron: existing.schedule_cron.clone(),
                 continuous_stream: false,
                 cdc_slot_meta: serde_json::json!({}),
-                tags: vec![String::from("derived")],
+                tags: if existing.sync_mode == SyncMode::Snapshot {
+                    vec![String::from("derived")]
+                } else {
+                    vec![String::from("derived"), String::from("incremental")]
+                },
             },
         )
         .await?;

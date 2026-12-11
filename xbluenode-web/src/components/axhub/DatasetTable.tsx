@@ -1090,7 +1090,7 @@ export function DatasetTable({
                     <Select
                       value={selectedSnapshotId}
                       onChange={(e) => setSelectedSnapshotId(e.target.value)}
-                      className="font-mono-tech"
+                      className="w-52 font-mono-tech"
                       data-testid="snapshot-selector"
                     >
                       <option value="">{tx("当前最新", "Latest (HEAD)")}</option>
@@ -1417,57 +1417,85 @@ export function DatasetTable({
 
               <form
                 onSubmit={(e) => void handleCreateQualityRule(e)}
-                className="grid grid-cols-1 md:grid-cols-5 gap-2"
+                className="space-y-2.5 rounded-md border border-border/70 bg-muted/15 p-3"
               >
-                <Select
-                  value={newRuleKind}
-                  disabled={!canSync}
-                  onChange={(e) =>
-                    setNewRuleKind(e.target.value as QualityRuleKind)
-                  }
-                  data-testid="quality-rule-kind-select"
-                >
-                  {QUALITY_RULE_KINDS.map((rk) => (
-                    <option key={rk} value={rk}>
-                      {formatRuleKind(rk)}
-                    </option>
-                  ))}
-                </Select>
-                <Input
-                  value={newRuleCol}
-                  disabled={!canSync}
-                  onChange={(e) => setNewRuleCol(e.target.value)}
-                  placeholder="amount"
-                  data-testid="quality-rule-column-input"
-                />
-                <Input
-                  value={newRuleParams}
-                  disabled={!canSync}
-                  onChange={(e) => setNewRuleParams(e.target.value)}
-                  placeholder='{"min": 0}'
-                  className="font-mono-tech text-xs"
-                  data-testid="quality-rule-params-input"
-                />
-                <Select
-                  value={newRuleOnFail}
-                  disabled={!canSync}
-                  onChange={(e) =>
-                    setNewRuleOnFail(e.target.value as QualityOnFail)
-                  }
-                  data-testid="quality-rule-onfail-select"
-                >
-                  <option value="WARN">{tEnum("WARN")}</option>
-                  <option value="BLOCK">{tx("阻断提交", "Block Commit")}</option>
-                </Select>
-                <Button
-                  type="submit"
-                  variant="outline"
-                  disabled={!canSync}
-                  data-testid="quality-rule-add-btn"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {tx("新增规则", "Add Rule")}
-                </Button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-muted-foreground">
+                      {tx("规则类型", "Rule Kind")}
+                    </label>
+                    <Select
+                      value={newRuleKind}
+                      disabled={!canSync}
+                      onChange={(e) =>
+                        setNewRuleKind(e.target.value as QualityRuleKind)
+                      }
+                      className="w-full"
+                      data-testid="quality-rule-kind-select"
+                    >
+                      {QUALITY_RULE_KINDS.map((rk) => (
+                        <option key={rk} value={rk}>
+                          {formatRuleKind(rk)}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-muted-foreground">
+                      {tx("目标字段", "Target Column")}
+                    </label>
+                    <Input
+                      value={newRuleCol}
+                      disabled={!canSync}
+                      onChange={(e) => setNewRuleCol(e.target.value)}
+                      placeholder={tx("字段名 (留空表示整表)", "column_name (blank = table)")}
+                      className="font-mono-tech text-xs"
+                      data-testid="quality-rule-column-input"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-muted-foreground">
+                      {tx("规则参数 (JSON)", "Params (JSON)")}
+                    </label>
+                    <Input
+                      value={newRuleParams}
+                      disabled={!canSync}
+                      onChange={(e) => setNewRuleParams(e.target.value)}
+                      placeholder='{"min": 0}'
+                      className="font-mono-tech text-xs"
+                      data-testid="quality-rule-params-input"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-muted-foreground">
+                      {tx("失败策略", "On Failure")}
+                    </label>
+                    <Select
+                      value={newRuleOnFail}
+                      disabled={!canSync}
+                      onChange={(e) =>
+                        setNewRuleOnFail(e.target.value as QualityOnFail)
+                      }
+                      className="w-full"
+                      data-testid="quality-rule-onfail-select"
+                    >
+                      <option value="WARN">{tEnum("WARN")}</option>
+                      <option value="BLOCK">{tx("阻断提交", "Block Commit")}</option>
+                    </Select>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    size="sm"
+                    disabled={!canSync}
+                    data-testid="quality-rule-add-btn"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {tx("新增规则", "Add Rule")}
+                  </Button>
+                </div>
               </form>
 
               {qualityRules.length === 0 ? (
@@ -1544,48 +1572,76 @@ export function DatasetTable({
         <div className="space-y-3">
           <form
             onSubmit={(e) => void handleCreateWebhook(e)}
-            className="grid grid-cols-1 md:grid-cols-5 gap-2"
+            className="space-y-2.5 rounded-md border border-border/70 bg-muted/15 p-3"
           >
-            <Input
-              value={whDatasetName}
-              disabled={!canAdmin}
-              onChange={(e) => setWhDatasetName(e.target.value)}
-              placeholder="iot_events"
-              data-testid="webhook-dataset-input"
-            />
-            <Input
-              value={whSlug}
-              disabled={!canAdmin}
-              onChange={(e) => setWhSlug(e.target.value)}
-              placeholder="demo-events"
-              data-testid="webhook-slug-input"
-            />
-            <Select
-              value={whAuthScheme}
-              disabled={!canAdmin}
-              onChange={(e) =>
-                setWhAuthScheme(e.target.value as WebhookAuthScheme)
-              }
-            >
-              <option value="HMAC_SHA256">HMAC-SHA256</option>
-              <option value="BEARER">Bearer</option>
-            </Select>
-            <Input
-              value={whRecordPath}
-              disabled={!canAdmin}
-              onChange={(e) => setWhRecordPath(e.target.value)}
-              placeholder="$"
-              className="font-mono-tech text-xs"
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={!canAdmin}
-              data-testid="webhook-create-btn"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {tx("创建端点", "Create")}
-            </Button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <label className="block text-[11px] text-muted-foreground">
+                  {tx("目标数据集", "Target Dataset")}
+                </label>
+                <Input
+                  value={whDatasetName}
+                  disabled={!canAdmin}
+                  onChange={(e) => setWhDatasetName(e.target.value)}
+                  placeholder="iot_events"
+                  className="font-mono-tech text-xs"
+                  data-testid="webhook-dataset-input"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] text-muted-foreground">
+                  {tx("端点标识 (Slug)", "Endpoint Slug")}
+                </label>
+                <Input
+                  value={whSlug}
+                  disabled={!canAdmin}
+                  onChange={(e) => setWhSlug(e.target.value)}
+                  placeholder="gps-telemetry-hook"
+                  className="font-mono-tech text-xs"
+                  data-testid="webhook-slug-input"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] text-muted-foreground">
+                  {tx("鉴权方式", "Auth Scheme")}
+                </label>
+                <Select
+                  value={whAuthScheme}
+                  disabled={!canAdmin}
+                  onChange={(e) =>
+                    setWhAuthScheme(e.target.value as WebhookAuthScheme)
+                  }
+                  className="w-full"
+                >
+                  <option value="HMAC_SHA256">HMAC-SHA256</option>
+                  <option value="BEARER">Bearer</option>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] text-muted-foreground">
+                  {tx("记录 JSONPath", "Record Path")}
+                </label>
+                <Input
+                  value={whRecordPath}
+                  disabled={!canAdmin}
+                  onChange={(e) => setWhRecordPath(e.target.value)}
+                  placeholder="$"
+                  className="font-mono-tech text-xs"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={!canAdmin}
+                data-testid="webhook-create-btn"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {tx("创建端点", "Create")}
+              </Button>
+            </div>
           </form>
 
           {webhooks.length === 0 ? (

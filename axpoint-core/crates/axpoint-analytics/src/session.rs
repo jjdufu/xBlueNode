@@ -288,7 +288,15 @@ impl LiveConnectionSpec {
             }
             if matches!(
                 conn.connector_type,
-                ConnectorType::Postgres | ConnectorType::Mysql | ConnectorType::Sqlite
+                ConnectorType::Postgres
+                    | ConnectorType::Kingbase
+                    | ConnectorType::Opengauss
+                    | ConnectorType::Mysql
+                    | ConnectorType::Doris
+                    | ConnectorType::Starrocks
+                    | ConnectorType::Tidb
+                    | ConnectorType::Oceanbase
+                    | ConnectorType::Sqlite
             ) {
                 out.push(Self {
                     id: conn.id,
@@ -1561,17 +1569,30 @@ fn attach_live_sources(
 
         let alias_quoted = sql_escape_double_quoted(&format!("live_{norm_name}"));
         let attach_res = match spec.connector_type {
-            ConnectorType::Postgres => {
+            ConnectorType::Postgres | ConnectorType::Kingbase | ConnectorType::Opengauss => {
                 build_live_postgres_sql(&spec.config, &secrets, &alias_quoted).and_then(|sql| {
                     conn.execute_batch(&sql)
                         .map_err(|e| AppError::Upstream(e.to_string()))
                 })
             }
-            ConnectorType::Mysql => build_live_mysql_sql(&spec.config, &secrets, &alias_quoted)
-                .and_then(|sql| {
-                    conn.execute_batch(&sql)
-                        .map_err(|e| AppError::Upstream(e.to_string()))
-                }),
+            ConnectorType::Mysql
+            | ConnectorType::Doris
+            | ConnectorType::Starrocks
+            | ConnectorType::Tidb
+            | ConnectorType::Oceanbase => {
+                let default_port = match spec.connector_type {
+                    ConnectorType::Doris | ConnectorType::Starrocks => 9030,
+                    ConnectorType::Tidb => 4000,
+                    ConnectorType::Oceanbase => 2881,
+                    _ => 3306,
+                };
+                build_live_mysql_sql(&spec.config, &secrets, &alias_quoted, default_port).and_then(
+                    |sql| {
+                        conn.execute_batch(&sql)
+                            .map_err(|e| AppError::Upstream(e.to_string()))
+                    },
+                )
+            }
             ConnectorType::Sqlite => {
                 build_live_sqlite_sql(&spec.config, &alias_quoted, allowed_dirs).and_then(|sql| {
                     conn.execute_batch(&sql)
@@ -1638,16 +1659,26 @@ fn cfg_str<'a>(
     None
 }
 
-fn cfg_port(config: &serde_json::Map<String, serde_json::Value>, default_port: u16) -> String {
-    if let Some(val) = config.get("port") {
-        if let Some(n) = val.as_u64() {
-            return n.to_string();
-        }
-        if let Some(s) = val.as_str().filter(|s| !s.is_empty()) {
-            return String::from(s);
+fn cfg_port_any(
+    config: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+    default_port: u16,
+) -> String {
+    for &key in keys {
+        if let Some(val) = config.get(key) {
+            if let Some(n) = val.as_u64() {
+                return n.to_string();
+            }
+            if let Some(s) = val.as_str().filter(|s| !s.is_empty()) {
+                return String::from(s);
+            }
         }
     }
     default_port.to_string()
+}
+
+fn cfg_port(config: &serde_json::Map<String, serde_json::Value>, default_port: u16) -> String {
+    cfg_port_any(config, &["port"], default_port)
 }
 
 fn build_live_postgres_sql(
@@ -1689,9 +1720,10 @@ fn build_live_mysql_sql(
     config: &serde_json::Map<String, serde_json::Value>,
     secrets: &BTreeMap<String, String>,
     alias_quoted: &str,
+    default_port: u16,
 ) -> Result<String, AppError> {
     let host = cfg_str(config, secrets, &["host"]).unwrap_or("localhost");
-    let port = cfg_port(config, 3306);
+    let port = cfg_port_any(config, &["query_port", "port"], default_port);
     let database = cfg_str(config, secrets, &["database", "dbname"])
         .ok_or_else(|| AppError::Config(String::from("mysql live connection missing database")))?;
     let mut pairs = vec![

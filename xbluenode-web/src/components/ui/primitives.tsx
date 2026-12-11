@@ -476,12 +476,83 @@ export function Select({
     top: number;
     left: number;
     minWidth: number;
+    maxWidth: number;
     maxHeight: number;
-  }>({ top: 0, left: 0, minWidth: 160, maxHeight: 280 });
+  }>({ top: 0, left: 0, minWidth: 140, maxWidth: 260, maxHeight: 280 });
+  const [hoverTip, setHoverTip] = useState<{
+    text: string;
+    top: number;
+    left?: number;
+    right?: number;
+    placement: "above" | "below" | "side";
+  } | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const triggerLabelRef = useRef<HTMLSpanElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const hasExplicitWidth = Boolean(
+    className && /\b(w-|max-w-|flex-1|grow|col-span-)/.test(className)
+  );
+
+  const clearHoverTip = useCallback(() => {
+    setHoverTip(null);
+  }, []);
+
+  const showHoverTipIfTruncated = useCallback(
+    (
+      anchorEl: HTMLElement,
+      labelEl: HTMLElement | null,
+      fullText: string,
+      mode: "trigger" | "option"
+    ) => {
+      const text = fullText.trim();
+      if (!text || !labelEl || typeof window === "undefined") {
+        setHoverTip(null);
+        return;
+      }
+      if (labelEl.scrollWidth <= labelEl.clientWidth + 1) {
+        setHoverTip(null);
+        return;
+      }
+      const rect = anchorEl.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const estTipWidth = Math.min(380, Math.max(180, text.length * 9 + 24));
+      if (mode === "option") {
+        const spaceRight = vw - rect.right - 12;
+        const spaceLeft = rect.left - 12;
+        if (spaceRight >= Math.min(estTipWidth, 220)) {
+          setHoverTip({
+            text,
+            top: Math.max(8, Math.min(Math.round(rect.top), vh - 48)),
+            left: Math.round(rect.right + 8),
+            placement: "side",
+          });
+          return;
+        }
+        if (spaceLeft >= 180) {
+          setHoverTip({
+            text,
+            top: Math.max(8, Math.min(Math.round(rect.top), vh - 48)),
+            right: Math.max(8, Math.round(vw - rect.left + 8)),
+            placement: "side",
+          });
+          return;
+        }
+      }
+      const left = Math.max(8, Math.min(Math.round(rect.left), vw - estTipWidth - 8));
+      const openAbove = rect.top >= 48;
+      setHoverTip({
+        text,
+        top: openAbove ? Math.round(rect.top - 6) : Math.round(rect.bottom + 6),
+        left,
+        placement: openAbove ? "above" : "below",
+      });
+    },
+    []
+  );
 
   const enableSearch = searchable ?? parsedOptions.length > 10;
 
@@ -512,15 +583,18 @@ export function Select({
       120,
       Math.min(300, openUpward ? spaceAbove : spaceBelow)
     );
-    const minWidth = Math.max(140, Math.round(rect.width));
+    const triggerW = Math.round(rect.width);
+    const maxAllowed = Math.max(140, viewportW - 16);
+    const minWidth = Math.min(Math.max(120, triggerW), maxAllowed);
+    const maxWidth = Math.min(Math.max(triggerW, 260), maxAllowed);
     const left = Math.max(
       8,
-      Math.min(Math.round(rect.left), viewportW - minWidth - 8)
+      Math.min(Math.round(rect.left), viewportW - maxWidth - 8)
     );
     const top = openUpward
       ? Math.max(8, Math.round(rect.top - Math.min(desiredHeight, maxHeight) - 4))
       : Math.round(rect.bottom + 4);
-    setMenuPos({ top, left, minWidth, maxHeight });
+    setMenuPos({ top, left, minWidth, maxWidth, maxHeight });
   }, [parsedOptions.length, enableSearch]);
 
   const commitValue = useCallback(
@@ -530,6 +604,7 @@ export function Select({
       }
       setOpen(false);
       setQuery("");
+      setHoverTip(null);
       if (onChange) {
         const syntheticEvent = {
           target: { value: nextValue, name: name ?? "" },
@@ -544,7 +619,10 @@ export function Select({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setHoverTip(null);
+      return;
+    }
     updatePosition();
     const selectedIdx = filteredOptions.findIndex(
       (o) => o.value === currentValue
@@ -564,6 +642,7 @@ export function Select({
       ) {
         setOpen(false);
         setQuery("");
+        setHoverTip(null);
       }
     };
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -571,10 +650,14 @@ export function Select({
         ev.stopPropagation();
         setOpen(false);
         setQuery("");
+        setHoverTip(null);
         triggerRef.current?.focus();
       }
     };
-    const onViewportChange = () => updatePosition();
+    const onViewportChange = () => {
+      setHoverTip(null);
+      updatePosition();
+    };
     window.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("resize", onViewportChange);
@@ -627,23 +710,37 @@ export function Select({
         aria-expanded={open}
         aria-haspopup="listbox"
         aria-label={ariaLabel}
-        title={title ?? selectedOption?.text}
+        title={title}
         disabled={disabled}
         data-testid={testId}
         data-value={currentValue}
+        data-full-text={selectedOption?.text ?? ""}
+        onMouseEnter={(e) => {
+          if (!open && selectedOption?.text) {
+            showHoverTipIfTruncated(
+              e.currentTarget,
+              triggerLabelRef.current,
+              selectedOption.text,
+              "trigger"
+            );
+          }
+        }}
+        onMouseLeave={clearHoverTip}
         onClick={() => {
           if (!disabled) {
+            setHoverTip(null);
             setOpen((v) => !v);
           }
         }}
         onKeyDown={handleKeyDown}
         className={cn(
-          "inline-flex h-8 items-center justify-between gap-2 rounded-md border border-control-border bg-control-bg px-2.5 py-1 text-xs text-foreground transition-all duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:ring-2 focus:ring-xblue/25 disabled:opacity-50 disabled:pointer-events-none cursor-pointer text-left",
+          "inline-flex h-8 min-w-0 max-w-full overflow-hidden items-center justify-between gap-2 rounded-md border border-control-border bg-control-bg px-2.5 py-1 text-xs text-foreground transition-all duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:ring-2 focus:ring-xblue/25 disabled:opacity-50 disabled:pointer-events-none cursor-pointer text-left",
+          !hasExplicitWidth && "max-w-[220px]",
           open && "bg-card ring-2 ring-xblue/25 border-xblue",
           className
         )}
       >
-        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+        <span className="inline-flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
           {selectedOption?.dotColor && (
             <span
               className="h-2 w-2 rounded-full shrink-0"
@@ -655,7 +752,11 @@ export function Select({
               {selectedOption.icon}
             </span>
           )}
-          <span className="truncate">
+          <span
+            ref={triggerLabelRef}
+            data-select-label="true"
+            className="truncate block min-w-0"
+          >
             {selectedOption ? (
               selectedOption.label
             ) : (
@@ -686,7 +787,7 @@ export function Select({
               top: `${menuPos.top}px`,
               left: `${menuPos.left}px`,
               minWidth: `${menuPos.minWidth}px`,
-              maxWidth: "min(420px, calc(100vw - 16px))",
+              maxWidth: `${menuPos.maxWidth}px`,
               zIndex: 80,
             }}
             className="rounded-lg border border-border bg-card text-card-foreground shadow-xl overflow-hidden"
@@ -710,6 +811,7 @@ export function Select({
             )}
             <div
               style={{ maxHeight: `${menuPos.maxHeight}px` }}
+              onScroll={clearHoverTip}
               className="overflow-y-auto p-1 space-y-0.5"
             >
               {filteredOptions.length === 0 ? (
@@ -726,7 +828,7 @@ export function Select({
                   return (
                     <React.Fragment key={`${opt.value}-${idx}`}>
                       {showGroup && (
-                        <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground truncate">
                           {opt.group}
                         </div>
                       )}
@@ -734,16 +836,30 @@ export function Select({
                         type="button"
                         role="option"
                         aria-selected={selected}
+                        aria-label={opt.text}
                         disabled={opt.disabled}
                         data-option-value={opt.value}
-                        onMouseEnter={() => setActiveIndex(idx)}
+                        data-full-text={opt.text}
+                        onMouseEnter={(e) => {
+                          setActiveIndex(idx);
+                          const lbl = e.currentTarget.querySelector<HTMLElement>(
+                            '[data-select-label="true"]'
+                          );
+                          showHoverTipIfTruncated(
+                            e.currentTarget,
+                            lbl,
+                            opt.text,
+                            "option"
+                          );
+                        }}
+                        onMouseLeave={clearHoverTip}
                         onClick={() => {
                           if (!opt.disabled) {
                             commitValue(opt.value);
                           }
                         }}
                         className={cn(
-                          "w-full flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs text-left transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer",
+                          "w-full min-w-0 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs text-left transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer",
                           selected
                             ? "bg-xblue-soft text-xblue font-medium hover:bg-xblue-soft-hover"
                             : highlighted
@@ -751,7 +867,7 @@ export function Select({
                               : "text-foreground hover:bg-hover-bg"
                         )}
                       >
-                        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                        <span className="inline-flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
                           {opt.dotColor && (
                             <span
                               className="h-2 w-2 rounded-full shrink-0"
@@ -761,7 +877,12 @@ export function Select({
                           {opt.icon && (
                             <span className="shrink-0">{opt.icon}</span>
                           )}
-                          <span className="truncate">{opt.label}</span>
+                          <span
+                            data-select-label="true"
+                            className="truncate block min-w-0"
+                          >
+                            {opt.label}
+                          </span>
                         </span>
                         {selected && (
                           <Check className="h-3.5 w-3.5 text-xblue shrink-0" />
@@ -772,6 +893,28 @@ export function Select({
                 })
               )}
             </div>
+          </div>,
+          document.body
+        )}
+
+      {hoverTip &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="tooltip"
+            data-testid="select-hover-tooltip"
+            style={{
+              position: "fixed",
+              top: `${hoverTip.top}px`,
+              ...(hoverTip.left !== undefined ? { left: `${hoverTip.left}px` } : {}),
+              ...(hoverTip.right !== undefined ? { right: `${hoverTip.right}px` } : {}),
+              transform:
+                hoverTip.placement === "above" ? "translateY(-100%)" : undefined,
+              zIndex: 95,
+            }}
+            className="pointer-events-none max-w-[380px] rounded-md border border-zinc-700 bg-zinc-900 text-zinc-50 dark:border-zinc-300 dark:bg-zinc-100 dark:text-zinc-950 px-2.5 py-1.5 text-xs font-medium leading-snug shadow-2xl break-words"
+          >
+            {hoverTip.text}
           </div>,
           document.body
         )}
@@ -1011,18 +1154,21 @@ export function Tabs<K extends string>({
   items,
   value,
   onChange,
+  compact = false,
   className,
 }: {
   items: readonly TabOption<K>[];
   value: K;
   onChange: (next: K) => void;
+  compact?: boolean;
   className?: string;
 }) {
   return (
     <div
       role="tablist"
       className={cn(
-        "flex items-center gap-1 border-b border-border-subtle overflow-x-auto",
+        "flex items-center border-b border-border-subtle overflow-x-auto",
+        compact ? "gap-0.5" : "gap-1",
         className
       )}
     >
@@ -1038,7 +1184,10 @@ export function Tabs<K extends string>({
             data-testid={item.testId}
             onClick={() => onChange(item.key)}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-t-md border-b-2 px-2.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-all duration-150 disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px [&_svg]:transition-colors",
+              "inline-flex items-center rounded-t-md border-b-2 font-medium whitespace-nowrap shrink-0 transition-all duration-150 disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px [&_svg]:transition-colors",
+              compact
+                ? "gap-1 px-1.5 py-1.5 text-[11px]"
+                : "gap-1.5 px-2.5 py-2 text-xs",
               active
                 ? "border-xblue text-xblue font-semibold"
                 : "border-transparent text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg hover:border-border-hover hover:[&_svg]:text-xblue"

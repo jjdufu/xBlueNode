@@ -33,7 +33,43 @@ export interface UploadDropzoneProps {
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+const CHUNKED_UPLOAD_THRESHOLD_BYTES = 16 * 1024 * 1024;
+const DEFAULT_UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024;
+const LARGE_PREVIEW_SLICE_BYTES = 2 * 1024 * 1024;
+
+function isStructuredTableFilename(name: string): boolean {
+  const lower = name.toLowerCase();
+  return [
+    ".csv",
+    ".tsv",
+    ".json",
+    ".jsonl",
+    ".ndjson",
+    ".parquet",
+    ".pq",
+  ].some((ext) => lower.endsWith(ext));
+}
+
+function isLineOrientedTextFilename(name: string): boolean {
+  const lower = name.toLowerCase();
+  return [".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".log", ".txt"].some(
+    (ext) => lower.endsWith(ext)
+  );
+}
+
+interface UploadProgressState {
+  filename: string;
+  uploadedBytes: number;
+  totalBytes: number;
+  currentPart: number;
+  totalParts: number;
+  phase: "uploading" | "assembling";
 }
 
 export function UploadDropzone({
@@ -49,7 +85,7 @@ export function UploadDropzone({
   const dragDepthRef = useRef(0);
 
   const [dragging, setDragging] = useState(false);
-  const [toKnowledge, setToKnowledge] = useState(true);
+  const [toKnowledge, setToKnowledge] = useState(false);
   const [toDatasets, setToDatasets] = useState(true);
   const [datasetPrefix, setDatasetPrefix] = useState("");
   const [splitBy, setSplitBy] = useState("");
@@ -62,32 +98,46 @@ export function UploadDropzone({
   const [uploads, setUploads] = useState<UploadRecord[]>([]);
   const [dedupFlags, setDedupFlags] = useState<Record<string, boolean>>({});
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] =
+    useState<UploadProgressState | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [previewFile, setPreviewFile] = useState<File | null>(null);
   const [previewResult, setPreviewResult] =
     useState<UnifiedParsePreviewResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const buildUploadForm = (file: File): FormData => {
+  const collectParseOptions = (): Record<string, string> => {
+    const opts: Record<string, string> = {
+      json_explode: jsonExplode ? "AUTO" : "NONE",
+      ocr: ocrEnabled ? "FORCE" : "OFF",
+      parse_nested_json: parseNestedJson ? "AUTO" : "OFF",
+    };
+    if (splitBy.trim()) {
+      opts.split_by = splitBy.trim();
+    }
+    if (logFormat === "custom_regex") {
+      if (customLogRegex.trim()) {
+        opts.log_format = `regex:${customLogRegex.trim()}`;
+      }
+    } else if (logFormat) {
+      opts.log_format = logFormat;
+    }
+    return opts;
+  };
+
+  const buildUploadForm = (file: File, effectiveToKnowledge?: boolean): FormData => {
     const form = new FormData();
     form.append("file", file);
-    form.append("to_knowledge", String(toKnowledge));
+    const useKnowledge =
+      effectiveToKnowledge !== undefined ? effectiveToKnowledge : toKnowledge;
+    form.append("to_knowledge", String(useKnowledge));
     form.append("to_datasets", String(toDatasets));
     if (datasetPrefix.trim()) {
       form.append("dataset_prefix", datasetPrefix.trim());
     }
-    form.append("json_explode", jsonExplode ? "AUTO" : "NONE");
-    form.append("ocr", ocrEnabled ? "FORCE" : "OFF");
-    if (splitBy.trim()) {
-      form.append("split_by", splitBy.trim());
-    }
-    form.append("parse_nested_json", parseNestedJson ? "AUTO" : "OFF");
-    if (logFormat === "custom_regex") {
-      if (customLogRegex.trim()) {
-        form.append("log_format", `regex:${customLogRegex.trim()}`);
-      }
-    } else if (logFormat) {
-      form.append("log_format", logFormat);
+    const opts = collectParseOptions();
+    for (const [k, v] of Object.entries(opts)) {
+      form.append(k, v);
     }
     return form;
   };
@@ -98,7 +148,26 @@ export function UploadDropzone({
     setErrorMsg(null);
     setPreviewFile(file);
     try {
-      const form = buildUploadForm(file);
+      let targetFile = file;
+      if (
+        file.size > LARGE_PREVIEW_SLICE_BYTES &&
+        isLineOrientedTextFilename(file.name)
+      ) {
+        const headBuf = await file
+          .slice(0, LARGE_PREVIEW_SLICE_BYTES)
+          .arrayBuffer();
+        const bytes = new Uint8Array(headBuf);
+        let cut = bytes.length;
+        for (let i = bytes.length - 1; i >= 0; i -= 1) {
+          if (bytes[i] === 10) {
+            cut = i;
+            break;
+          }
+        }
+        const safeSlice = cut > 0 ? bytes.subarray(0, cut) : bytes;
+        targetFile = new File([safeSlice], file.name, { type: file.type });
+      }
+      const form = buildUploadForm(targetFile, false);
       const res = await axhubApi.previewUpload(form);
       setPreviewResult(res);
     } catch (err) {
@@ -109,19 +178,88 @@ export function UploadDropzone({
     }
   };
 
+  const uploadSingleFileChunked = async (file: File) => {
+    const useKnowledge =
+      toKnowledge &&
+      !(isStructuredTableFilename(file.name) && file.size >= 50 * 1024 * 1024);
+    const init = await axhubApi.initChunkedUpload({
+      filename: file.name,
+      total_size_bytes: file.size,
+      chunk_size_bytes: DEFAULT_UPLOAD_CHUNK_BYTES,
+      to_knowledge: useKnowledge,
+      to_datasets: toDatasets,
+      dataset_prefix: datasetPrefix.trim() || undefined,
+      options: collectParseOptions(),
+    });
+    const chunkSize = init.chunk_size_bytes || DEFAULT_UPLOAD_CHUNK_BYTES;
+    const totalParts = Math.max(1, Math.ceil(file.size / chunkSize));
+    let uploadedBytes = 0;
+
+    try {
+      for (let partNo = 1; partNo <= totalParts; partNo += 1) {
+        const start = (partNo - 1) * chunkSize;
+        const end = Math.min(file.size, start + chunkSize);
+        const blob = file.slice(start, end);
+        setUploadProgress({
+          filename: file.name,
+          uploadedBytes,
+          totalBytes: file.size,
+          currentPart: partNo,
+          totalParts,
+          phase: "uploading",
+        });
+
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            await axhubApi.uploadChunkPart(init.session_id, partNo, blob);
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (lastErr) {
+          throw lastErr;
+        }
+        uploadedBytes = end;
+        setUploadProgress({
+          filename: file.name,
+          uploadedBytes,
+          totalBytes: file.size,
+          currentPart: partNo,
+          totalParts,
+          phase: partNo === totalParts ? "assembling" : "uploading",
+        });
+      }
+
+      return await axhubApi.completeChunkedUpload(init.session_id, totalParts);
+    } catch (err) {
+      await axhubApi.abortChunkedUpload(init.session_id).catch(() => undefined);
+      throw err;
+    }
+  };
+
   const handleFiles = async (fileList: FileList | File[]) => {
     if (!canSync) return;
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
     setUploading(true);
+    setUploadProgress(null);
     setErrorMsg(null);
 
     try {
       for (const file of files) {
-        const form = buildUploadForm(file);
-
-        const enqueued = await axhubApi.uploadFile(form);
+        const enqueued =
+          file.size > CHUNKED_UPLOAD_THRESHOLD_BYTES
+            ? await uploadSingleFileChunked(file)
+            : await axhubApi.uploadFile(
+                buildUploadForm(
+                  file,
+                  toKnowledge || !isStructuredTableFilename(file.name)
+                )
+              );
         if (enqueued.deduplicated) {
           setDedupFlags((prev) => ({ ...prev, [enqueued.upload_id]: true }));
         }
@@ -140,6 +278,7 @@ export function UploadDropzone({
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -218,7 +357,7 @@ export function UploadDropzone({
           {tx("双轨文件解析入湖", "Dual-Track File Ingestion")}
         </h2>
         <Badge variant="outline">
-          CSV · XLSX · DOCX · PDF · JSON · LOG
+          CSV · XLSX · DOCX · PDF · JSON · PARQUET · LOG
         </Badge>
       </div>
 
@@ -239,7 +378,7 @@ export function UploadDropzone({
       )}
 
       {/* Upload Options */}
-      <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs items-start">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 text-xs items-start">
         <div className="space-y-1">
           <label className="text-muted-foreground block">
             {tx("数据集前缀", "Dataset Prefix")}
@@ -594,10 +733,48 @@ export function UploadDropzone({
         </div>
         <div className="text-[11px] text-muted-foreground mt-1">
           {tx(
-            "支持单文件 ≤ 50MB · SHA-256 哈希自动幂等去重",
-            "Max 50MB per file · Automatic SHA-256 deduplication"
+            "支持 10GB+ 超大 CSV/JSON/Parquet 自动分片流式上传 · SHA-256 自动去重",
+            "Supports 10GB+ CSV/JSON/Parquet via automatic chunked streaming · SHA-256 dedup"
           )}
         </div>
+        {uploadProgress && (
+          <div
+            className="mt-3 max-w-md mx-auto space-y-1 text-left"
+            data-testid="upload-chunk-progress"
+          >
+            <div className="flex items-center justify-between text-[11px] font-mono-tech">
+              <span className="truncate max-w-[60%]">
+                {uploadProgress.filename}
+              </span>
+              <span>
+                {uploadProgress.phase === "assembling"
+                  ? tx("服务端合片校验中…", "Assembling on server…")
+                  : `${Math.round(
+                      (uploadProgress.uploadedBytes /
+                        Math.max(1, uploadProgress.totalBytes)) *
+                        100
+                    )}% · ${formatBytes(uploadProgress.uploadedBytes)} / ${formatBytes(
+                      uploadProgress.totalBytes
+                    )} (${uploadProgress.currentPart}/${uploadProgress.totalParts})`}
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className="h-full bg-xblue transition-all duration-150"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round(
+                      (uploadProgress.uploadedBytes /
+                        Math.max(1, uploadProgress.totalBytes)) *
+                        100
+                    )
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Upload Records */}

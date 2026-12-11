@@ -217,34 +217,47 @@ class CsvParser:
             engine="duckdb+polars-csv",
         )
 
+    def parse_path(self, path: Path, ctx: ParseContext) -> ParseResult:
+        """Stream-parse CSV/TSV directly from disk via DuckDB for large files (>= 32 MiB)."""
+        suffix = Path(ctx.filename).suffix.lower()
+        source_format = "tsv" if suffix == ".tsv" else "csv"
+        if path.stat().st_size <= 32 * 1024 * 1024:
+            return self.parse(path.read_bytes(), ctx)
+        return self._parse_large_duckdb_path(path, ctx, source_format=source_format)
+
     def _parse_large_duckdb(
         self, data: bytes, ctx: ParseContext, *, source_format: str
+    ) -> ParseResult:
+        with tempfile.NamedTemporaryFile(suffix=f".{source_format}", delete=True) as tmp:
+            tmp.write(data)
+            tmp.flush()
+            return self._parse_large_duckdb_path(Path(tmp.name), ctx, source_format=source_format)
+
+    def _parse_large_duckdb_path(
+        self, src_path: Path, ctx: ParseContext, *, source_format: str
     ) -> ParseResult:
         stem = Path(ctx.filename).stem or "table"
         table_name = normalize_table_name(stem, ctx.used_table_names)
         ctx.staging_dir.mkdir(parents=True, exist_ok=True)
         out_pq = ctx.staging_dir / f"{table_name}.parquet"
 
-        with tempfile.NamedTemporaryFile(suffix=f".{source_format}", delete=True) as tmp:
-            tmp.write(data)
-            tmp.flush()
-            con = duckdb.connect()
-            try:
-                src_q = "'" + tmp.name.replace("'", "''") + "'"
-                dst_q = "'" + str(out_pq).replace("'", "''") + "'"
-                delim_opt = ", delim='\\t'" if source_format == "tsv" else ""
-                con.execute(
-                    f"COPY (SELECT * FROM read_csv({src_q}, header=true{delim_opt}, "
-                    f"ignore_errors=true, store_rejects=true)) "
-                    f"TO {dst_q} (FORMAT PARQUET, COMPRESSION ZSTD)"
+        con = duckdb.connect()
+        try:
+            src_q = "'" + str(src_path).replace("'", "''") + "'"
+            dst_q = "'" + str(out_pq).replace("'", "''") + "'"
+            delim_opt = ", delim='\\t'" if source_format == "tsv" else ""
+            con.execute(
+                f"COPY (SELECT * FROM read_csv({src_q}, header=true{delim_opt}, "
+                f"ignore_errors=true, store_rejects=true)) "
+                f"TO {dst_q} (FORMAT PARQUET, COMPRESSION ZSTD)"
+            )
+            rej_row = con.execute("SELECT count(*) FROM reject_errors").fetchone()
+            if rej_row and int(rej_row[0]) > 0:
+                ctx.add_warning(
+                    "ROW_MALFORMED", f"rejected {int(rej_row[0])} malformed CSV rows"
                 )
-                rej_row = con.execute("SELECT count(*) FROM reject_errors").fetchone()
-                if rej_row and int(rej_row[0]) > 0:
-                    ctx.add_warning(
-                        "ROW_MALFORMED", f"rejected {int(rej_row[0])} malformed CSV rows"
-                    )
-            finally:
-                con.close()
+        finally:
+            con.close()
 
         sample_df = pl.read_parquet(out_pq, n_rows=100_000)
         total_rows = int(pl.scan_parquet(out_pq).select(pl.len()).collect().item())

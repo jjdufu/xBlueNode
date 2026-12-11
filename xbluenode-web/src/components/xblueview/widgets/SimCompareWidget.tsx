@@ -96,7 +96,10 @@ export function SimCompareWidget({
     return { metrics, scenarios: scenarioCols, values };
   }, [data, tx]);
 
+  const hasSimData = parsed.metrics.length > 0;
+
   useEffect(() => {
+    if (!hasSimData) return;
     const el = chartContainerRef.current;
     if (!el) return;
     const chart = echarts.init(el, undefined, {
@@ -106,7 +109,11 @@ export function SimCompareWidget({
     chartRef.current = chart;
     const ro = new ResizeObserver(() => {
       if (!chart.isDisposed() && el.clientWidth > 0 && el.clientHeight > 0) {
-        chart.resize({ width: el.clientWidth, height: el.clientHeight });
+        try {
+          chart.resize({ width: el.clientWidth, height: el.clientHeight });
+        } catch {
+          // Ignore transient ZRender resize error
+        }
       }
     });
     ro.observe(el);
@@ -121,7 +128,7 @@ export function SimCompareWidget({
         // Ignore ZRender 0x0 canvas dispose error during unmount
       }
     };
-  }, []);
+  }, [hasSimData]);
 
   useEffect(() => {
     const chart = chartRef.current;
