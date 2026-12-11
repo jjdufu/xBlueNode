@@ -15,46 +15,165 @@ pub(crate) fn parse_match_chain(
     chars: &[char],
     start: usize,
 ) -> Result<(MatchPathSpec, usize), AppError> {
-    let mut nodes = Vec::new();
+    let mut vertex_slots: Vec<(String, Option<String>)> = Vec::new();
     let mut hops = Vec::new();
-    let (first_node, mut cursor) = parse_match_vertex(chars, start)?;
-    nodes.push(first_node);
+    let mut hop_endpoints = Vec::new();
+    let mut cursor = start;
 
     loop {
-        let ws_cursor = skip_ws(chars, cursor);
-        let Some(&ch) = chars.get(ws_cursor) else {
-            cursor = ws_cursor;
-            break;
-        };
-        if ch == ',' {
+        let (first_alias, first_type_opt, after_first) = parse_match_vertex_ref(chars, cursor)?;
+        let mut prev_v_idx =
+            register_or_merge_vertex(&mut vertex_slots, first_alias, first_type_opt)?;
+        cursor = after_first;
+        let mut branch_hops = 0_usize;
+
+        loop {
+            let ws_cursor = skip_ws(chars, cursor);
+            let Some(&ch) = chars.get(ws_cursor) else {
+                cursor = ws_cursor;
+                break;
+            };
+            if ch == '-' || ch == '<' {
+                let (hop, after_hop) = parse_match_hop(chars, ws_cursor)?;
+                let v_pos = skip_ws(chars, after_hop);
+                let (next_alias, next_type_opt, after_node) = parse_match_vertex_ref(chars, v_pos)?;
+                let next_v_idx =
+                    register_or_merge_vertex(&mut vertex_slots, next_alias, next_type_opt)?;
+                hops.push(hop);
+                hop_endpoints.push((prev_v_idx, next_v_idx));
+                prev_v_idx = next_v_idx;
+                branch_hops = branch_hops.saturating_add(1);
+                cursor = after_node;
+            } else {
+                break;
+            }
+        }
+
+        if branch_hops == 0 {
             return Err(bad_axql(
                 "JOIN_PATH_UNGROUNDED",
-                "disconnected comma pattern in FROM MATCH is forbidden; connect entities via an ontology edge",
+                "FROM MATCH requires at least one relationship hop '-[:EDGE]->' in every branch",
             ));
         }
-        if ch == '-' || ch == '<' {
-            let (hop, after_hop) = parse_match_hop(chars, ws_cursor)?;
-            let v_pos = skip_ws(chars, after_hop);
-            let (next_node, after_node) = parse_match_vertex(chars, v_pos)?;
-            hops.push(hop);
-            nodes.push(next_node);
-            cursor = after_node;
-        } else {
-            break;
+
+        let ws_after_branch = skip_ws(chars, cursor);
+        if chars.get(ws_after_branch) == Some(&',') {
+            let next_branch_pos = skip_ws(chars, ws_after_branch.saturating_add(1));
+            if chars.get(next_branch_pos) != Some(&'(') {
+                return Err(bad_axql(
+                    "JOIN_PATH_UNGROUNDED",
+                    "comma cross-joins are forbidden in AxQL; multi-branch FROM MATCH patterns must start with '(alias[:Type])'",
+                ));
+            }
+            cursor = next_branch_pos;
+            continue;
         }
+        break;
     }
 
-    if hops.is_empty() {
-        return Err(bad_axql(
-            "JOIN_PATH_UNGROUNDED",
-            "FROM MATCH requires at least one relationship hop '-[:EDGE]->'",
-        ));
+    let mut nodes = Vec::with_capacity(vertex_slots.len());
+    for (alias, type_opt) in vertex_slots {
+        let Some(type_name) = type_opt else {
+            return Err(bad_axql(
+                "AXQL_UNMAPPED_SYMBOL",
+                format!("MATCH vertex '({alias})' must declare '(alias:NodeType)'"),
+            ));
+        };
+        nodes.push(MatchNodePat { alias, type_name });
     }
 
-    Ok((MatchPathSpec { nodes, hops }, cursor))
+    ensure_match_pattern_connected(nodes.len(), &hop_endpoints)?;
+
+    Ok((
+        MatchPathSpec {
+            nodes,
+            hops,
+            hop_endpoints,
+        },
+        cursor,
+    ))
 }
 
-fn parse_match_vertex(chars: &[char], start: usize) -> Result<(MatchNodePat, usize), AppError> {
+fn register_or_merge_vertex(
+    slots: &mut Vec<(String, Option<String>)>,
+    alias: String,
+    type_opt: Option<String>,
+) -> Result<usize, AppError> {
+    if let Some((idx, (_, existing_type))) = slots
+        .iter_mut()
+        .enumerate()
+        .find(|(_, (a, _))| a.eq_ignore_ascii_case(&alias))
+    {
+        if let Some(incoming_t) = type_opt {
+            if let Some(prev_t) = existing_type.as_ref() {
+                if !prev_t.eq_ignore_ascii_case(&incoming_t) {
+                    return Err(bad_axql(
+                        "AXQL_UNMAPPED_SYMBOL",
+                        format!(
+                            "conflicting node types '{prev_t}' vs '{incoming_t}' for MATCH alias '{alias}'"
+                        ),
+                    ));
+                }
+            } else {
+                *existing_type = Some(incoming_t);
+            }
+        }
+        return Ok(idx);
+    }
+    let idx = slots.len();
+    slots.push((alias, type_opt));
+    Ok(idx)
+}
+
+fn ensure_match_pattern_connected(
+    vertex_count: usize,
+    hop_endpoints: &[(usize, usize)],
+) -> Result<(), AppError> {
+    if vertex_count <= 1 {
+        return Ok(());
+    }
+    let mut parent: Vec<usize> = (0..vertex_count).collect();
+    for &(u, v) in hop_endpoints {
+        let ru = uf_find(&mut parent, u);
+        let rv = uf_find(&mut parent, v);
+        if ru != rv {
+            let (lo, hi) = if ru < rv { (ru, rv) } else { (rv, ru) };
+            if let Some(slot) = parent.get_mut(hi) {
+                *slot = lo;
+            }
+        }
+    }
+    let root0 = uf_find(&mut parent, 0);
+    for idx in 1..vertex_count {
+        if uf_find(&mut parent, idx) != root0 {
+            return Err(bad_axql(
+                "JOIN_PATH_UNGROUNDED",
+                "disconnected comma pattern in FROM MATCH is forbidden; connect branches via a shared vertex alias",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+    while let Some(&p) = parent.get(x) {
+        if p == x {
+            break;
+        }
+        if let Some(&gp) = parent.get(p)
+            && let Some(slot) = parent.get_mut(x)
+        {
+            *slot = gp;
+        }
+        x = p;
+    }
+    x
+}
+
+fn parse_match_vertex_ref(
+    chars: &[char],
+    start: usize,
+) -> Result<(String, Option<String>, usize), AppError> {
     if chars.get(start) != Some(&'(') {
         return Err(bad_axql(
             "JOIN_PATH_UNGROUNDED",
@@ -62,27 +181,29 @@ fn parse_match_vertex(chars: &[char], start: usize) -> Result<(MatchNodePat, usi
         ));
     }
     let (inside, after_paren) = extract_balanced_parens(chars, start)?;
-    let Some((raw_alias, raw_type)) = inside.split_once(':') else {
-        return Err(bad_axql(
-            "AXQL_UNMAPPED_SYMBOL",
-            format!("MATCH vertex '({inside})' must declare '(alias:NodeType)'"),
-        ));
-    };
-    let alias = raw_alias.trim();
-    let type_name = raw_type.trim();
-    if !is_valid_ident(alias) || !is_valid_ident(type_name) {
-        return Err(bad_axql(
-            "AXQL_UNMAPPED_SYMBOL",
-            format!("invalid MATCH vertex pattern '({inside})'"),
+    if let Some((raw_alias, raw_type)) = inside.split_once(':') {
+        let alias = raw_alias.trim();
+        let type_name = raw_type.trim();
+        if !is_valid_ident(alias) || !is_valid_ident(type_name) {
+            return Err(bad_axql(
+                "AXQL_UNMAPPED_SYMBOL",
+                format!("invalid MATCH vertex pattern '({inside})'"),
+            ));
+        }
+        return Ok((
+            String::from(alias),
+            Some(String::from(type_name)),
+            after_paren,
         ));
     }
-    Ok((
-        MatchNodePat {
-            alias: String::from(alias),
-            type_name: String::from(type_name),
-        },
-        after_paren,
-    ))
+    let bare_alias = inside.trim();
+    if !is_valid_ident(bare_alias) {
+        return Err(bad_axql(
+            "AXQL_UNMAPPED_SYMBOL",
+            format!("invalid MATCH vertex alias '({inside})'"),
+        ));
+    }
+    Ok((String::from(bare_alias), None, after_paren))
 }
 
 fn parse_match_hop(chars: &[char], start: usize) -> Result<(MatchHopPat, usize), AppError> {
@@ -273,6 +394,7 @@ fn desugar_inner_dollar_params(expr_src: &str) -> Result<String, AppError> {
     let mut dummy = DesugarState {
         source: None,
         knowledge_calls: Vec::new(),
+        returns_graph: false,
     };
     desugar_axql_tokens(expr_src, &mut dummy)
 }
@@ -357,7 +479,7 @@ pub(crate) fn desugar_match_knowledge(
     Ok(after_paren)
 }
 
-fn split_comma_args(raw: &str) -> Vec<String> {
+pub(crate) fn split_comma_args(raw: &str) -> Vec<String> {
     let chars: Vec<char> = raw.chars().collect();
     let mut parts = Vec::new();
     let mut cur = String::new();

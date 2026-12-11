@@ -204,13 +204,64 @@ pub(crate) async fn load_tenant_catalog_and_live(
     let live_specs = LiveConnectionSpec::from_connections(&conns);
     for spec in &live_specs {
         catalog.insert_live_connection(&spec.name);
+        catalog.register_live_connection_meta(spec.id, &spec.name, spec.default_schema_name());
     }
+
+    populate_catalog_registered_views(state, tenant_id, Uuid::nil(), false, &mut catalog).await?;
 
     let published_schemas = load_published_tenant_schemas(state, tenant_id, &catalog).await;
     catalog.allowed_joins = compile_ontology_join_edges(&published_schemas);
     catalog.published_schemas = published_schemas;
 
     Ok((catalog, all_datasets, nodes, live_specs))
+}
+
+async fn populate_catalog_registered_views(
+    state: &AppState,
+    tenant_id: &str,
+    caller_user_id: Uuid,
+    include_all_saved: bool,
+    catalog: &mut TenantCatalog,
+) -> Result<(), AppError> {
+    catalog.registered_views.clear();
+    let data_apis = state.store.list_data_apis(tenant_id).await?;
+    for api in data_apis {
+        catalog.insert_registered_view(axpoint_analytics::RegisteredViewSpec {
+            slug: api.slug,
+            sql_template: api.sql_template,
+            params_schema: api.params_schema,
+            enabled: api.enabled,
+        });
+    }
+    let saved_queries = state
+        .store
+        .list_saved_queries(tenant_id, caller_user_id, include_all_saved)
+        .await?;
+    for sq in saved_queries {
+        if matches!(sq.kind, SavedQueryKind::Sql | SavedQueryKind::Ask)
+            && let Some(sql_text) = sq.spec.get("sql").and_then(serde_json::Value::as_str)
+            && catalog.registered_view(&sq.name).is_none()
+        {
+            catalog.insert_registered_view(axpoint_analytics::RegisteredViewSpec {
+                slug: sq.name,
+                sql_template: String::from(sql_text),
+                params_schema: sq.parameters,
+                enabled: true,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn normalize_schema_doc_mappings(doc: &mut SchemaDoc, catalog: &TenantCatalog) {
+    for m in &mut doc.mappings {
+        if m.source_mode == axpoint_domain::enums::MappingSourceMode::LakeDataset
+            && let Ok(ds_uuid) = Uuid::parse_str(m.dataset.trim())
+            && let Some(entry) = catalog.dataset_by_id(ds_uuid)
+        {
+            m.dataset.clone_from(&entry.name);
+        }
+    }
 }
 
 async fn load_published_tenant_schemas(
@@ -247,13 +298,7 @@ pub(crate) async fn load_single_published_schema(
         .await
         .ok()?;
     let mut doc = resp.doc;
-    for m in &mut doc.mappings {
-        if let Ok(ds_uuid) = Uuid::parse_str(m.dataset.trim())
-            && let Some(entry) = catalog.dataset_by_id(ds_uuid)
-        {
-            m.dataset.clone_from(&entry.name);
-        }
-    }
+    normalize_schema_doc_mappings(&mut doc, catalog);
     (!doc.node_types.is_empty() || !doc.mappings.is_empty()).then_some(doc)
 }
 
@@ -329,7 +374,9 @@ fn build_platform_view_nodes() -> Vec<PlatformViewNode> {
                 col("to_id", DataType::String),
                 col("weight", DataType::Float64),
                 col("props", DataType::Json),
+                col("metrics", DataType::Json),
                 col("created_at", DataType::Timestamp),
+                col("updated_at", DataType::Timestamp),
             ],
         },
         PlatformViewNode {
@@ -453,30 +500,94 @@ async fn build_caller_policy_for_subgraph(
     subgraph_slug: &str,
     reveal_pii: bool,
 ) -> Result<axpoint_domain::guard::PolicyContext, AppError> {
-    if let Some(auth) = caller.auth {
-        return axpoint_server::policy::build_policy_context_for_subgraph(
+    let resolved_owned;
+    let auth_ref: &AuthPrincipal = if let Some(auth) = caller.auth {
+        auth
+    } else if let Some(ap) = caller.analytics {
+        resolved_owned = crate::agent_bridge::resolve_auth_principal(state, ap).await?;
+        &resolved_owned
+    } else {
+        return Err(AppError::Unauthorized("TOKEN_INVALID"));
+    };
+
+    let profile =
+        axpoint_server::policy::load_effective_guard_profile(&state.store, auth_ref).await?;
+    let has_global_pii_raw = profile.permissions.contains(&Permission::PiiRawRead);
+
+    if reveal_pii && !has_global_pii_raw {
+        match axpoint_server::policy::build_policy_context_for_subgraph(
             &state.store,
             &state.cedar,
-            auth,
+            auth_ref,
+            subgraph_slug,
+            true,
+            &caller.client_ip,
+        )
+        .await
+        {
+            Ok(mut pol) => {
+                let _edge_exempt = state
+                    .store
+                    .enrich_policy_context_with_edge_types(
+                        caller.tenant_id,
+                        subgraph_slug,
+                        &profile,
+                        true,
+                        &mut pol,
+                    )
+                    .await?;
+                Ok(pol)
+            }
+            Err(AppError::Forbidden("PERMISSION_DENIED")) => {
+                let mut pol = axpoint_server::policy::build_policy_context_for_subgraph(
+                    &state.store,
+                    &state.cedar,
+                    auth_ref,
+                    subgraph_slug,
+                    false,
+                    &caller.client_ip,
+                )
+                .await?;
+                let edge_exempt = state
+                    .store
+                    .enrich_policy_context_with_edge_types(
+                        caller.tenant_id,
+                        subgraph_slug,
+                        &profile,
+                        true,
+                        &mut pol,
+                    )
+                    .await?;
+                if !edge_exempt {
+                    return Err(AppError::Forbidden("PERMISSION_DENIED"));
+                }
+                pol.reveal_pii_authorized = true;
+                Ok(pol)
+            }
+            Err(other) => Err(other),
+        }
+    } else {
+        let mut pol = axpoint_server::policy::build_policy_context_for_subgraph(
+            &state.store,
+            &state.cedar,
+            auth_ref,
             subgraph_slug,
             reveal_pii,
             &caller.client_ip,
         )
-        .await;
+        .await?;
+        let _edge_exempt = state
+            .store
+            .enrich_policy_context_with_edge_types(
+                caller.tenant_id,
+                subgraph_slug,
+                &profile,
+                reveal_pii,
+                &mut pol,
+            )
+            .await?;
+        Ok(pol)
     }
-    if let Some(ap) = caller.analytics {
-        let resolved = crate::agent_bridge::resolve_auth_principal(state, ap).await?;
-        return axpoint_server::policy::build_policy_context_for_subgraph(
-            &state.store,
-            &state.cedar,
-            &resolved,
-            subgraph_slug,
-            reveal_pii,
-            &caller.client_ip,
-        )
-        .await;
-    }
-    Err(AppError::Unauthorized("TOKEN_INVALID"))
 }
 
 async fn record_audit_and_flush(
@@ -634,7 +745,12 @@ pub(crate) async fn execute_sql_for_auth(
     client_ip: String,
     req: QueryRequest,
 ) -> Result<QueryResult, AppError> {
-    execute_sql_with_telemetry(state, CallerCtx::from_auth_with_ip(principal, client_ip), req).await
+    execute_sql_with_telemetry(
+        state,
+        CallerCtx::from_auth_with_ip(principal, client_ip),
+        req,
+    )
+    .await
 }
 
 /// Validates a parameterized Data API SQL template against tenant catalog + `sql_guard` using typed sample params.
@@ -654,14 +770,17 @@ pub(crate) async fn validate_data_api_sql(
     let (catalog, _, _, _) = load_tenant_catalog_and_live(state, tenant_id, false).await?;
     let mut sample_params = BTreeMap::new();
     for spec in params_schema {
-        let val = spec.default.clone().unwrap_or_else(|| match spec.data_type {
-            DataType::Int64 => serde_json::json!(0),
-            DataType::Float64 | DataType::Decimal => serde_json::json!(0.0),
-            DataType::Boolean => serde_json::json!(false),
-            DataType::Date => serde_json::json!("2026-01-01"),
-            DataType::Timestamp => serde_json::json!("2026-01-01T00:00:00Z"),
-            _ => serde_json::json!(""),
-        });
+        let val = spec
+            .default
+            .clone()
+            .unwrap_or_else(|| match spec.data_type {
+                DataType::Int64 => serde_json::json!(0),
+                DataType::Float64 | DataType::Decimal => serde_json::json!(0.0),
+                DataType::Boolean => serde_json::json!(false),
+                DataType::Date => serde_json::json!("2026-01-01"),
+                DataType::Timestamp => serde_json::json!("2026-01-01T00:00:00Z"),
+                _ => serde_json::json!(""),
+            });
         sample_params.insert(spec.name.clone(), val);
     }
     let _guarded = axpoint_analytics::guard(
@@ -2680,12 +2799,26 @@ async fn compile_axql_artifact_for_caller(
         let (parsed, knowledge_calls) = axpoint_analytics::extract_axql_knowledge_requests(req)?;
         let subgraph_slug = normalize_axql_subgraph(req.subgraph_slug.as_deref());
         authorize_caller_subgraph(state, caller, subgraph_slug).await?;
+        let mut effective_catalog = catalog.clone();
+        effective_catalog.has_live_permission = caller.has_live;
+        populate_catalog_registered_views(
+            state,
+            caller.tenant_id,
+            caller.user_id,
+            caller.has_data_admin,
+            &mut effective_catalog,
+        )
+        .await?;
+
         let (published, policy) = tokio::try_join!(
             state
                 .store
                 .get_published_schema(caller.tenant_id, subgraph_slug),
             build_caller_policy_for_subgraph(state, caller, subgraph_slug, req.reveal_pii),
         )?;
+        let mut schema_doc = published.doc;
+        normalize_schema_doc_mappings(&mut schema_doc, &effective_catalog);
+
         let knowledge_map = resolve_axql_knowledge_map(
             state,
             caller.tenant_id,
@@ -2695,15 +2828,38 @@ async fn compile_axql_artifact_for_caller(
         )
         .await?;
         let raw_pii = policy.reveal_pii_authorized;
-        let artifact = axpoint_analytics::compile_parsed_axql(
+        let first_artifact = axpoint_analytics::compile_parsed_axql(
             &parsed,
             req,
-            &published.doc,
-            catalog,
+            &schema_doc,
+            &effective_catalog,
             Some(&policy),
             caller.has_pii_raw || raw_pii,
             &knowledge_map,
         )?;
+        let is_builder_token = caller
+            .auth
+            .is_some_and(|p| p.token_profile == axpoint_domain::enums::TokenProfile::Builder);
+        let artifact = if is_builder_token
+            && !first_artifact.plan.federated_live_sources.is_empty()
+            && first_artifact.guarded.effective_max_rows > 500
+        {
+            let capped_req = AxqlQueryRequest {
+                max_rows: Some(500),
+                ..req.clone()
+            };
+            axpoint_analytics::compile_parsed_axql(
+                &parsed,
+                &capped_req,
+                &schema_doc,
+                &effective_catalog,
+                Some(&policy),
+                caller.has_pii_raw || raw_pii,
+                &knowledge_map,
+            )?
+        } else {
+            first_artifact
+        };
         Ok((artifact, raw_pii))
     })
     .await

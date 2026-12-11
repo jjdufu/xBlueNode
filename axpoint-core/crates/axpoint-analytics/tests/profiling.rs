@@ -376,7 +376,7 @@ fn build_sales_order_mapping_fixture() -> (NodeTypeSpec, MappingSpec) {
         domain_group: None,
         actions: Vec::new(),
         state_machine: None,
-        authoritative_mappings: Default::default(),
+        authoritative_mappings: BTreeMap::default(),
     };
 
     let mut attributes = BTreeMap::new();
@@ -574,7 +574,7 @@ async fn session_pool_ducklake_profile_and_preview_end_to_end() -> Result<(), Ap
         domain_group: None,
         actions: Vec::new(),
         state_machine: None,
-        authoritative_mappings: Default::default(),
+        authoritative_mappings: BTreeMap::default(),
     };
     let mut attrs = BTreeMap::new();
     attrs.insert(String::from("status"), String::from("status"));

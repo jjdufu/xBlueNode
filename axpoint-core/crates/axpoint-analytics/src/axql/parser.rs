@@ -16,6 +16,7 @@ use crate::sql_guard::MAX_SQL_BYTES;
 
 pub(crate) const SENTINEL_OBJECT_TABLE: &str = "__axql_src_object__";
 pub(crate) const SENTINEL_MATCH_TABLE: &str = "__axql_src_match__";
+pub(crate) const SENTINEL_VIEW_TABLE: &str = "__axql_src_view__";
 pub(crate) const FN_SUM_BY_ENTITY: &str = "__axql_sum_by_entity__";
 pub(crate) const FN_AVG_BY_ENTITY: &str = "__axql_avg_by_entity__";
 pub(crate) const FN_MATCH_KNOWLEDGE: &str = "__axql_match_knowledge__";
@@ -29,12 +30,68 @@ pub const MAX_MATCH_KNOWLEDGE_TOP_K: usize = 100;
 /// Parsed `AxQL` statement prior to ontology symbol resolution and CTE expansion.
 #[derive(Debug, Clone)]
 pub struct ParsedAxql {
-    /// Primary ontology source (`OBJECT(...)` or `MATCH (...)`).
+    /// Primary ontology source (`OBJECT(...)`, `MATCH (...)`, or `VIEW(...)`).
     pub source: AxqlFromSource,
     /// Desugared `sqlparser` `SELECT` query AST.
     pub query: Box<Query>,
     /// Extracted `MATCH_KNOWLEDGE(...)` invocations in encounter order.
     pub knowledge_calls: Vec<KnowledgeCallSpec>,
+    /// `true` when compiled from `SELECT GRAPH FROM MATCH (...)` (`02-STEP42` §42.1).
+    pub returns_graph: bool,
+}
+
+/// Scalar literal value passed to a `FROM VIEW(slug, key = literal)` parameter (`02-STEP42` §42.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewLiteral {
+    /// Single-quoted string literal (`'EAST_PLANT'`).
+    Str(String),
+    /// Signed 64-bit integer literal (`100`, `-5`).
+    Int(i64),
+    /// Validated finite decimal literal (`0.85`, `-12.5`).
+    Float(String),
+    /// Boolean literal (`TRUE` or `FALSE`).
+    Bool(bool),
+    /// SQL `NULL` literal.
+    Null,
+}
+
+impl ViewLiteral {
+    /// Converts this [`ViewLiteral`] into a [`serde_json::Value`] for parameter binding.
+    ///
+    /// # Errors
+    /// Returns `AppError::BadRequest` (`SQL_REJECTED`) if a float literal cannot be represented as finite JSON number.
+    pub fn to_json_value(&self) -> Result<serde_json::Value, AppError> {
+        match self {
+            Self::Str(s) => Ok(serde_json::Value::String(s.clone())),
+            Self::Int(n) => Ok(serde_json::Value::Number(serde_json::Number::from(*n))),
+            Self::Float(raw) => {
+                let parsed: f64 = raw.parse().map_err(|_| {
+                    bad_axql(
+                        "SQL_REJECTED",
+                        format!("invalid VIEW float literal '{raw}'"),
+                    )
+                })?;
+                let num = serde_json::Number::from_f64(parsed).ok_or_else(|| {
+                    bad_axql(
+                        "SQL_REJECTED",
+                        format!("non-finite VIEW float literal '{raw}'"),
+                    )
+                })?;
+                Ok(serde_json::Value::Number(num))
+            }
+            Self::Bool(b) => Ok(serde_json::Value::Bool(*b)),
+            Self::Null => Ok(serde_json::Value::Null),
+        }
+    }
+}
+
+/// Argument binding passed to a `FROM VIEW(slug, param = value)` parameter (`02-STEP42` §42.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewArgValue {
+    /// Outer query parameter reference (`$cutoff` or `:cutoff`, stored without prefix).
+    Param(String),
+    /// Inline scalar literal value.
+    Literal(ViewLiteral),
 }
 
 /// Ontology `FROM` clause source in an `AxQL` query.
@@ -47,17 +104,28 @@ pub enum AxqlFromSource {
         /// Bound SQL alias in the query.
         alias: String,
     },
-    /// `FROM MATCH (a:TypeA)-[:REL]->(b:TypeB)...` grounded multi-hop graph pattern.
+    /// `FROM MATCH (a:TypeA)-[:REL]->(b:TypeB)[, (a)-[:REL2]->(c:TypeC)]...` grounded graph pattern.
     Match(MatchPathSpec),
+    /// `FROM VIEW(<slug> [, param = $p | literal, ...]) [AS] <alias>` parameterized business view (`02-STEP42` §42.1).
+    View {
+        /// Registered `SavedQuery` or `DataApiEndpoint` slug.
+        slug: String,
+        /// Named parameter arguments `(param_name, ViewArgValue)`.
+        args: Vec<(String, ViewArgValue)>,
+        /// Bound SQL table alias in the outer query.
+        alias: String,
+    },
 }
 
-/// Grounded multi-hop `MATCH` graph path (`nodes.len() == hops.len() + 1`).
+/// Grounded single-chain or multi-branch `MATCH` graph pattern (`hop_endpoints.len() == hops.len()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchPathSpec {
-    /// Node patterns `(alias:TypeName)` along the path (`>= 2`).
+    /// Unique vertex patterns `(alias:TypeName)` across all branches (`>= 2`).
     pub nodes: Vec<MatchNodePat>,
-    /// Directed relationship hops connecting adjacent `nodes`.
+    /// Directed relationship hops across all branches (`>= 1`).
     pub hops: Vec<MatchHopPat>,
+    /// Zero-based `(left_vertex_idx, right_vertex_idx)` indices into `nodes` for each hop in `hops`.
+    pub hop_endpoints: Vec<(usize, usize)>,
 }
 
 /// Single `(alias:TypeName)` vertex pattern inside `FROM MATCH`.
@@ -105,6 +173,7 @@ pub struct KnowledgeCallSpec {
 pub(crate) struct DesugarState {
     pub(crate) source: Option<AxqlFromSource>,
     pub(crate) knowledge_calls: Vec<KnowledgeCallSpec>,
+    pub(crate) returns_graph: bool,
 }
 
 pub(crate) fn bad_axql(code: &'static str, msg: impl Into<String>) -> AppError {
@@ -125,6 +194,14 @@ pub(crate) fn is_valid_ident(raw: &str) -> bool {
         return false;
     };
     is_ident_start(first) && chars.all(is_ident_continue)
+}
+
+pub(crate) fn is_valid_view_slug(raw: &str) -> bool {
+    let mut chars = raw.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    is_ident_start(first) && chars.all(|c| is_ident_continue(c) || c == '-')
 }
 
 /// Parses an `AxQL` query string into a structured [`ParsedAxql`] representation.
@@ -148,6 +225,7 @@ pub fn parse_axql(axql: &str) -> Result<ParsedAxql, AppError> {
     let mut state = DesugarState {
         source: None,
         knowledge_calls: Vec::new(),
+        returns_graph: false,
     };
     let desugared = desugar_axql_tokens(trimmed, &mut state)?;
     let stmts = Parser::parse_sql(&DuckDbDialect {}, &desugared)
@@ -167,10 +245,18 @@ pub fn parse_axql(axql: &str) -> Result<ParsedAxql, AppError> {
         None => infer_bare_from_source(query)?,
     };
 
+    if state.returns_graph && !matches!(source, AxqlFromSource::Match(_)) {
+        return Err(bad_axql(
+            "SQL_REJECTED",
+            "SELECT GRAPH requires a FROM MATCH (...) graph pattern",
+        ));
+    }
+
     Ok(ParsedAxql {
         source,
         query: query.clone(),
         knowledge_calls: state.knowledge_calls,
+        returns_graph: state.returns_graph,
     })
 }
 
@@ -406,6 +492,9 @@ fn try_desugar_keyword(
     out: &mut String,
 ) -> Result<Option<usize>, AppError> {
     match upper {
+        "SELECT" if out.trim().is_empty() => {
+            Ok(try_desugar_select_graph(chars, after_word, state, out))
+        }
         "FROM" => try_desugar_from_clause(chars, after_word, state, out),
         "SUM_BY_ENTITY" => {
             let next = desugar_by_entity_fn(chars, after_word, FN_SUM_BY_ENTITY, out)?;
@@ -421,6 +510,39 @@ fn try_desugar_keyword(
         }
         _ => Ok(None),
     }
+}
+
+fn try_desugar_select_graph(
+    chars: &[char],
+    after_select: usize,
+    state: &mut DesugarState,
+    out: &mut String,
+) -> Option<usize> {
+    let p1 = skip_ws(chars, after_select);
+    let (w1, after_w1) = read_word(chars, p1);
+    let u1 = w1.to_ascii_uppercase();
+    let after_graph = if u1 == "GRAPH" {
+        after_w1
+    } else if u1 == "DISTINCT" {
+        let p2 = skip_ws(chars, after_w1);
+        let (w2, after_w2) = read_word(chars, p2);
+        if !w2.eq_ignore_ascii_case("GRAPH") {
+            return None;
+        }
+        after_w2
+    } else {
+        return None;
+    };
+
+    let p_from = skip_ws(chars, after_graph);
+    let (w_from, _) = read_word(chars, p_from);
+    if !w_from.eq_ignore_ascii_case("FROM") {
+        return None;
+    }
+
+    state.returns_graph = true;
+    out.push_str("SELECT 1 AS \"__axql_graph_sentinel__\" ");
+    Some(p_from)
 }
 
 fn try_desugar_from_clause(
@@ -487,7 +609,130 @@ fn try_desugar_from_clause(
         return Ok(Some(end_idx));
     }
 
+    if next_upper == "VIEW" {
+        let open_pos = skip_ws(chars, after_next);
+        if chars.get(open_pos) != Some(&'(') {
+            return Ok(None);
+        }
+        if state.source.is_some() {
+            return Err(bad_axql(
+                "SQL_REJECTED",
+                "only one FROM OBJECT(...), FROM MATCH (...), or FROM VIEW(...) source is allowed",
+            ));
+        }
+        let (raw_inside, after_paren) = extract_balanced_parens(chars, open_pos)?;
+        let (slug, args) = parse_view_invocation_args(&raw_inside)?;
+        let default_alias = slug.replace('-', "_");
+        let (alias, end_idx) = parse_optional_alias(chars, after_paren, &default_alias)?;
+        state.source = Some(AxqlFromSource::View {
+            slug,
+            args,
+            alias: alias.clone(),
+        });
+        out.push_str("FROM \"");
+        out.push_str(SENTINEL_VIEW_TABLE);
+        out.push_str("\" AS \"");
+        out.push_str(&alias);
+        out.push('"');
+        return Ok(Some(end_idx));
+    }
+
     Ok(None)
+}
+
+fn parse_view_invocation_args(
+    raw: &str,
+) -> Result<(String, Vec<(String, ViewArgValue)>), AppError> {
+    let parts = crate::axql::match_syntax::split_comma_args(raw);
+    let Some((first_raw, rest)) = parts.split_first() else {
+        return Err(bad_axql(
+            "AXQL_UNMAPPED_SYMBOL",
+            "AXQL_UNMAPPED_SYMBOL: FROM VIEW(...) requires a view slug",
+        ));
+    };
+    let clean_slug = first_raw.trim().trim_matches('"').trim_matches('\'').trim();
+    if !is_valid_view_slug(clean_slug) {
+        return Err(bad_axql(
+            "AXQL_UNMAPPED_SYMBOL",
+            format!("AXQL_UNMAPPED_SYMBOL: invalid view slug '{clean_slug}'"),
+        ));
+    }
+
+    let mut args = Vec::with_capacity(rest.len());
+    for item in rest {
+        let Some((raw_k, raw_v)) = item.split_once('=') else {
+            return Err(bad_axql(
+                "SQL_REJECTED",
+                format!("FROM VIEW argument '{item}' must use 'param = value' syntax"),
+            ));
+        };
+        let key = raw_k.trim();
+        if !is_valid_ident(key) {
+            return Err(bad_axql(
+                "SQL_REJECTED",
+                format!("invalid FROM VIEW parameter name '{key}'"),
+            ));
+        }
+        let val = parse_view_arg_value(raw_v.trim())?;
+        if args
+            .iter()
+            .any(|(existing, _): &(String, ViewArgValue)| existing.eq_ignore_ascii_case(key))
+        {
+            return Err(bad_axql(
+                "SQL_REJECTED",
+                format!("duplicate parameter '{key}' in FROM VIEW"),
+            ));
+        }
+        args.push((String::from(key), val));
+    }
+
+    Ok((String::from(clean_slug), args))
+}
+
+fn parse_view_arg_value(raw: &str) -> Result<ViewArgValue, AppError> {
+    if raw.is_empty() {
+        return Err(bad_axql(
+            "SQL_REJECTED",
+            "empty parameter value in FROM VIEW",
+        ));
+    }
+    if let Some(p) = raw.strip_prefix('$').or_else(|| raw.strip_prefix(':')) {
+        if !is_valid_ident(p) {
+            return Err(bad_axql(
+                "SQL_REJECTED",
+                format!("invalid parameter placeholder '{raw}' in FROM VIEW"),
+            ));
+        }
+        return Ok(ViewArgValue::Param(String::from(p)));
+    }
+    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
+        let inner = raw
+            .get(1..raw.len().saturating_sub(1))
+            .unwrap_or("")
+            .replace("''", "'");
+        return Ok(ViewArgValue::Literal(ViewLiteral::Str(inner)));
+    }
+    if raw.eq_ignore_ascii_case("true") {
+        return Ok(ViewArgValue::Literal(ViewLiteral::Bool(true)));
+    }
+    if raw.eq_ignore_ascii_case("false") {
+        return Ok(ViewArgValue::Literal(ViewLiteral::Bool(false)));
+    }
+    if raw.eq_ignore_ascii_case("null") {
+        return Ok(ViewArgValue::Literal(ViewLiteral::Null));
+    }
+    if let Ok(n) = raw.parse::<i64>() {
+        return Ok(ViewArgValue::Literal(ViewLiteral::Int(n)));
+    }
+    if let Ok(f) = raw.parse::<f64>()
+        && f.is_finite()
+    {
+        return Ok(ViewArgValue::Literal(ViewLiteral::Float(String::from(raw))));
+    }
+    Err(bad_axql(
+        "SQL_REJECTED",
+        format!("unsupported FROM VIEW argument value '{raw}'; expected $param or literal"),
+    ))
 }
 
 fn parse_optional_alias(

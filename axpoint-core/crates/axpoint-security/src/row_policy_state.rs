@@ -258,9 +258,7 @@ fn compile_compound_ident(
                 ))),
             }
         }
-        _ => Err(invalid_pred(
-            "invalid compound identifier in row predicate",
-        )),
+        _ => Err(invalid_pred("invalid compound identifier in row predicate")),
     }
 }
 
@@ -273,9 +271,12 @@ fn compile_column_ident(
     let trimmed = ensure_valid_ident_chars(col_raw)?;
     let lower = trimmed.to_ascii_lowercase();
     let is_core_node_col = (target_kind == PolicyTargetKind::NodeType
-        && matches!(lower.as_str(), "node_key" | "title" | "type_name"))
+        && matches!(
+            lower.as_str(),
+            "node_key" | "title" | "type_name" | "updated_at"
+        ))
         || (target_kind == PolicyTargetKind::EdgeType
-            && matches!(lower.as_str(), "link_type" | "weight"));
+            && matches!(lower.as_str(), "link_type" | "weight" | "updated_at"));
 
     check_whitelist(trimmed, is_core_node_col, allowed_columns)?;
 
@@ -358,6 +359,7 @@ pub(crate) fn compile_ttl_clause(
         )));
     }
 
+    let ttl_secs = i64::from(hours).saturating_mul(3_600);
     match target_kind {
         PolicyTargetKind::Dataset => {
             let Some(raw_col) = clean_field else {
@@ -371,7 +373,7 @@ pub(crate) fn compile_ttl_clause(
             let ts_re = SAFE_ISO_TS_REGEX.replace('\'', "''");
             Ok(Some(CompiledPredicate {
                 duckdb_sql: format!(
-                    "TRY_CAST({quoted} AS TIMESTAMPTZ) >= (CURRENT_TIMESTAMP - INTERVAL '{hours} hours')"
+                    "epoch(TRY_CAST({quoted} AS TIMESTAMPTZ)) >= (epoch(CURRENT_TIMESTAMP) - {ttl_secs})"
                 ),
                 pg_sql: format!(
                     "(CASE WHEN ({quoted}::text) ~ '{ts_re}' THEN ({quoted}::text)::timestamptz END) >= (NOW() - INTERVAL '{hours} hours')"
@@ -379,7 +381,7 @@ pub(crate) fn compile_ttl_clause(
             }))
         }
         PolicyTargetKind::NodeType | PolicyTargetKind::EdgeType => {
-            compile_node_ttl_clause(clean_field, hours, allowed_columns).map(Some)
+            compile_node_ttl_clause(clean_field, hours, ttl_secs, allowed_columns).map(Some)
         }
     }
 }
@@ -387,25 +389,38 @@ pub(crate) fn compile_ttl_clause(
 fn compile_node_ttl_clause(
     clean_field: Option<&str>,
     hours: i32,
+    ttl_secs: i64,
     allowed_columns: Option<&BTreeSet<String>>,
 ) -> Result<CompiledPredicate, AppError> {
     let field = clean_field.unwrap_or("updated_at");
     let lower = field.to_ascii_lowercase();
-    if matches!(lower.as_str(), "updated_at" | "node.updated_at") {
+    if matches!(
+        lower.as_str(),
+        "updated_at" | "node.updated_at" | "edge.updated_at"
+    ) {
         return Ok(CompiledPredicate {
-            duckdb_sql: format!("\"updated_at\" >= (CURRENT_TIMESTAMP - INTERVAL '{hours} hours')"),
+            duckdb_sql: format!(
+                "epoch(TRY_CAST(\"updated_at\" AS TIMESTAMPTZ)) >= (epoch(CURRENT_TIMESTAMP) - {ttl_secs})"
+            ),
             pg_sql: format!("updated_at >= (NOW() - INTERVAL '{hours} hours')"),
         });
     }
-    if matches!(lower.as_str(), "created_at" | "node.created_at") {
+    if matches!(
+        lower.as_str(),
+        "created_at" | "node.created_at" | "edge.created_at"
+    ) {
         return Ok(CompiledPredicate {
-            duckdb_sql: format!("\"updated_at\" >= (CURRENT_TIMESTAMP - INTERVAL '{hours} hours')"),
+            duckdb_sql: format!(
+                "epoch(TRY_CAST(\"updated_at\" AS TIMESTAMPTZ)) >= (epoch(CURRENT_TIMESTAMP) - {ttl_secs})"
+            ),
             pg_sql: format!("created_at >= (NOW() - INTERVAL '{hours} hours')"),
         });
     }
     let stripped = field
         .strip_prefix("node.properties.")
         .or_else(|| field.strip_prefix("node.prop."))
+        .or_else(|| field.strip_prefix("edge.properties."))
+        .or_else(|| field.strip_prefix("edge.prop."))
         .or_else(|| field.strip_prefix("properties."))
         .or_else(|| field.strip_prefix("prop."))
         .unwrap_or(field);
@@ -415,7 +430,7 @@ fn compile_node_ttl_clause(
     let ts_re = SAFE_ISO_TS_REGEX.replace('\'', "''");
     Ok(CompiledPredicate {
         duckdb_sql: format!(
-            "TRY_CAST(json_extract_string(properties, '$.{escaped}') AS TIMESTAMPTZ) >= (CURRENT_TIMESTAMP - INTERVAL '{hours} hours')"
+            "epoch(TRY_CAST(json_extract_string(properties, '$.{escaped}') AS TIMESTAMPTZ)) >= (epoch(CURRENT_TIMESTAMP) - {ttl_secs})"
         ),
         pg_sql: format!(
             "(CASE WHEN (properties->>'{escaped}') ~ '{ts_re}' THEN (properties->>'{escaped}')::timestamptz END) >= (NOW() - INTERVAL '{hours} hours')"

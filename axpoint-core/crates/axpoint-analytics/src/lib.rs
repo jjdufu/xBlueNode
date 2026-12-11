@@ -23,19 +23,19 @@ use axpoint_domain::AppError;
 pub use axpoint_domain::analytics::{
     AllowedDatasetJoinEdge, AnalyticsCatalogResponse, AnalyticsPrincipal, ApplyTransformResponse,
     AskContext, AskFeedbackKind, AskFeedbackRequest, AskIntent, AskRequest, AskResponse,
-    AskTurnRecord, AxqlCompilePlan, AxqlQueryRequest, AxqlQueryResponse, CatalogDatasetNode,
-    ChartSuggestion, CreateMetricRequest, CreateSavedQueryRequest, CreateTransformDraftRequest,
-    ExplainResult, FewShotTurn, FieldRef, FilterOp, FilterSpec, GroundingEvalRunRecord,
-    GroundingEvalRunResponse, GroundingEvalTrack, LinkedColumnHit, LinkedMetricHit, LinkedObjects,
-    LiveConnectionNode, MaterializeRequest, MetricCompareMode, MetricDef, MetricDimension,
-    MetricQuery, MetricQueryResult, MetricTimeRange, MultiMetricQuery, NewAskTurnInput,
-    NewGroundingEvalRunInput, NewQueryHistoryEntry, NewTransformDraftInput, OntologySlotDraft,
-    OntologySlotFilter, PivotResult, PivotRowKind, PivotSpec, PlatformViewNode, QueryColumn,
-    QueryHistoryEntry, QueryHistoryKind, QueryHistoryListQuery, QueryHistoryStatus, QueryParamSpec,
-    QueryRequest, QueryResult, RunSavedQueryRequest, SavedQuery, SavedQueryKind,
-    SchemaRecallBundle, SortDir, SortSpec, TimeBucket, TransformDraft, TransformDraftStatus,
-    TransformPreview, UpdateMetricRequest, UpdateSavedQueryRequest, UpdateTransformDraftRequest,
-    ValueSpec, ds_column_embedding_id,
+    AskTurnRecord, AxqlCompilePlan, AxqlGraphLink, AxqlGraphNode, AxqlGraphPayload,
+    AxqlQueryRequest, AxqlQueryResponse, CatalogDatasetNode, ChartSuggestion, CreateMetricRequest,
+    CreateSavedQueryRequest, CreateTransformDraftRequest, ExplainResult, FewShotTurn, FieldRef,
+    FilterOp, FilterSpec, GroundingEvalRunRecord, GroundingEvalRunResponse, GroundingEvalTrack,
+    LinkedColumnHit, LinkedMetricHit, LinkedObjects, LiveConnectionNode, MaterializeRequest,
+    MetricCompareMode, MetricDef, MetricDimension, MetricQuery, MetricQueryResult, MetricTimeRange,
+    MultiMetricQuery, NewAskTurnInput, NewGroundingEvalRunInput, NewQueryHistoryEntry,
+    NewTransformDraftInput, OntologySlotDraft, OntologySlotFilter, PivotResult, PivotRowKind,
+    PivotSpec, PlatformViewNode, QueryColumn, QueryHistoryEntry, QueryHistoryKind,
+    QueryHistoryListQuery, QueryHistoryStatus, QueryParamSpec, QueryRequest, QueryResult,
+    RunSavedQueryRequest, SavedQuery, SavedQueryKind, SchemaRecallBundle, SortDir, SortSpec,
+    TimeBucket, TransformDraft, TransformDraftStatus, TransformPreview, UpdateMetricRequest,
+    UpdateSavedQueryRequest, UpdateTransformDraftRequest, ValueSpec, ds_column_embedding_id,
 };
 use axpoint_domain::enums::ConnectorType;
 use axpoint_security::Keyring;
@@ -51,9 +51,9 @@ use uuid::Uuid;
 
 pub use axql::{
     AXQL_DEFAULT_MAX_ROWS, AXQL_DEFAULT_TIMEOUT_MS, AXQL_MAX_ROWS_CAP, AXQL_MAX_TIMEOUT_MS,
-    CompiledAxqlArtifact, ParsedAxql, ResolvedKnowledgeCall, compile_axql_query,
-    compile_parsed_axql, execute_axql_conn, execute_compiled_axql, extract_axql_knowledge_requests,
-    parse_axql,
+    CompiledAxqlArtifact, ParsedAxql, ResolvedKnowledgeCall, ViewArgValue, ViewLiteral,
+    compile_axql_query, compile_parsed_axql, execute_axql_conn, execute_compiled_axql,
+    extract_axql_graph_payload, extract_axql_knowledge_requests, parse_axql,
 };
 pub use grounding_eval::{
     GroundedDocSynthesis, GroundedHybridSynthesis, HybridGroundingInput, MIN_DOC_VECTOR_COSINE_SIM,
@@ -97,10 +97,10 @@ pub use session::{
     register_mask_udfs,
 };
 pub use sql_guard::{
-    CatalogDatasetEntry, DEFAULT_MAX_ROWS, GuardOptions, GuardedQuery, GuardedSql, HARD_MAX_ROWS,
-    MAX_RESULT_ROWS, MAX_SQL_BYTES, OutputColumnOrigin, REPLAY_MAX_ROWS, TenantCatalog, guard,
-    guard_and_rewrite, guard_for_materialize, guard_for_replay, guard_with_ceiling,
-    inspect_sql_expression, json_value_to_sql_expr,
+    CatalogDatasetEntry, CatalogLiveTable, DEFAULT_MAX_ROWS, GuardOptions, GuardedQuery,
+    GuardedSql, HARD_MAX_ROWS, MAX_RESULT_ROWS, MAX_SQL_BYTES, OutputColumnOrigin, REPLAY_MAX_ROWS,
+    RegisteredViewSpec, TenantCatalog, guard, guard_and_rewrite, guard_for_materialize,
+    guard_for_replay, guard_with_ceiling, inspect_sql_expression, json_value_to_sql_expr,
 };
 pub use transform::{
     TRANSFORM_PREVIEW_MAX_ROWS, TRANSFORM_SYSTEM_PROMPT, ValidatedTransformPlan,

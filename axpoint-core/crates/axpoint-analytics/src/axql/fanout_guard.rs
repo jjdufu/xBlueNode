@@ -347,10 +347,15 @@ pub fn has_unprotected_fanout_agg(
         let Some(edge_spec) = resolved_edges.get(idx) else {
             continue;
         };
-        let Some(left_node) = path.nodes.get(idx) else {
+        let (left_idx, right_idx) = path
+            .hop_endpoints
+            .get(idx)
+            .copied()
+            .unwrap_or((idx, idx.saturating_add(1)));
+        let Some(left_node) = path.nodes.get(left_idx) else {
             continue;
         };
-        let Some(right_node) = path.nodes.get(idx.saturating_add(1)) else {
+        let Some(right_node) = path.nodes.get(right_idx) else {
             continue;
         };
         match (edge_spec.cardinality, hop.direction) {

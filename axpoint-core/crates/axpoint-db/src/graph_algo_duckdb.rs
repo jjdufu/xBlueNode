@@ -62,6 +62,8 @@ pub const fn supports_duckdb_pushdown(algo: GraphAlgo) -> bool {
             | GraphAlgo::ConnectedComponents
             | GraphAlgo::WeaklyConnected
             | GraphAlgo::LabelPropagation
+            | GraphAlgo::Pagerank
+            | GraphAlgo::Kcore
     )
 }
 
@@ -123,14 +125,14 @@ pub(crate) fn execute_duckdb_pushdown_all(
             let max_iters = resolve_pushdown_iters(params);
             solve_label_propagation_pushdown(&conn, nodes, max_iters)
         }
-        GraphAlgo::Pagerank
-        | GraphAlgo::StronglyConnected
-        | GraphAlgo::Louvain
-        | GraphAlgo::BetweennessCentrality
-        | GraphAlgo::Kcore => Err(AppError::bad(
-            "LIMIT_OUT_OF_RANGE",
-            "algorithm is not supported by DUCKDB_PUSHDOWN",
-        )),
+        GraphAlgo::Pagerank => solve_pagerank_pushdown(&conn, nodes, params),
+        GraphAlgo::Kcore => solve_kcore_pushdown(&conn, nodes),
+        GraphAlgo::StronglyConnected | GraphAlgo::Louvain | GraphAlgo::BetweennessCentrality => {
+            Err(AppError::bad(
+                "LIMIT_OUT_OF_RANGE",
+                "algorithm is not supported by DUCKDB_PUSHDOWN",
+            ))
+        }
     }
 }
 
@@ -404,6 +406,286 @@ fn solve_label_propagation_pushdown(
     }
 
     read_canonical_communities(conn, nodes)
+}
+
+fn pushdown_usize_to_f64(val: usize) -> f64 {
+    u32::try_from(val).map_or_else(|_| val.to_string().parse::<f64>().unwrap_or(0.0), f64::from)
+}
+
+fn pushdown_i64_to_f64(val: i64) -> f64 {
+    i32::try_from(val).map_or_else(|_| val.to_string().parse::<f64>().unwrap_or(0.0), f64::from)
+}
+
+fn parse_pagerank_pushdown_params(
+    params: &serde_json::Value,
+) -> Result<(f64, usize, f64), AppError> {
+    let damping = params
+        .get("damping")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.85);
+    if !(0.0 < damping && damping < 1.0 && damping.is_finite()) {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "damping must be finite in (0.0, 1.0)",
+        ));
+    }
+
+    let max_iter = match params.get("max_iter").and_then(serde_json::Value::as_u64) {
+        Some(raw) => {
+            let parsed = usize::try_from(raw).map_err(|_| {
+                AppError::bad("INVALID_ARGUMENT", "max_iter exceeds usize capacity")
+            })?;
+            if !(1..=10_000).contains(&parsed) {
+                return Err(AppError::bad(
+                    "INVALID_ARGUMENT",
+                    "max_iter must be in 1..=10000",
+                ));
+            }
+            parsed.min(200)
+        }
+        None => 50,
+    };
+
+    let tol = params
+        .get("tol")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(1e-6);
+    if !(tol > 0.0 && tol.is_finite()) {
+        return Err(AppError::bad("INVALID_ARGUMENT", "tol must be positive"));
+    }
+    Ok((damping, max_iter, tol))
+}
+
+fn read_pagerank_pushdown_outcomes(
+    conn: &duckdb::Connection,
+    nodes: &[(Uuid, String)],
+    init_rank: f64,
+) -> Result<Vec<PushdownNodeOutcome>, AppError> {
+    let mut stmt = conn
+        .prepare("SELECT idx, rank FROM _pr_rank ORDER BY idx ASC")
+        .map_err(|err| AppError::Database(format!("prepare PageRank output SQL failed: {err}")))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|err| AppError::Database(format!("query PageRank output failed: {err}")))?;
+
+    let mut scores = vec![init_rank; nodes.len()];
+    while let Some(row) = rows
+        .next()
+        .map_err(|err| AppError::Database(format!("read PageRank row failed: {err}")))?
+    {
+        let idx_u32: u32 = row
+            .get(0)
+            .map_err(|err| AppError::Database(format!("decode PageRank idx failed: {err}")))?;
+        let rank: f64 = row
+            .get(1)
+            .map_err(|err| AppError::Database(format!("decode PageRank score failed: {err}")))?;
+        if let Ok(pos) = usize::try_from(idx_u32)
+            && let Some(slot) = scores.get_mut(pos)
+        {
+            *slot = rank.max(0.0);
+        }
+    }
+
+    Ok(nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (nid, title))| PushdownNodeOutcome {
+            node_id: *nid,
+            title: title.clone(),
+            score: Some(scores.get(i).copied().unwrap_or(0.0)),
+            community: None,
+        })
+        .collect())
+}
+
+fn solve_pagerank_pushdown(
+    conn: &duckdb::Connection,
+    nodes: &[(Uuid, String)],
+    params: &serde_json::Value,
+) -> Result<Vec<PushdownNodeOutcome>, AppError> {
+    let (damping, max_iter, tol) = parse_pagerank_pushdown_params(params)?;
+    let n_f64 = pushdown_usize_to_f64(nodes.len());
+    let init_rank = 1.0 / n_f64;
+    let teleport = (1.0 - damping) / n_f64;
+
+    conn.execute_batch(&format!(
+        "CREATE TABLE _pr_out AS
+         SELECT src_idx, SUM(weight) AS out_w FROM _tmp_edges GROUP BY src_idx;
+         CREATE TABLE _pr_trans AS
+         SELECT e.src_idx, e.dst_idx, SUM(e.weight) / o.out_w AS prob
+           FROM _tmp_edges e
+           JOIN _pr_out o ON o.src_idx = e.src_idx
+          WHERE o.out_w > 0.0
+          GROUP BY e.src_idx, e.dst_idx, o.out_w;
+         CREATE TABLE _pr_dangling AS
+         SELECT n.idx
+           FROM _tmp_nodes n
+           LEFT JOIN _pr_out o ON o.src_idx = n.idx
+          WHERE COALESCE(o.out_w, 0.0) <= 0.0;
+         CREATE TABLE _pr_rank AS
+         SELECT idx, {init_rank}::DOUBLE AS rank FROM _tmp_nodes;"
+    ))
+    .map_err(|err| AppError::Database(format!("init PageRank pushdown tables failed: {err}")))?;
+
+    for _ in 0..max_iter {
+        let dangling_mass: f64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(r.rank), 0.0)::DOUBLE
+                   FROM _pr_dangling d
+                   JOIN _pr_rank r ON r.idx = d.idx",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| {
+                AppError::Database(format!("sum PageRank dangling mass failed: {err}"))
+            })?;
+        let base = teleport + damping * (dangling_mass / n_f64);
+
+        conn.execute_batch(&format!(
+            "DROP TABLE IF EXISTS _pr_next;
+             CREATE TABLE _pr_next AS
+             SELECT n.idx,
+                    ({base}::DOUBLE + {damping}::DOUBLE * COALESCE(inc.mass, 0.0)) AS rank
+               FROM _tmp_nodes n
+               LEFT JOIN (
+                   SELECT t.dst_idx AS idx, SUM(r.rank * t.prob) AS mass
+                     FROM _pr_trans t
+                     JOIN _pr_rank r ON r.idx = t.src_idx
+                    GROUP BY t.dst_idx
+               ) inc ON inc.idx = n.idx;"
+        ))
+        .map_err(|err| {
+            AppError::Database(format!("iterate PageRank pushdown step failed: {err}"))
+        })?;
+
+        let l1_diff: f64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(ABS(n.rank - c.rank)), 0.0)::DOUBLE
+                   FROM _pr_next n
+                   JOIN _pr_rank c ON c.idx = n.idx",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| AppError::Database(format!("compute PageRank L1 diff failed: {err}")))?;
+
+        conn.execute_batch("DROP TABLE _pr_rank; ALTER TABLE _pr_next RENAME TO _pr_rank;")
+            .map_err(|err| AppError::Database(format!("swap PageRank _pr_rank failed: {err}")))?;
+
+        if l1_diff <= tol {
+            break;
+        }
+    }
+
+    read_pagerank_pushdown_outcomes(conn, nodes, init_rank)
+}
+
+fn solve_kcore_pushdown(
+    conn: &duckdb::Connection,
+    nodes: &[(Uuid, String)],
+) -> Result<Vec<PushdownNodeOutcome>, AppError> {
+    conn.execute_batch(
+        "CREATE TABLE _kc_edges AS
+         SELECT DISTINCT src_idx AS u, dst_idx AS v FROM _tmp_edges WHERE src_idx <> dst_idx
+         UNION
+         SELECT DISTINCT dst_idx AS u, src_idx AS v FROM _tmp_edges WHERE src_idx <> dst_idx;
+         CREATE TABLE _kc_active AS
+         SELECT n.idx, COALESCE(d.deg, 0)::BIGINT AS deg
+           FROM _tmp_nodes n
+           LEFT JOIN (SELECT u AS idx, COUNT(*) AS deg FROM _kc_edges GROUP BY u) d
+             ON d.idx = n.idx;
+         CREATE TABLE _kc_core (idx UINTEGER NOT NULL, core BIGINT NOT NULL);",
+    )
+    .map_err(|err| AppError::Database(format!("init KCore pushdown tables failed: {err}")))?;
+
+    let mut cur_k: i64 = 0;
+    let max_outer = nodes.len().saturating_add(1);
+    for _ in 0..max_outer {
+        let min_deg: Option<i64> = conn
+            .query_row("SELECT MIN(deg)::BIGINT FROM _kc_active", [], |row| {
+                row.get(0)
+            })
+            .map_err(|err| AppError::Database(format!("query KCore min degree failed: {err}")))?;
+        let Some(min_d) = min_deg else {
+            break;
+        };
+        if min_d > cur_k {
+            cur_k = min_d;
+        }
+
+        for _ in 0..max_outer {
+            let peel_cnt: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*)::BIGINT FROM _kc_active WHERE deg <= ?",
+                    duckdb::params![cur_k],
+                    |row| row.get(0),
+                )
+                .map_err(|err| {
+                    AppError::Database(format!("count KCore peel wave failed: {err}"))
+                })?;
+            if peel_cnt == 0 {
+                break;
+            }
+            conn.execute_batch(&format!(
+                "DROP TABLE IF EXISTS _kc_peel;
+                 CREATE TABLE _kc_peel AS SELECT idx FROM _kc_active WHERE deg <= {cur_k};
+                 INSERT INTO _kc_core SELECT idx, {cur_k}::BIGINT FROM _kc_peel;
+                 DELETE FROM _kc_active WHERE idx IN (SELECT idx FROM _kc_peel);
+                 DROP TABLE IF EXISTS _kc_dec;
+                 CREATE TABLE _kc_dec AS
+                 SELECT e.v AS idx, COUNT(*)::BIGINT AS drop_cnt
+                   FROM _kc_edges e
+                   JOIN _kc_peel p ON p.idx = e.u
+                   JOIN _kc_active a ON a.idx = e.v
+                  GROUP BY e.v;
+                 UPDATE _kc_active
+                    SET deg = GREATEST(deg - d.drop_cnt, 0)
+                   FROM _kc_dec d
+                  WHERE _kc_active.idx = d.idx;"
+            ))
+            .map_err(|err| AppError::Database(format!("peel KCore wave failed: {err}")))?;
+        }
+        cur_k = cur_k.saturating_add(1);
+    }
+
+    let mut stmt = conn
+        .prepare("SELECT idx, core FROM _kc_core ORDER BY idx ASC")
+        .map_err(|err| AppError::Database(format!("prepare KCore output SQL failed: {err}")))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|err| AppError::Database(format!("query KCore output failed: {err}")))?;
+
+    let mut cores = vec![0_i64; nodes.len()];
+    while let Some(row) = rows
+        .next()
+        .map_err(|err| AppError::Database(format!("read KCore row failed: {err}")))?
+    {
+        let idx_u32: u32 = row
+            .get(0)
+            .map_err(|err| AppError::Database(format!("decode KCore idx failed: {err}")))?;
+        let core_val: i64 = row
+            .get(1)
+            .map_err(|err| AppError::Database(format!("decode KCore value failed: {err}")))?;
+        if let Ok(pos) = usize::try_from(idx_u32)
+            && let Some(slot) = cores.get_mut(pos)
+        {
+            *slot = core_val.max(0);
+        }
+    }
+
+    Ok(nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (nid, title))| {
+            let core_num = cores.get(i).copied().unwrap_or(0);
+            let core_score = pushdown_i64_to_f64(core_num);
+            PushdownNodeOutcome {
+                node_id: *nid,
+                title: title.clone(),
+                score: Some(core_score),
+                community: Some(core_num),
+            }
+        })
+        .collect())
 }
 
 fn count_changed_labels(conn: &duckdb::Connection) -> Result<i64, AppError> {

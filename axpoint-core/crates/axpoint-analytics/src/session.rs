@@ -309,6 +309,38 @@ impl LiveConnectionSpec {
         }
         out
     }
+
+    /// Resolves the default physical schema name inside an attached `live_<name>` `DuckDB` catalog.
+    #[must_use]
+    pub fn default_schema_name(&self) -> String {
+        if let Some(explicit) = self
+            .config
+            .get("schema")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return String::from(explicit);
+        }
+        match self.connector_type {
+            ConnectorType::Postgres | ConnectorType::Kingbase | ConnectorType::Opengauss => {
+                String::from("public")
+            }
+            ConnectorType::Mysql
+            | ConnectorType::Doris
+            | ConnectorType::Starrocks
+            | ConnectorType::Tidb
+            | ConnectorType::Oceanbase => self
+                .config
+                .get("database")
+                .or_else(|| self.config.get("db"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| String::from("main"), String::from),
+            _ => String::from("main"),
+        }
+    }
 }
 
 /// Hardened per-tenant in-memory `DuckDB` session (`05-STEP04` §04.2).
@@ -1496,7 +1528,8 @@ fn attach_platform_postgres(
          CREATE OR REPLACE VIEW ax.links AS
              SELECT id::VARCHAR AS id, link_type,
                     src_node_id::VARCHAR AS src_node_id, dst_node_id::VARCHAR AS dst_node_id,
-                    weight, properties::VARCHAR AS properties
+                    weight, properties::VARCHAR AS properties,
+                    metrics::VARCHAR AS metrics, updated_at
                FROM ax_pg.public.xb_links
               WHERE tenant_id = '{escaped_tid}' AND subgraph_slug = 'main';
          CREATE OR REPLACE VIEW ax.metric_points AS

@@ -1,5 +1,6 @@
-//! Join-free `AxQL` ontology compiler (`OBJECT(...)`, `MATCH (...)`, `SUM_BY_ENTITY`,
-//! `MATCH_KNOWLEDGE`) and guarded `DuckDB` execution (`05-STEP27` §27.2).
+//! Join-free `AxQL` ontology compiler (`OBJECT(...)`, multi-branch `MATCH (...)`, `SELECT GRAPH`,
+//! `FROM VIEW(...)`, `SUM_BY_ENTITY`, `MATCH_KNOWLEDGE`) and guarded `DuckDB` execution
+//! (`05-STEP27` §27.2 & `02-STEP42` §42.1).
 
 pub mod fanout_guard;
 mod field_rewriter;
@@ -8,21 +9,27 @@ mod match_syntax;
 pub mod object_plan;
 pub mod parser;
 pub mod rewriter;
+pub mod view_plan;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axpoint_domain::AppError;
-use axpoint_domain::analytics::{AxqlCompilePlan, AxqlQueryRequest, AxqlQueryResponse};
+use axpoint_domain::analytics::{
+    AxqlCompilePlan, AxqlGraphLink, AxqlGraphNode, AxqlGraphPayload, AxqlQueryRequest,
+    AxqlQueryResponse, QueryResult,
+};
 use axpoint_domain::guard::PolicyContext;
 use axpoint_domain::studio::SchemaDoc;
 use uuid::Uuid;
 
+use crate::axql::object_plan::push_unique;
 use crate::axql::parser::bad_axql;
 pub use crate::axql::parser::{
     AxqlFromSource, DEFAULT_MATCH_KNOWLEDGE_TOP_K, KnowledgeCallSpec, KnowledgeQueryArg,
-    MAX_MATCH_KNOWLEDGE_TOP_K, MatchHopPat, MatchNodePat, MatchPathSpec, ParsedAxql, parse_axql,
+    MAX_MATCH_KNOWLEDGE_TOP_K, MatchHopPat, MatchNodePat, MatchPathSpec, ParsedAxql, ViewArgValue,
+    ViewLiteral, parse_axql,
 };
-use crate::axql::rewriter::rewrite_parsed_axql;
+use crate::axql::rewriter::{RewriteAxqlCtx, rewrite_parsed_axql};
 use crate::result::{ResultSerializeOptions, batches_to_query_result};
 use crate::session::TenantDb;
 use crate::sql_guard::{GuardOptions, GuardedSql, TenantCatalog, guard_with_ceiling};
@@ -132,25 +139,45 @@ pub fn compile_parsed_axql(
     }
     let effective_max_rows = validate_axql_max_rows(req.max_rows)?;
     let _timeout = validate_axql_timeout_ms(req.timeout_ms)?;
+    let norm_params = normalize_axql_params(&req.params);
 
     let (raw_sql, mut plan) = rewrite_parsed_axql(
         parsed,
-        schema_doc,
-        catalog,
-        policy,
-        req.reveal_pii,
-        knowledge_results,
+        RewriteAxqlCtx {
+            schema_doc,
+            catalog,
+            policy,
+            reveal_pii: req.reveal_pii,
+            has_pii_raw_read: pii_allowed,
+            outer_params: &norm_params,
+            knowledge_results,
+        },
     )?;
 
+    if !plan.federated_live_sources.is_empty() && !catalog.has_live_permission {
+        return Err(AppError::Forbidden("PERMISSION_DENIED"));
+    }
+
+    let allow_live = !plan.federated_live_sources.is_empty()
+        || (!plan.referenced_views.is_empty() && catalog.has_live_permission);
     let guard_opts = GuardOptions {
         max_rows: effective_max_rows,
-        allow_live: false,
-        params: normalize_axql_params(&req.params),
+        allow_live,
+        params: norm_params,
         policy: policy.cloned(),
         strict_ontology_join: false,
         allowed_joins: catalog.allowed_joins.clone(),
     };
     let guarded = guard_with_ceiling(&raw_sql, catalog, &guard_opts, AXQL_MAX_ROWS_CAP)?;
+    for ds_name in &guarded.referenced_dataset_names {
+        push_unique(&mut plan.referenced_datasets, ds_name);
+    }
+    if !plan.referenced_views.is_empty() {
+        for conn in &guarded.referenced_live_connections {
+            let live_label = format!("live.{conn}");
+            push_unique(&mut plan.federated_live_sources, &live_label);
+        }
+    }
     plan.compiled_sql.clone_from(&guarded.sql);
 
     Ok(CompiledAxqlArtifact { plan, guarded })
@@ -203,9 +230,13 @@ pub async fn execute_compiled_axql(
             has_pii_raw_read,
         )
         .await?;
+    let graph = artifact
+        .plan
+        .returns_graph
+        .then(|| extract_axql_graph_payload(&out.result));
     Ok(AxqlQueryResponse {
         plan: artifact.plan,
-        graph: None,
+        graph,
         result: out.result,
     })
 }
@@ -254,11 +285,118 @@ pub fn execute_axql_conn(
             guarded: &artifact.guarded,
         },
     )?;
+    let graph = artifact
+        .plan
+        .returns_graph
+        .then(|| extract_axql_graph_payload(&serialized.result));
     Ok(AxqlQueryResponse {
         plan: artifact.plan,
-        graph: None,
+        graph,
         result: serialized.result,
     })
+}
+
+/// Extracts deduplicated [`AxqlGraphPayload`] vertices and directed edges from a `SELECT GRAPH`
+/// [`QueryResult`] (`02-STEP42` §42.1).
+#[must_use]
+pub fn extract_axql_graph_payload(result: &QueryResult) -> AxqlGraphPayload {
+    let col_names: BTreeSet<&str> = result.columns.iter().map(|c| c.name.as_str()).collect();
+
+    let mut vertex_slots = Vec::new();
+    let mut v_idx: usize = 0;
+    loop {
+        let id_k = format!("__graph_v{v_idx}__id");
+        let type_k = format!("__graph_v{v_idx}__type_name");
+        let key_k = format!("__graph_v{v_idx}__node_key");
+        let title_k = format!("__graph_v{v_idx}__title");
+        let alias_k = format!("__graph_v{v_idx}__alias");
+        if col_names.contains(id_k.as_str())
+            && col_names.contains(type_k.as_str())
+            && col_names.contains(key_k.as_str())
+            && col_names.contains(title_k.as_str())
+        {
+            vertex_slots.push((id_k, type_k, key_k, title_k, alias_k));
+            v_idx = v_idx.saturating_add(1);
+        } else {
+            break;
+        }
+    }
+
+    let mut edge_slots = Vec::new();
+    let mut e_idx: usize = 0;
+    loop {
+        let src_k = format!("__graph_e{e_idx}__source");
+        let dst_k = format!("__graph_e{e_idx}__target");
+        let lt_k = format!("__graph_e{e_idx}__link_type");
+        if col_names.contains(src_k.as_str())
+            && col_names.contains(dst_k.as_str())
+            && col_names.contains(lt_k.as_str())
+        {
+            edge_slots.push((src_k, dst_k, lt_k));
+            e_idx = e_idx.saturating_add(1);
+        } else {
+            break;
+        }
+    }
+
+    let mut seen_nodes = BTreeSet::new();
+    let mut nodes = Vec::new();
+    let mut seen_links = BTreeSet::new();
+    let mut links = Vec::new();
+
+    for row in &result.rows {
+        for (id_k, type_k, key_k, title_k, alias_k) in &vertex_slots {
+            let Some(id) = json_cell_str(row.get(id_k.as_str())) else {
+                continue;
+            };
+            if id.is_empty() || !seen_nodes.insert(id.clone()) {
+                continue;
+            }
+            let type_name = json_cell_str(row.get(type_k.as_str())).unwrap_or_default();
+            let node_key = json_cell_str(row.get(key_k.as_str())).unwrap_or_else(|| id.clone());
+            let title =
+                json_cell_str(row.get(title_k.as_str())).unwrap_or_else(|| node_key.clone());
+            let alias = json_cell_str(row.get(alias_k.as_str())).unwrap_or_default();
+            nodes.push(AxqlGraphNode {
+                id,
+                type_name,
+                node_key,
+                title,
+                alias,
+            });
+        }
+        for (src_k, dst_k, lt_k) in &edge_slots {
+            let (Some(source), Some(target), Some(link_type)) = (
+                json_cell_str(row.get(src_k.as_str())),
+                json_cell_str(row.get(dst_k.as_str())),
+                json_cell_str(row.get(lt_k.as_str())),
+            ) else {
+                continue;
+            };
+            if source.is_empty()
+                || target.is_empty()
+                || link_type.is_empty()
+                || !seen_links.insert((source.clone(), target.clone(), link_type.clone()))
+            {
+                continue;
+            }
+            links.push(AxqlGraphLink {
+                source,
+                target,
+                link_type,
+            });
+        }
+    }
+
+    AxqlGraphPayload { nodes, links }
+}
+
+fn json_cell_str(val: Option<&serde_json::Value>) -> Option<String> {
+    match val? {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) => Some(s.clone()),
+        other => Some(other.to_string()),
+    }
 }
 
 /// Validates `AxQL` `max_rows` (`1..=50_000`, default `1_000`).
