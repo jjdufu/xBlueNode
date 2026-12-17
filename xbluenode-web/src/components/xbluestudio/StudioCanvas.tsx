@@ -1383,6 +1383,7 @@ function StudioCanvasInner({
               nodesDraggable={canEdit}
               nodesConnectable={canEdit}
               nodeDragThreshold={0}
+              selectNodesOnDrag={false}
               minZoom={0.12}
               maxZoom={2.5}
               zoomOnScroll
