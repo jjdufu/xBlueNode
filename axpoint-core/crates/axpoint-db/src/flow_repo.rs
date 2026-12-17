@@ -3609,6 +3609,11 @@ mod tests {
             Vec::new(),
         )
         .await?;
+        // Isolate this repository unit test from any live axpoint-server worker polling ax_jobs.
+        let _cleared_jobs = sqlx::query("DELETE FROM ax_jobs WHERE tenant_id = $1")
+            .bind(&tenant)
+            .execute(&owner_pool)
+            .await?;
 
         store
             .create_or_get_approval(
