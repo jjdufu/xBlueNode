@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Request
 
+from ontology.linkml_bridge import export_ontology, import_ontology
 from schemas import (
     OntologyExportRequest,
     OntologyExportResponse,
     OntologyImportRequest,
     OntologyImportResponse,
 )
-from security import SidecarError, validate_tenant_id
+from security import validate_tenant_id
 
 router = APIRouter(prefix="/ontology", tags=["ontology"])
 
@@ -22,25 +25,15 @@ def _header_tenant(request: Request) -> str:
 async def post_ontology_export(
     request: Request, req: OntologyExportRequest
 ) -> OntologyExportResponse:
-    """L28 contract stub for LinkML / OWL / JSON Schema / SHACL export (Step 47)."""
+    """Export SchemaDoc to LinkML YAML, OWL Turtle, JSON Schema, or SHACL."""
     _header_tenant(request)
-    _ = req
-    raise SidecarError(
-        501,
-        "ENGINE_NOT_INSTALLED",
-        "POST /ontology/export contract stub; LinkML exporter lands in Step 47",
-    )
+    return await asyncio.to_thread(export_ontology, req)
 
 
 @router.post("/import", response_model=OntologyImportResponse)
 async def post_ontology_import(
     request: Request, req: OntologyImportRequest
 ) -> OntologyImportResponse:
-    """L28 contract stub for LinkML / OWL import into PROPOSED SchemaDoc (Step 47)."""
+    """Import LinkML YAML, OWL Turtle, JSON Schema, or SHACL into PROPOSED SchemaDoc."""
     _header_tenant(request)
-    _ = req
-    raise SidecarError(
-        501,
-        "ENGINE_NOT_INSTALLED",
-        "POST /ontology/import contract stub; LinkML importer lands in Step 47",
-    )
+    return await asyncio.to_thread(import_ontology, req)
