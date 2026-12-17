@@ -61,7 +61,7 @@ function suggestedOutputPathsForOperator(kind: FlowOperator): string[] {
     case "CAUSAL_RCA":
       return ["run_id", "target_node", "attributions"];
     case "ENTITY_RESOLVE":
-      return ["run_id", "pairs_evaluated", "candidates"];
+      return ["run_id", "mode", "candidate_count", "summary"];
     case "FORECAST_SERIES":
       return ["run_id", "empirical_coverage", "max_reconciliation_error", "output_dataset"];
     case "FMU_CO_SIM":

@@ -3418,6 +3418,7 @@ fn validate_forecast_run_request(req: &ForecastRunRequest) -> Result<(), AppErro
 
 async fn run_forecast_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     principal: AuthPrincipal,
     ApiJson(req): ApiJson<ForecastRunRequest>,
 ) -> Result<Json<ForecastRunResponse>, HttpError> {
@@ -3439,7 +3440,7 @@ async fn run_forecast_handler(
         action: AuditAction::ForecastRun,
         resource_ref: format!("forecast:{}", req.dataset_name.trim()),
         status_code: 200,
-        client_ip: String::from("127.0.0.1"),
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
         trace_id: current_trace_id(),
         detail_json: serde_json::json!({
             "run_id": resp.run_id,

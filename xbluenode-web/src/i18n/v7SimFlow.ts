@@ -1,5 +1,5 @@
-import type { BilingualLabel } from "./enums";
-import { translateEnum, type Locale } from "./index";
+import { ENUM_LABELS, type BilingualLabel } from "./enums";
+import type { Locale } from "./index";
 import type {
   CausalRunKind,
   FlowOperator,
@@ -85,13 +85,16 @@ export function translateV7SimFlowEnum(
   locale: Locale
 ): string {
   if (!code) return "-";
+  const upper = code.toUpperCase();
   const direct =
     V7_SIM_FLOW_ENUM_LABELS[code] ??
-    V7_SIM_FLOW_ENUM_LABELS[code.toUpperCase()];
+    V7_SIM_FLOW_ENUM_LABELS[upper] ??
+    ENUM_LABELS[code] ??
+    ENUM_LABELS[upper];
   if (direct) {
     return locale === "zh-CN" ? direct.zh : direct.en;
   }
-  return translateEnum(code, locale);
+  return code;
 }
 
 export const OPTIMIZE_SOLVER_KINDS: readonly OptimizeSolverKind[] = [

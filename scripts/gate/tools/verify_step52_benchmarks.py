@@ -1223,7 +1223,13 @@ def benchmark_med_dispatch(ctx: BenchContext) -> dict[str, Any]:
     vehicles_per_zone = 60
     n_zones = 2
     caps = [3] * vehicles_per_zone
-    time_windows = [[0, 300] for _ in range(n_locs)]
+    # Progressive triage time windows per ring (inner <= 25, mid <= 55, outer <= 90)
+    # break reverse-loop symmetry so GLS deterministically visits inner->mid->outer.
+    time_windows: list[list[int]] = [[0, 300]]
+    ring_deadlines = (25, 55, 90)
+    for deadline in ring_deadlines:
+        for _ in range(6):
+            time_windows.append([0, deadline])
 
     sb_id = _create_empty_sandbox(ctx, f"s52_med_vrp_{ctx.suffix}")
     node_ids: list[str] = []

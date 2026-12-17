@@ -522,7 +522,7 @@ def _make_gb11643_id_card(prefix17: str) -> str:
     """Compute a syntactically valid GB 11643-1999 18-digit test ID card number."""
     if len(prefix17) != 17 or not prefix17.isdigit():
         raise ValueError(f"prefix17 must be 17 digits, got {prefix17!r}")
-    total = sum(int(ch) * w for ch, w in zip(prefix17, _ID_CARD_WEIGHTS))
+    total = sum(int(ch) * w for ch, w in zip(prefix17, _ID_CARD_WEIGHTS, strict=True))
     return f"{prefix17}{_ID_CARD_CHECK_CHARS[total % 11]}"
 
 
@@ -1487,6 +1487,11 @@ def verify_rt52_03_duckpgq_cte_security_equivalence(
         if var_st != 200 or not isinstance(var_body, dict):
             raise RuntimeError(f"RT-52-03 variable-length AxQL failed ({var_st}): {var_body}")
         var_rows, _, var_backend = _extract_axql_rows_and_count(var_body)
+        if var_backend != "DUCKPGQ_CSR":
+            raise RuntimeError(
+                f"RT-52-03 FAILED: variable-length ANY SHORTEST expected DUCKPGQ_CSR, "
+                f"got {var_backend!r} (refusing silent fallback to CTE)"
+            )
         var_tuples = sorted(
             (str(r.get("src", "")), str(r.get("dst", "")), str(r.get("dst_phone", "")))
             for r in var_rows
@@ -1588,8 +1593,12 @@ def verify_rt52_03_duckpgq_cte_security_equivalence(
             raise RuntimeError(
                 f"RT-52-03 1-hop ANY SHORTEST failed: csr=({sp_csr_st},{sp_csr_body}) cte=({sp_cte_st},{sp_cte_body})"
             )
-        sp_csr_rows, _, _ = _extract_axql_rows_and_count(sp_csr_body)
+        sp_csr_rows, _, sp_csr_backend = _extract_axql_rows_and_count(sp_csr_body)
         sp_cte_rows, _, sp_cte_backend = _extract_axql_rows_and_count(sp_cte_body)
+        if sp_csr_backend != "DUCKPGQ_CSR":
+            raise RuntimeError(
+                f"RT-52-03 FAILED: unaliased ANY SHORTEST expected DUCKPGQ_CSR, got {sp_csr_backend!r}"
+            )
         if sp_cte_backend != "DUCKDB_CTE":
             raise RuntimeError(
                 f"RT-52-03 FAILED: aliased ANY SHORTEST expected DUCKDB_CTE, got {sp_cte_backend!r}"
@@ -1844,7 +1853,7 @@ def verify_rt52_04_conformal_embargo_and_temporal_order(
         pts_sorted = sort_body.get("points", [])
         if len(pts_sorted) != len(pts_scram):
             raise RuntimeError("RT-52-04 FAILED: scrambled vs sorted forecast point counts diverged")
-        for p_sc, p_so in zip(pts_scram, pts_sorted):
+        for p_sc, p_so in zip(pts_scram, pts_sorted, strict=True):
             if p_sc["entity_id"] != p_so["entity_id"] or p_sc["step"] != p_so["step"]:
                 raise RuntimeError(
                     f"RT-52-04 FAILED: step alignment diverged between scrambled and sorted: {p_sc} vs {p_so}"

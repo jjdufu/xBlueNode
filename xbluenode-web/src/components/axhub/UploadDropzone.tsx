@@ -87,7 +87,7 @@ export function UploadDropzone({
   onCommitted,
   onSelectDatasetId,
 }: UploadDropzoneProps) {
-  const { locale, tx, fmtNum, fmtTime } = useI18n();
+  const { locale, tx, tEnum, fmtNum, fmtTime } = useI18n();
   const { can } = usePrincipal();
   const canSync = can("DATA_SYNC");
 
@@ -899,7 +899,7 @@ export function UploadDropzone({
                 <div className="flex items-center gap-2">
                   {renderUploadStatus(rec)}
                   {rec.error_code && (
-                    <Badge variant="danger">{rec.error_code}</Badge>
+                    <Badge variant="danger">{tEnum(rec.error_code)}</Badge>
                   )}
                   <span className="font-mono-tech text-[11px] text-muted-foreground">
                     {fmtTime(rec.created_at, true)}

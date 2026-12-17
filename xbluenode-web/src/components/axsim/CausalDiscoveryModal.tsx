@@ -71,7 +71,7 @@ export function CausalDiscoveryModal({
 }: CausalDiscoveryModalProps) {
   const { tx, locale, tEnum, fmtNum } = useI18n();
   const { can } = usePrincipal();
-  const canDiscover = can("STUDIO_EDIT") || can("SIM_RUN");
+  const canDiscover = can("STUDIO_EDIT");
 
   const [datasets, setDatasets] = useState<CatalogDatasetNode[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);

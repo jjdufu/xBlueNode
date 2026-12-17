@@ -486,9 +486,13 @@ export function ForecastPanel({ catalog }: ForecastPanelProps) {
             </label>
             <Select
               value={modelKind}
-              onChange={(e) =>
-                setModelKind(e.target.value as ForecastModelKind)
-              }
+              onChange={(e) => {
+                const next = e.target.value as ForecastModelKind;
+                setModelKind(next);
+                if (next === "LIGHTGBM_CONFORMAL" && embargoSteps < horizonSteps) {
+                  setEmbargoSteps(horizonSteps);
+                }
+              }}
               className="w-full"
               data-testid="forecast-model-select"
             >
@@ -558,7 +562,7 @@ export function ForecastPanel({ catalog }: ForecastPanelProps) {
               value={conformalAlpha}
               onChange={setConformalAlpha}
               min={0.01}
-              max={0.5}
+              max={0.49}
               step={0.05}
               aria-label={tx("显著性水平", "Conformal Alpha")}
               data-testid="forecast-alpha-input"

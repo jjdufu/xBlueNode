@@ -224,8 +224,17 @@ export function SensitivityTornadoPanel({
         formatter: (params: unknown) => {
           const list = Array.isArray(params) ? params : [];
           if (list.length === 0) return "";
+          const escapeHtml = (raw: string): string =>
+            raw
+              .replace(/&/g, "&amp;")
+              .replace(/</g, "&lt;")
+              .replace(/>/g, "&gt;")
+              .replace(/"/g, "&quot;")
+              .replace(/'/g, "&#39;");
           const firstItem = list[0] as { name?: string };
-          const lines = [`<div style="font-weight:600;margin-bottom:4px">${firstItem.name ?? ""}</div>`];
+          const lines = [
+            `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(firstItem.name ?? "")}</div>`,
+          ];
           for (const item of list) {
             const rec = item as {
               seriesName?: string;
@@ -234,7 +243,7 @@ export function SensitivityTornadoPanel({
             };
             const mag = typeof rec.value === "number" ? Math.abs(rec.value) : 0;
             lines.push(
-              `<div>${rec.marker ?? ""}${rec.seriesName ?? ""}: <b>${mag.toFixed(4)}</b></div>`
+              `<div>${rec.marker ?? ""}${escapeHtml(rec.seriesName ?? "")}: <b>${mag.toFixed(4)}</b></div>`
             );
           }
           return lines.join("");

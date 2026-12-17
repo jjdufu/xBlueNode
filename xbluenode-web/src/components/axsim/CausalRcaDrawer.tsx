@@ -481,8 +481,15 @@ export function CausalRcaDrawer({
             item.ci_high !== undefined
               ? `[${item.ci_low.toFixed(3)}, ${item.ci_high.toFixed(3)}]`
               : "-";
+          const escapeHtml = (raw: string): string =>
+            raw
+              .replace(/&/g, "&amp;")
+              .replace(/</g, "&lt;")
+              .replace(/>/g, "&gt;")
+              .replace(/"/g, "&quot;")
+              .replace(/'/g, "&#39;");
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${item.node}</div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(item.node)}</div>`,
             `<div>${tx("贡献值", "Contribution")}: <b>${item.contribution >= 0 ? "+" : ""}${item.contribution.toFixed(4)}</b></div>`,
             `<div>${tx("占比", "Share")}: <b>${(item.share * 100).toFixed(1)}%</b></div>`,
             `<div>${tx("置信区间", "95% CI")}: ${ciStr}</div>`,

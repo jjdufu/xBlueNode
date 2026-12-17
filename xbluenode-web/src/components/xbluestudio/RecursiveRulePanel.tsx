@@ -55,15 +55,15 @@ const RULE_PRESETS: readonly RulePreset[] = [
     rules: [
       {
         name: "direct_holding",
-        head: { predicate: "ultimate_owner", terms: ["X", "Y"] },
-        body: [{ predicate: "holds", terms: ["X", "Y"] }],
+        head: { predicate: "ultimate_owner", terms: ["?X", "?Y"] },
+        body: [{ predicate: "holds", terms: ["?X", "?Y"] }],
       },
       {
         name: "transitive_holding",
-        head: { predicate: "ultimate_owner", terms: ["X", "Z"] },
+        head: { predicate: "ultimate_owner", terms: ["?X", "?Z"] },
         body: [
-          { predicate: "holds", terms: ["X", "Y"] },
-          { predicate: "ultimate_owner", terms: ["Y", "Z"] },
+          { predicate: "holds", terms: ["?X", "?Y"] },
+          { predicate: "ultimate_owner", terms: ["?Y", "?Z"] },
         ],
       },
     ],
@@ -83,21 +83,21 @@ const RULE_PRESETS: readonly RulePreset[] = [
     rules: [
       {
         name: "guarantee_base",
-        head: { predicate: "guarantee_reach", terms: ["X", "Y"] },
-        body: [{ predicate: "guarantees", terms: ["X", "Y"] }],
+        head: { predicate: "guarantee_reach", terms: ["?X", "?Y"] },
+        body: [{ predicate: "guarantees", terms: ["?X", "?Y"] }],
       },
       {
         name: "guarantee_step",
-        head: { predicate: "guarantee_reach", terms: ["X", "Z"] },
+        head: { predicate: "guarantee_reach", terms: ["?X", "?Z"] },
         body: [
-          { predicate: "guarantees", terms: ["X", "Y"] },
-          { predicate: "guarantee_reach", terms: ["Y", "Z"] },
+          { predicate: "guarantees", terms: ["?X", "?Y"] },
+          { predicate: "guarantee_reach", terms: ["?Y", "?Z"] },
         ],
       },
       {
         name: "guarantee_loop",
-        head: { predicate: "guarantee_cycle", terms: ["X"] },
-        body: [{ predicate: "guarantee_reach", terms: ["X", "X"] }],
+        head: { predicate: "guarantee_cycle", terms: ["?X"] },
+        body: [{ predicate: "guarantee_reach", terms: ["?X", "?X"] }],
       },
     ],
     baseFacts: {
@@ -116,24 +116,24 @@ const RULE_PRESETS: readonly RulePreset[] = [
     rules: [
       {
         name: "supply_base",
-        head: { predicate: "dep_chain", terms: ["X", "Y"] },
-        body: [{ predicate: "supplies", terms: ["X", "Y"] }],
+        head: { predicate: "dep_chain", terms: ["?X", "?Y"] },
+        body: [{ predicate: "supplies", terms: ["?X", "?Y"] }],
       },
       {
         name: "supply_step",
-        head: { predicate: "dep_chain", terms: ["X", "Z"] },
+        head: { predicate: "dep_chain", terms: ["?X", "?Z"] },
         body: [
-          { predicate: "supplies", terms: ["X", "Y"] },
-          { predicate: "dep_chain", terms: ["Y", "Z"] },
+          { predicate: "supplies", terms: ["?X", "?Y"] },
+          { predicate: "dep_chain", terms: ["?Y", "?Z"] },
         ],
       },
       {
         name: "exposed_target",
-        head: { predicate: "risk_exposed", terms: ["Y"] },
+        head: { predicate: "risk_exposed", terms: ["?Y"] },
         body: [
-          { predicate: "disrupted", terms: ["X"] },
-          { predicate: "dep_chain", terms: ["X", "Y"] },
-          { predicate: "buffered", terms: ["Y"], negated: true },
+          { predicate: "disrupted", terms: ["?X"] },
+          { predicate: "dep_chain", terms: ["?X", "?Y"] },
+          { predicate: "buffered", terms: ["?Y"], negated: true },
         ],
       },
     ],
@@ -269,8 +269,8 @@ export function RecursiveRulePanel({
       {
         id: `rule-${Date.now()}-${prev.length}`,
         name: `rule_${prev.length + 1}`,
-        headText: "derived(X, Y)",
-        bodyText: "edge(X, Y)",
+        headText: "derived(?X, ?Y)",
+        bodyText: "edge(?T, ?X, ?Y, ?W)",
       },
     ]);
   };
@@ -503,7 +503,7 @@ export function RecursiveRulePanel({
                       )
                     )
                   }
-                  placeholder="ultimate_owner(X, Z)"
+                  placeholder="ultimate_owner(?X, ?Z)"
                   className="h-7 flex-1 font-mono-tech text-[11px]"
                 />
                 <Button
@@ -536,7 +536,7 @@ export function RecursiveRulePanel({
                       )
                     )
                   }
-                  placeholder="holds(X, Y); ultimate_owner(Y, Z)"
+                  placeholder="holds(?X, ?Y); ultimate_owner(?Y, ?Z)"
                   className="h-7 flex-1 font-mono-tech text-[11px]"
                 />
               </div>
@@ -564,7 +564,7 @@ export function RecursiveRulePanel({
               value={maxIterations}
               onChange={setMaxIterations}
               min={1}
-              max={1000}
+              max={512}
               step={8}
               aria-label={tx("最大迭代轮次", "Max Iterations")}
             />

@@ -4098,21 +4098,34 @@ async fn list_er_candidates_handler(
 
 async fn decide_er_candidate_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     principal: AuthPrincipal,
     ApiPath(candidate_id): ApiPath<Uuid>,
     ApiJson(req): ApiJson<DecideErCandidateRequest>,
 ) -> Result<Json<ErCandidateRecord>, HttpError> {
     principal.require(Permission::StudioEdit)?;
+    let decision = req.decision;
+    let actor_id = actor_uuid(&principal);
     let updated = state
         .store
-        .decide_er_candidate(
-            &principal.tenant_id,
-            candidate_id,
-            actor_uuid(&principal),
-            req,
-        )
+        .decide_er_candidate(&principal.tenant_id, candidate_id, actor_id, req)
         .await?
         .ok_or(AppError::NotFound("ER_CANDIDATE_NOT_FOUND"))?;
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: actor_id,
+        username: principal.username.clone(),
+        action: AuditAction::ErCandidateDecide,
+        resource_ref: format!("er_candidate:{candidate_id}"),
+        status_code: 200,
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
+        trace_id: current_trace_id(),
+        detail_json: serde_json::json!({
+            "run_id": updated.run_id,
+            "decision": decision,
+        }),
+        created_at: Utc::now(),
+    });
     Ok(Json(updated))
 }
 
