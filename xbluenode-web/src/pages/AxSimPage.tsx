@@ -2,15 +2,20 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
   Activity,
+  BarChart3,
+  Cpu,
   ExternalLink,
   GitBranch,
+  GitBranchPlus,
   GitCompare,
+  GitFork,
   Kanban,
   Layers,
   Play,
   Plus,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import {
@@ -26,17 +31,24 @@ import {
   type ScenarioRecord,
 } from "@/lib/api/axsim";
 import { axopsApi } from "@/lib/api/axops";
+import { axflowApi, type FlowRecord } from "@/lib/api/axflow";
 import { ActionList } from "@/components/axsim/ActionList";
+import { CausalDiscoveryModal } from "@/components/axsim/CausalDiscoveryModal";
+import { CausalRcaDrawer } from "@/components/axsim/CausalRcaDrawer";
 import { DecisionPanel } from "@/components/axsim/DecisionPanel";
+import { FmuCoSimPanel } from "@/components/axsim/FmuCoSimPanel";
 import { GoalDeadlineBanner } from "@/components/axsim/GoalDeadlineBanner";
 import { ImpactGraph } from "@/components/axsim/ImpactGraph";
 import { ImpactTable } from "@/components/axsim/ImpactTable";
+import { OptimizeSolverDrawer } from "@/components/axsim/OptimizeSolverDrawer";
 import { OverlayEditor } from "@/components/axsim/OverlayEditor";
 import { PanelReplayPanel } from "@/components/axsim/PanelReplayPanel";
+import { PartialMergeModal } from "@/components/axsim/PartialMergeModal";
 import { ReplayTimeline } from "@/components/axsim/ReplayTimeline";
 import { SandboxWizard } from "@/components/axsim/SandboxWizard";
 import { ScenarioCompare } from "@/components/axsim/ScenarioCompare";
 import { SchemaDriftBanner } from "@/components/axsim/SchemaDriftBanner";
+import { SensitivityTornadoPanel } from "@/components/axsim/SensitivityTornadoPanel";
 import { SimAsk } from "@/components/axsim/SimAsk";
 import {
   Badge,
@@ -58,6 +70,8 @@ type WorkbenchTab =
   | "topology"
   | "simulate"
   | "compare"
+  | "sensitivity"
+  | "fmu"
   | "decisions"
   | "replays";
 
@@ -83,6 +97,8 @@ function resolveSimTab(raw: string | null): WorkbenchTab {
   const val = (raw ?? "").trim().toLowerCase();
   if (val === "topology" || val === "overlay") return "topology";
   if (val === "compare" || val === "ask") return "compare";
+  if (val === "sensitivity" || val === "tornado") return "sensitivity";
+  if (val === "fmu" || val === "physics" || val === "co-sim") return "fmu";
   if (val === "decisions") return "decisions";
   if (val === "replays" || val === "replay" || val === "panel-replay") {
     return "replays";
@@ -104,6 +120,12 @@ export function AxSimPage() {
     () => sandboxParam ?? ""
   );
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [optimizeOpen, setOptimizeOpen] = useState(false);
+  const [discoveryOpen, setDiscoveryOpen] = useState(false);
+  const [rcaOpen, setRcaOpen] = useState(false);
+  const [partialMergeScenario, setPartialMergeScenario] =
+    useState<ScenarioRecord | null>(null);
+  const [partialMergeFlows, setPartialMergeFlows] = useState<FlowRecord[]>([]);
   const [activeTab, setActiveTab] = useState<WorkbenchTab>(() =>
     resolveSimTab(tabParam)
   );
@@ -526,6 +548,23 @@ export function AxSimPage() {
     setActiveTab("simulate");
   };
 
+  const handleOpenPartialMergeFromOptimize = async (
+    scenario: ScenarioRecord
+  ) => {
+    setOptimizeOpen(false);
+    setPartialMergeScenario(scenario);
+    if (partialMergeFlows.length === 0) {
+      try {
+        const res = await axflowApi.listFlows({ limit: 50 });
+        if (Array.isArray(res?.items)) {
+          setPartialMergeFlows(res.items);
+        }
+      } catch {
+        // Ignore if AxFlow unavailable
+      }
+    }
+  };
+
   const tabItems: readonly TabOption<WorkbenchTab>[] = [
     {
       key: "topology",
@@ -545,6 +584,18 @@ export function AxSimPage() {
       label: tx("对比与追问", "Compare & Copilot"),
       icon: <GitCompare className="h-3.5 w-3.5" />,
       testId: "axsim-tab-compare",
+    },
+    {
+      key: "sensitivity",
+      label: tx("敏感性", "Sensitivity"),
+      icon: <BarChart3 className="h-3.5 w-3.5" />,
+      testId: "axsim-tab-sensitivity",
+    },
+    {
+      key: "fmu",
+      label: tx("物理仿真", "Physics"),
+      icon: <Cpu className="h-3.5 w-3.5" />,
+      testId: "axsim-tab-fmu",
     },
     {
       key: "decisions",
@@ -569,6 +620,34 @@ export function AxSimPage() {
         }
         actions={
           <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setOptimizeOpen(true)}
+              disabled={!selectedSandboxId}
+              data-testid="axsim-open-optimize"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-xblue" />
+              {tx("自动寻优", "Optimize")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDiscoveryOpen(true)}
+              data-testid="axsim-open-discovery"
+            >
+              <GitBranchPlus className="h-3.5 w-3.5 text-xblue" />
+              {tx("因果发现", "Discover")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setRcaOpen(true)}
+              data-testid="axsim-open-rca"
+            >
+              <GitFork className="h-3.5 w-3.5 text-xblue" />
+              {tx("根因归因", "Root Cause")}
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -715,6 +794,8 @@ export function AxSimPage() {
       {/* Tab Content */}
       {activeTab === "replays" ? (
         <PanelReplayPanel />
+      ) : activeTab === "fmu" ? (
+        <FmuCoSimPanel sandboxId={selectedSandboxId} />
       ) : !selectedSandboxId ? (
         <EmptyState
           title={tx("暂无推演沙盘", "No simulation sandboxes")}
@@ -974,6 +1055,14 @@ export function AxSimPage() {
             </div>
           )}
 
+          {activeTab === "sensitivity" && (
+            <SensitivityTornadoPanel
+              sandboxId={selectedSandboxId}
+              nodes={graphNodes}
+              actions={effectiveActions}
+            />
+          )}
+
           {activeTab === "decisions" && (
             <div className="space-y-4">
               <DecisionPanel
@@ -1104,6 +1193,55 @@ export function AxSimPage() {
             </div>
           )}
         </>
+      )}
+
+      {/* Phase 7 Scientific Optimization, Causal Discovery & RCA Overlays */}
+      <OptimizeSolverDrawer
+        open={optimizeOpen}
+        onClose={() => setOptimizeOpen(false)}
+        sandboxId={selectedSandboxId}
+        nodes={graphNodes}
+        onScenarioCreated={(scenario) => {
+          handleScenarioCreated(scenario);
+          void loadSandboxDetails(selectedSandboxId);
+        }}
+        onOpenPartialMerge={(scenario) =>
+          void handleOpenPartialMergeFromOptimize(scenario)
+        }
+      />
+
+      <CausalDiscoveryModal
+        open={discoveryOpen}
+        onClose={() => setDiscoveryOpen(false)}
+      />
+
+      <CausalRcaDrawer
+        open={rcaOpen}
+        onClose={() => setRcaOpen(false)}
+        nodes={graphNodes}
+        links={graphLinks}
+      />
+
+      {partialMergeScenario && (
+        <PartialMergeModal
+          open={true}
+          onClose={() => setPartialMergeScenario(null)}
+          scenario={partialMergeScenario}
+          nodes={graphNodes}
+          flows={partialMergeFlows}
+          schemaDrifted={Boolean(activeSandbox?.schema_drifted)}
+          defaultTitle={tx(
+            `采纳寻优方案：${partialMergeScenario.name}`,
+            `Adopt Optimized Plan: ${partialMergeScenario.name}`
+          )}
+          defaultTolerance="0.05"
+          defaultFlowId=""
+          onCreated={(dec) => {
+            handleDecisionTracked(dec);
+            setPartialMergeScenario(null);
+            handleChangeTab("decisions");
+          }}
+        />
       )}
     </div>
   );

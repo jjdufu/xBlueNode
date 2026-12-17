@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Braces, FormInput, Sparkles, Trash2 } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { translateV7SimFlowEnum } from "@/i18n/v7SimFlow";
 import { usePrincipal } from "@/lib/permissions";
 import {
   computeDagAncestors,
@@ -24,6 +25,10 @@ import {
   Textarea,
 } from "@/components/ui/primitives";
 import { resolveOperatorDesc } from "./OperatorPalette";
+import {
+  isScienceFlowOperator,
+  ScienceOperatorConfigSection,
+} from "./ScienceOperatorConfigSection";
 
 function suggestedOutputPathsForOperator(kind: FlowOperator): string[] {
   switch (kind) {
@@ -101,7 +106,34 @@ const OPERATOR_FIELD_LABELS_ZH: Readonly<Record<string, string>> = {
   holding_steps: "持有步数",
   origin_mode: "起跑模式",
   output_series_dataset: "轨迹输出表",
-  spec: "回放配置",
+  spec: "求解规格",
+  solver_kind: "求解策略",
+  run_kind: "分析模式",
+  target_node: "目标异常节点",
+  lake_table: "湖表名称",
+  dag_edges: "因果边列表",
+  random_seed: "随机种子",
+  left_lake_table: "左源湖表",
+  right_lake_table: "右源湖表",
+  id_column: "主键列名",
+  blocking_rules: "阻塞规则",
+  comparisons: "字段比较规则",
+  match_threshold: "审核阈值",
+  auto_merge_threshold: "自动合并阈值",
+  time_col: "时间列",
+  entity_col: "实体列",
+  value_col: "数值列",
+  model_kind: "预测模型",
+  reconciliation: "层级协调策略",
+  horizon_steps: "预测步长",
+  embargo_steps: "隔离步长",
+  conformal_alpha: "显著性水平",
+  model_slug: "模型标识",
+  start_time: "起始时间",
+  stop_time: "结束时间",
+  step_size: "仿真步长",
+  output_vars: "输出变量",
+  start_values: "初始参数",
 };
 
 const OPERATOR_FIELD_LABELS_EN: Readonly<Record<string, string>> = {
@@ -116,7 +148,34 @@ const OPERATOR_FIELD_LABELS_EN: Readonly<Record<string, string>> = {
   holding_steps: "Holding Steps",
   origin_mode: "Origin Mode",
   output_series_dataset: "Output Dataset",
-  spec: "Replay Spec",
+  spec: "Spec",
+  solver_kind: "Solver Strategy",
+  run_kind: "Analysis Mode",
+  target_node: "Target Node",
+  lake_table: "Lake Table",
+  dag_edges: "DAG Edges",
+  random_seed: "Random Seed",
+  left_lake_table: "Left Lake Table",
+  right_lake_table: "Right Lake Table",
+  id_column: "ID Column",
+  blocking_rules: "Blocking Rules",
+  comparisons: "Comparisons",
+  match_threshold: "Match Threshold",
+  auto_merge_threshold: "Auto-Merge Threshold",
+  time_col: "Time Column",
+  entity_col: "Entity Column",
+  value_col: "Value Column",
+  model_kind: "Forecast Model",
+  reconciliation: "Reconciliation",
+  horizon_steps: "Horizon Steps",
+  embargo_steps: "Embargo Steps",
+  conformal_alpha: "Conformal Alpha",
+  model_slug: "Model Slug",
+  start_time: "Start Time",
+  stop_time: "Stop Time",
+  step_size: "Step Size",
+  output_vars: "Output Variables",
+  start_values: "Start Values",
 };
 
 const FALLBACK_OPERATOR_PROPERTIES: Partial<
@@ -213,7 +272,7 @@ export function NodeConfigForm({
   onUpdateEdge,
   onDeleteEdge,
 }: NodeConfigFormProps) {
-  const { isZh, tx } = useI18n();
+  const { isZh, locale, tx } = useI18n();
   const { can } = usePrincipal();
   const canEdit = can("FLOW_EDIT");
 
@@ -639,7 +698,7 @@ export function NodeConfigForm({
           </Button>
         </div>
 
-        {rawJsonMode || schemaProperties.length === 0 ? (
+        {rawJsonMode || (schemaProperties.length === 0 && !isScienceFlowOperator(node.kind)) ? (
           <div className="space-y-1">
             <Textarea
               data-testid="node-config-raw-json"
@@ -682,6 +741,13 @@ export function NodeConfigForm({
               </div>
             )}
           </div>
+        ) : isScienceFlowOperator(node.kind) ? (
+          <ScienceOperatorConfigSection
+            node={node}
+            canEdit={canEdit}
+            onUpdateField={updateConfigField}
+            onFocusField={setFocusedFieldKey}
+          />
         ) : (
           <div className="space-y-2.5">
             {schemaProperties.map(([propKey, rawSpec]) => {
@@ -724,7 +790,7 @@ export function NodeConfigForm({
                     >
                       {propSpec.enum.map((opt) => (
                         <option key={String(opt)} value={String(opt)}>
-                          {String(opt)}
+                          {translateV7SimFlowEnum(String(opt), locale)}
                         </option>
                       ))}
                     </Select>

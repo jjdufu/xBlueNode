@@ -3,21 +3,30 @@ import {
   Bot,
   Calculator,
   Code2,
+  Cpu,
   Database,
   GitBranch,
+  GitFork,
   Globe,
+  Layers,
   Network,
   Plus,
   Search,
   Send,
   Sparkles,
+  Target,
+  TrendingUp,
   UserCheck,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { SCIENCE_FLOW_OPERATORS } from "@/i18n/v7SimFlow";
 import { usePrincipal } from "@/lib/permissions";
 import type { FlowOperator } from "@/lib/api/enums";
-import type { OperatorSpecDto } from "@/lib/api/axflow";
-import { Input, StatText } from "@/components/ui/primitives";
+import {
+  FALLBACK_OPERATOR_SPECS,
+  type OperatorSpecDto,
+} from "@/lib/api/axflow";
+import { Badge, Input, StatText } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 
 export const OPERATOR_I18N: Readonly<
@@ -104,33 +113,33 @@ export const OPERATOR_I18N: Readonly<
     descEn: "Execute constrained multi-slot trajectory replay over temporal panels",
   },
   OPTIMIZE_SOLVE: {
-    zh: "处方级约束优化",
-    en: "Prescriptive Optimize",
-    descZh: "调用运筹求解器在红线约束下反求最优干预组合并经前向内核复核",
+    zh: "方案寻优",
+    en: "Optimize",
+    descZh: "在红线约束下反求最优干预动作并经前向推演复核",
     descEn: "Solve optimal interventions under redline constraints with forward verification",
   },
   CAUSAL_RCA: {
-    zh: "反事实根因归因",
-    en: "Causal RCA",
-    descZh: "基于因果图执行结构方程反事实归因并排序上游核心致因节点",
-    descEn: "Run counterfactual causal root-cause attribution over domain DAG",
+    zh: "根因定位",
+    en: "Root Cause",
+    descZh: "基于因果拓扑定位异常上游核心致因与归因占比",
+    descEn: "Attribute anomalies and distribution shifts across causal DAG nodes",
   },
   ENTITY_RESOLVE: {
-    zh: "概率实体消歧",
-    en: "Entity Resolution",
-    descZh: "基于 Fellegi-Sunter 贝叶斯证据链识别跨源重复实体并生成待审候选",
-    descEn: "Identify cross-source duplicate entities via probabilistic Bayes linkage",
+    zh: "实体对齐",
+    en: "Entity Match",
+    descZh: "按概率记录链接生成跨源实体合并与桥接候选",
+    descEn: "Identify cross-source duplicate entities via probabilistic linkage",
   },
   FORECAST_SERIES: {
-    zh: "分层时序预测",
-    en: "Hierarchical Forecast",
-    descZh: "执行带保形置信区间的统计与分层一致性时间序列预测",
-    descEn: "Run statistical and reconciled hierarchical forecasting with conformal intervals",
+    zh: "时序预测",
+    en: "Forecast",
+    descZh: "运行带共形置信区间与层级协调的时间序列预测",
+    descEn: "Run reconciled hierarchical time-series forecasting with conformal bounds",
   },
   FMU_CO_SIM: {
-    zh: "FMI 物理联合仿真",
-    en: "FMI Co-Simulation",
-    descZh: "加载受控 FMI 2.0/3.0 物理机理模型并回写仿真轨迹至图谱节点",
+    zh: "物理仿真",
+    en: "Co-Simulation",
+    descZh: "加载受控 FMI 2.0/3.0 物理模型执行协同仿真",
     descEn: "Execute controlled FMI 2.0/3.0 physical model co-simulation",
   },
 };
@@ -209,15 +218,15 @@ export function renderOperatorIcon(
     case "PANEL_REPLAY":
       return <GitBranch className={className} />;
     case "OPTIMIZE_SOLVE":
-      return <Calculator className={className} />;
+      return <Target className={className} />;
     case "CAUSAL_RCA":
-      return <GitBranch className={className} />;
+      return <GitFork className={className} />;
     case "ENTITY_RESOLVE":
-      return <Network className={className} />;
+      return <Layers className={className} />;
     case "FORECAST_SERIES":
-      return <Calculator className={className} />;
+      return <TrendingUp className={className} />;
     case "FMU_CO_SIM":
-      return <GitBranch className={className} />;
+      return <Cpu className={className} />;
   }
 }
 
@@ -236,10 +245,22 @@ export function OperatorPalette({
 
   const [search, setSearch] = useState("");
 
+  const effectiveOperators = useMemo(() => {
+    const existingKinds = new Set(operators.map((op) => op.kind));
+    const missingScience = FALLBACK_OPERATOR_SPECS.filter(
+      (spec) =>
+        (SCIENCE_FLOW_OPERATORS as readonly string[]).includes(spec.kind) &&
+        !existingKinds.has(spec.kind)
+    );
+    return missingScience.length > 0
+      ? [...operators, ...missingScience]
+      : operators;
+  }, [operators]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return operators;
-    return operators.filter((op) => {
+    if (!q) return effectiveOperators;
+    return effectiveOperators.filter((op) => {
       const title = resolveOperatorTitle(op, isZh).toLowerCase();
       const desc = resolveOperatorDesc(op, isZh).toLowerCase();
       return (
@@ -248,7 +269,7 @@ export function OperatorPalette({
         desc.includes(q)
       );
     });
-  }, [isZh, operators, search]);
+  }, [effectiveOperators, isZh, search]);
 
   return (
     <div
@@ -260,7 +281,7 @@ export function OperatorPalette({
           <span className="text-xs font-semibold tracking-tight">
             {tx("算子组件库", "Operators")}
           </span>
-          <StatText label="" value={operators.length} />
+          <StatText label="" value={effectiveOperators.length} />
         </div>
         <div className="relative">
           <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2 pointer-events-none" />
@@ -279,6 +300,9 @@ export function OperatorPalette({
         {filtered.map((spec) => {
           const title = resolveOperatorTitle(spec, isZh);
           const desc = resolveOperatorDesc(spec, isZh);
+          const isScience = (SCIENCE_FLOW_OPERATORS as readonly string[]).includes(
+            spec.kind
+          );
           const tip = desc ? `${title} (${spec.kind})\n${desc}` : `${title} (${spec.kind})`;
           return (
             <div
@@ -303,14 +327,25 @@ export function OperatorPalette({
                 canEdit && "cursor-grab active:cursor-grabbing"
               )}
             >
-              <div className="flex items-center gap-2 min-w-0">
+              <div
+                className="flex items-center gap-2 min-w-0 flex-1"
+                data-testid={`axflow-op-card-${spec.kind}`}
+              >
                 <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-xblue-soft/75 text-xblue">
                   {renderOperatorIcon(spec.kind)}
                 </span>
-                <div className="min-w-0">
+                <div className="min-w-0 flex items-center gap-1.5">
                   <div className="truncate text-xs font-medium leading-tight text-foreground">
                     {title}
                   </div>
+                  {isScience && (
+                    <Badge
+                      variant="xblue"
+                      className="px-1 py-0 text-[9px] leading-4"
+                    >
+                      {tx("科学", "Sci")}
+                    </Badge>
+                  )}
                 </div>
               </div>
 
