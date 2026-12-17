@@ -163,13 +163,15 @@ function extractItems(raw: unknown): Array<Record<string, unknown>> {
 async function seedStep51Fixtures(
   request: APIRequestContext
 ): Promise<Step51FixtureBundle> {
-  const suffix = `s51_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  const studioSubgraphSlug = `s51_studio_${suffix}`;
-  const studioPrimaryType = `S51GridStation_${suffix}`;
-  const studioSecondaryType = `S51FeederBus_${suffix}`;
-  const studioEdgeType = `S51_FEEDS_${suffix}`;
-  const mainTempNodeType = `S51GraphNode_${suffix}`;
-  const mainTempEdgeType = `S51_REL_${suffix}`;
+  const alnum = `${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`;
+  const tagUpper = alnum.toUpperCase();
+  const suffix = `s51_${alnum}`;
+  const studioSubgraphSlug = `s51_studio_${alnum}`;
+  const studioPrimaryType = `S51GridStation${tagUpper}`;
+  const studioSecondaryType = `S51FeederBus${tagUpper}`;
+  const studioEdgeType = `S51_FEEDS_${tagUpper}`;
+  const mainTempNodeType = `S51GraphNode${tagUpper}`;
+  const mainTempEdgeType = `S51_REL_${tagUpper}`;
 
   // 1. Create isolated AxSim sandbox + 3 overlay nodes & 2 directed links
   const sbResp = await request.post(`${CORE_BASE_URL}/api/axsim/sandboxes`, {

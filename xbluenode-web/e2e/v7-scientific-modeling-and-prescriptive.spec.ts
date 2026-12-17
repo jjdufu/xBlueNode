@@ -333,13 +333,15 @@ async function uploadCsvDatasetLive(
 async function seedV7JourneyFixtures(
   request: APIRequestContext
 ): Promise<V7JourneyFixtures> {
-  const suffix = `v7_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  const studioSubgraphSlug = `v7_studio_${suffix}`;
-  const studioPrimaryType = `V7PowerAsset_${suffix}`;
-  const studioSecondaryType = `V7FeederLine_${suffix}`;
-  const studioEdgeType = `V7_FEEDS_${suffix}`;
-  const mainGeoNodeType = `V7GeoStation_${suffix}`;
-  const mainGeoEdgeType = `V7_GRID_LINK_${suffix}`;
+  const alnum = `${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`;
+  const tagUpper = alnum.toUpperCase();
+  const suffix = `v7_${alnum}`;
+  const studioSubgraphSlug = `v7_studio_${alnum}`;
+  const studioPrimaryType = `V7PowerAsset${tagUpper}`;
+  const studioSecondaryType = `V7FeederLine${tagUpper}`;
+  const studioEdgeType = `V7_FEEDS_${tagUpper}`;
+  const mainGeoNodeType = `V7GeoStation${tagUpper}`;
+  const mainGeoEdgeType = `V7_GRID_LINK_${tagUpper}`;
 
   // 1. Studio subgraph + published schema (for LinkML export + Datalog + ER)
   const sgResp = await request.post(`${CORE_BASE_URL}/api/xblue/subgraphs`, {
