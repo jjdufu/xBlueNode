@@ -81,7 +81,7 @@ dependencies = [
     "casadi>=3.6,<4",
     "igraph>=0.11,<2",
     "leidenalg>=0.10,<1",
-    "raphtory>=0.14,<1",
+    "raphtory>=0.14,<0.18",
     "hypernetx>=2.3,<3",
     "fastjsonschema>=2.20,<3",
 ]

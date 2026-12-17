@@ -73,7 +73,9 @@ set +a
 mkdir -p "$AXPOINT_DATA_ROOT"/{lake,assets,exports,tenants} "$AXPOINT_MODEL_PATH" .gate/seeded
 
 (cd axpoint-parser \
-  && (uv sync --extra dev 2>/dev/null || (test -d .venv || uv venv .venv; uv pip install -e ".[dev]")) \
+  && ((test -x .venv/bin/python && .venv/bin/python -c "import fastapi, duckdb, pytest, ruff, mypy, pymupdf4llm, splink, linkml, mapie, statsforecast, hierarchicalforecast, tigramite, dowhy, pyagrum, ortools, highspy, casadi, igraph, leidenalg, raphtory, hypernetx" 2>/dev/null) \
+      || uv sync --extra dev --inexact 2>/dev/null \
+      || (test -d .venv || uv venv .venv; uv pip install -e ".[dev]")) \
   && (.venv/bin/python -c "import spacy.util, sys; sys.exit(0 if spacy.util.is_package('zh_core_web_sm') else 1)" \
       || uv pip install --python .venv/bin/python --no-deps "https://github.com/explosion/spacy-models/releases/download/zh_core_web_sm-3.8.0/zh_core_web_sm-3.8.0-py3-none-any.whl") \
   && (test -f charts/package.json && npm --prefix charts ci --omit=dev >/dev/null || true) \
