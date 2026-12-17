@@ -1358,14 +1358,15 @@ pub struct SidecarGraphScienceResponse {
     /// Executed algorithm.
     pub algo: GraphAlgo,
     /// Concrete scientific engine invoked (e.g. `"igraph+leidenalg"`, `"raphtory"`, `"hypernetx"`, `"graph-tool"`).
+    #[serde(alias = "engine")]
     pub engine_used: String,
     /// Wall-clock duration in milliseconds.
     pub duration_ms: u64,
     /// Global algorithm diagnostics JSON (e.g. `max_flow_value`, `motif_counts`, `dl_entropy`).
-    #[serde(default = "default_empty_json_object")]
+    #[serde(default = "default_empty_json_object", alias = "diagnostics_json")]
     pub summary: serde_json::Value,
     /// Per-node scores/communities to persist in `xb_graph_algo_results`.
-    #[serde(default)]
+    #[serde(default, alias = "scores")]
     pub results: Vec<SidecarGraphNodeScore>,
 }
 
