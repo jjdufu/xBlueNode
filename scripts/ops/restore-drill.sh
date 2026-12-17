@@ -41,7 +41,7 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     "${DOCKER_VOL_ARGS[@]}" \
     -p "127.0.0.1:${DRILL_PORT}:5432" \
     pgvector/pgvector:pg16 >/dev/null
-  until docker exec axp-drill-pg pg_isready -U axpoint -d xbluenode >/dev/null 2>&1; do
+  until psql "postgres://axpoint:drill@127.0.0.1:${DRILL_PORT}/xbluenode" -Atqc "SELECT 1" >/dev/null 2>&1; do
     sleep 1
   done
 else
