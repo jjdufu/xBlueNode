@@ -2868,6 +2868,12 @@ async fn instantiate_proposed_optimization_scenario(
     };
     let params = build_optimization_verify_params(req, &resp.proposed_actions);
     let actor_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    let short_tag: String = Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(6)
+        .collect();
     let created = store
         .create_scenario_record(
             &principal.tenant_id,
@@ -2875,7 +2881,7 @@ async fn instantiate_proposed_optimization_scenario(
             actor_id,
             overlay_hash,
             CreateScenarioRequest {
-                name: format!("PROPOSED: {}", req.name),
+                name: format!("PROPOSED: {} ({short_tag})", req.name.trim()),
                 description: format!("Proposed optimization scenario ({})", req.solver_kind),
                 actions: resp.proposed_actions.clone(),
                 params,
