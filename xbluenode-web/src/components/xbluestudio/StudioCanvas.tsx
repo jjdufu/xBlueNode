@@ -1382,6 +1382,7 @@ function StudioCanvasInner({
               onNodesChange={handleNodesChange}
               nodesDraggable={canEdit}
               nodesConnectable={canEdit}
+              nodeDragThreshold={0}
               minZoom={0.12}
               maxZoom={2.5}
               zoomOnScroll
@@ -1458,21 +1459,13 @@ function StudioCanvasInner({
                 draggingNodeIdRef.current = null;
                 setHelperGuides({ verticalLines: [], horizontalLines: [] });
                 if (!canEdit || node.type !== "studioNode") return;
-                const curNodes = liveNodesRef.current;
-                const parentOrigin = node.parentId
-                  ? curNodes.find((n) => n.id === node.parentId)?.position
-                  : undefined;
-                const finalX =
-                  snappedPosRef.current?.x ??
-                  (parentOrigin?.x ?? 0) + node.position.x;
-                const finalY =
-                  snappedPosRef.current?.y ??
-                  (parentOrigin?.y ?? 0) + node.position.y;
+                const snappedPos = snappedPosRef.current;
                 snappedPosRef.current = null;
+                if (!snappedPos) return;
                 onUpdateNodePosition(
                   node.id,
-                  Math.round(finalX),
-                  Math.round(finalY)
+                  Math.round(snappedPos.x),
+                  Math.round(snappedPos.y)
                 );
               }}
               onConnect={handleConnect}
