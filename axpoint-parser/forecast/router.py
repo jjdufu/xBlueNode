@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Request
 
+from forecast.engine import run_forecast
 from schemas import ForecastRunRequest, ForecastRunResponse
-from security import SidecarError, validate_tenant_id
+from security import validate_tenant_id
 
 router = APIRouter(prefix="/forecast", tags=["forecast"])
 
@@ -15,11 +18,6 @@ def _header_tenant(request: Request) -> str:
 
 @router.post("/run", response_model=ForecastRunResponse)
 async def post_forecast_run(request: Request, req: ForecastRunRequest) -> ForecastRunResponse:
-    """L28 contract stub for StatsForecast / MAPIE / HierarchicalForecast (Step 47)."""
-    _header_tenant(request)
-    _ = req
-    raise SidecarError(
-        501,
-        "ENGINE_NOT_INSTALLED",
-        "POST /forecast/run contract stub; forecasting engine lands in Step 47",
-    )
+    """Execute StatsForecast / LightGBM-Conformal + HierarchicalForecast MinT reconciliation."""
+    tenant_id = _header_tenant(request)
+    return await asyncio.to_thread(run_forecast, req, tenant_id=tenant_id)

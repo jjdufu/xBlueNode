@@ -1,5 +1,5 @@
 from __future__ import annotations
 
-from ontology.router import router
+from ontology.linkml_bridge import export_ontology, import_ontology
 
-__all__ = ["router"]
+__all__ = ["export_ontology", "import_ontology"]
