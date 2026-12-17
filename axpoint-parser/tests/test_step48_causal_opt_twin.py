@@ -88,6 +88,7 @@ async def test_tigramite_causal_discovery_and_validation(
 ) -> None:
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
 
     tenant_id = "tenant_causal"
     _seed_lake_panel(tmp_path, tenant_id, "lag_panel", _build_lagged_causal_df(160))
@@ -213,6 +214,7 @@ async def test_dowhy_gcm_rca_anomaly_and_distribution_shift(
 ) -> None:
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
 
     rng = np.random.default_rng(777)
     n_base = 120
@@ -310,6 +312,7 @@ async def test_pyagrum_influence_diagram_meu(
 ) -> None:
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
 
     diagram_spec = {
         "chance_nodes": [
@@ -375,6 +378,7 @@ async def test_optimize_solvers_all_kinds_and_infeasible(
 ) -> None:
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
 
     u1 = "11111111-1111-1111-1111-111111111111"
     u2 = "22222222-2222-2222-2222-222222222222"
@@ -837,6 +841,7 @@ async def test_fmu_sandbox_security_and_simulation(
 ) -> None:
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
 
     tenant_id = "tenant_fmu"
     fmu_dir = tmp_path / "tenants" / tenant_id / "fmu"
@@ -966,6 +971,7 @@ async def test_industry_physics_pack_gating_and_engines(
 ) -> None:
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
 
     grid_spec: dict[str, Any] = {
         "buses": [
