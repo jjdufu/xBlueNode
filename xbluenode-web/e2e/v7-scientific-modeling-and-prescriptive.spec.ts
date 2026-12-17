@@ -676,7 +676,7 @@ async function seedV7JourneyFixtures(
     );
 
   // 5. Create temporary xBlueView Map Dashboard bound to our geo-located nodes for H3 rollup
-  const mapDashboardSlug = `v7-geo-h3-${suffix}`;
+  const mapDashboardSlug = `v7-geo-h3-${alnum}`;
   const dashResp = await request.post(
     `${CORE_BASE_URL}/api/xblueview/dashboards`,
     {
