@@ -123,9 +123,13 @@ export function StandardSchemaModal({
     setExporting(true);
     setErrorMsg(null);
     try {
+      const hasWorkingSchema =
+        workingDoc.node_types.length > 0 || workingDoc.edge_types.length > 0;
       const res = await xblueApi.exportOntology(subgraphSlug, {
         format: exportFormat,
-        schema_doc: sanitizeSchemaDocForWire(workingDoc),
+        ...(hasWorkingSchema
+          ? { schema_doc: sanitizeSchemaDocForWire(workingDoc) }
+          : {}),
       });
       setExportRes(res);
     } catch (err) {

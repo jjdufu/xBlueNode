@@ -138,7 +138,9 @@ export function XBlueStudioPage() {
   const canPublish = can("STUDIO_PUBLISH");
 
   const [subgraphs, setSubgraphs] = useState<SubgraphInfo[]>([]);
-  const [activeSubgraph, setActiveSubgraph] = useState<string>("main");
+  const [activeSubgraph, setActiveSubgraph] = useState<string>(
+    () => searchParams.get("subgraph")?.trim() || "main"
+  );
   const [mainDoc, setMainDoc] = useState<SchemaDoc>(EMPTY_DOC);
   const [mainVersion, setMainVersion] = useState<number>(1);
 

@@ -960,7 +960,7 @@ test.describe.serial("Step 52 · Phase 7 Scientific Modeling & Prescriptive Clos
       timeout: 45_000,
     });
     await expect(page.getByTestId("axsim-optimize-status-badge")).toContainText(
-      /最优解|可行解|Optimal|Feasible/
+      /最优|可行|Optimal|Feasible/
     );
     await expect(page.getByTestId("axsim-optimize-verify-badge")).toContainText(
       /前向复核通过|Forward Verified/
@@ -1051,6 +1051,9 @@ test.describe.serial("Step 52 · Phase 7 Scientific Modeling & Prescriptive Clos
       timeout: 20_000,
     });
 
+    await expect(
+      page.locator('button[data-testid="forecast-dataset-select"]')
+    ).toBeVisible({ timeout: 20_000 });
     await chooseSelectOption(
       page,
       "forecast-dataset-select",
