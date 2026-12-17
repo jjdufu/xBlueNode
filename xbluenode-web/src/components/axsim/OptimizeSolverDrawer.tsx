@@ -322,6 +322,7 @@ export function OptimizeSolverDrawer({
       },
       variables: validVars,
       constraints: buildConstraintsPayload(),
+      solver_payload: {},
       time_limit_sec: Math.max(1, timeLimitSec),
       num_workers: Math.max(1, Math.trunc(numWorkers)),
       random_seed: Math.max(0, Math.trunc(randomSeed)),

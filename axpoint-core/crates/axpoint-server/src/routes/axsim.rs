@@ -2686,7 +2686,7 @@ async fn optimize_sandbox_handler(
     headers: axum::http::HeaderMap,
     principal: AuthPrincipal,
     ApiPath(sandbox_id): ApiPath<Uuid>,
-    ApiJson(req): ApiJson<OptimizeSolveRequest>,
+    ApiJson(mut req): ApiJson<OptimizeSolveRequest>,
 ) -> Result<Json<OptimizeSolveResponse>, HttpError> {
     principal.require(Permission::SimRun)?;
     if req.name.trim().is_empty() {
@@ -2694,6 +2694,9 @@ async fn optimize_sandbox_handler(
             "INVALID_ARGUMENT",
             "optimization name must not be empty",
         )));
+    }
+    if req.solver_payload.is_null() {
+        req.solver_payload = serde_json::Value::Object(serde_json::Map::new());
     }
 
     let Some(_sb) = state

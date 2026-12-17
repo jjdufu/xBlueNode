@@ -1363,7 +1363,7 @@ pub struct OptimizeSolveRequest {
     #[serde(default)]
     pub constraints: Vec<SimGoalConstraint>,
     /// Optional solver-specific structured payload (e.g. VRP distance matrix, NMPC horizon dynamics).
-    #[serde(default)]
+    #[serde(default = "default_empty_json_object")]
     pub solver_payload: serde_json::Value,
     /// Solver time limit in seconds (`1..=60`, default `30`).
     #[serde(default = "default_optimize_time_limit_sec")]
@@ -1485,6 +1485,14 @@ pub struct CausalDiscoverRequest {
 
 fn default_main_subgraph() -> String {
     String::from("main")
+}
+
+fn default_empty_json_object() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
+}
+
+fn default_empty_json_array() -> serde_json::Value {
+    serde_json::Value::Array(Vec::new())
 }
 
 fn default_ci_test() -> String {
@@ -1722,10 +1730,10 @@ pub struct RegisterFmuModelRequest {
     /// SHA-256 hex digest of the `.fmu` file.
     pub sha256_hex: String,
     /// Input variable descriptors JSON array.
-    #[serde(default)]
+    #[serde(default = "default_empty_json_array")]
     pub input_vars_json: serde_json::Value,
     /// Output variable descriptors JSON array.
-    #[serde(default)]
+    #[serde(default = "default_empty_json_array")]
     pub output_vars_json: serde_json::Value,
 }
 
