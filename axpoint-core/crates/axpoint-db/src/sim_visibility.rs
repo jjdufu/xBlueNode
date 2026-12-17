@@ -15,6 +15,7 @@ use axpoint_domain::studio::LinkDirection;
 use axpoint_domain::topology::{AxSandboxRecord, AxSimAction, AxSimResult, CreateAxSandboxRequest};
 use axpoint_security::masking::{MaskKeyRing, mask_json_properties};
 use axpoint_security::{is_edge_policy_key, strip_edge_policy_key};
+use chrono::{DateTime, Utc};
 use sqlx::{Postgres, QueryBuilder, Row as _, Transaction};
 use uuid::Uuid;
 
@@ -895,16 +896,73 @@ async fn populate_governed_base_tx(
     ))
 }
 
+async fn mask_cloned_base_nodes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    sandbox_id: Uuid,
+    policy: &PolicyContext,
+    tenant_key: &[u8; 32],
+) -> Result<(), AppError> {
+    if !has_any_property_masks(&policy.node_types) {
+        return Ok(());
+    }
+    let rows = sqlx::query(
+        "SELECT node_id, type_name, properties
+           FROM ax_sim_base_nodes
+          WHERE tenant_id = $1 AND sandbox_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(sandbox_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("load historical base nodes for masking: {err}")))?;
+
+    for row in rows {
+        let node_id: Uuid = row.get("node_id");
+        let type_name: String = row.get("type_name");
+        let Some(spec) = lookup_node_policy(&policy.node_types, &type_name) else {
+            continue;
+        };
+        if spec.property_masks.is_empty() {
+            continue;
+        }
+        let mut props: serde_json::Value = row.get("properties");
+        if let Some(obj) = props.as_object_mut() {
+            mask_json_properties(obj, &spec.property_masks, tenant_key);
+        }
+        let _updated = sqlx::query(
+            "UPDATE ax_sim_base_nodes
+                SET properties = $3
+              WHERE tenant_id = $1 AND sandbox_id = $2 AND node_id = $4",
+        )
+        .bind(tenant_id)
+        .bind(sandbox_id)
+        .bind(props)
+        .bind(node_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|err| {
+            AppError::Database(format!("update masked historical base node failed: {err}"))
+        })?;
+    }
+    Ok(())
+}
+
+struct GovernedCloneParams<'a> {
+    name: &'a str,
+    created_by: Option<Uuid>,
+    scope: &'a SandboxScope,
+    as_of: Option<DateTime<Utc>>,
+    policy: &'a PolicyContext,
+    tenant_key: &'a [u8; 32],
+}
+
 async fn clone_governed_sandbox_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
-    name: &str,
-    created_by: Option<Uuid>,
-    scope: &SandboxScope,
-    policy: &PolicyContext,
-    tenant_key: &[u8; 32],
+    params: &GovernedCloneParams<'_>,
 ) -> Result<(Uuid, i32, i32), AppError> {
-    let scope_json = serde_json::to_value(scope)
+    let scope_json = serde_json::to_value(params.scope)
         .map_err(|err| AppError::bad("INVALID_ARGUMENT", format!("invalid scope: {err}")))?;
     let schema_version: Option<i32> = sqlx::query_scalar(
         "SELECT current_version FROM xb_schema_heads
@@ -914,22 +972,49 @@ async fn clone_governed_sandbox_tx(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|err| AppError::Database(format!("query xb_schema_heads failed: {err}")))?;
+    let base_schema_hash = crate::sim_repo::compute_published_schema_hash_tx(tx, tenant_id).await?;
 
     let sandbox_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO ax_sandboxes (tenant_id, name, scope, status, schema_version, created_by)
-         VALUES ($1, $2, $3, 'CLONING', $4, $5) RETURNING id",
+        "INSERT INTO ax_sandboxes (
+             tenant_id, name, scope, status, schema_version, created_by,
+             as_of_ts, base_schema_version, base_schema_hash
+         )
+         VALUES ($1, $2, $3, 'CLONING', $4, $5, $6, $4, $7) RETURNING id",
     )
     .bind(tenant_id)
-    .bind(name)
+    .bind(params.name)
     .bind(scope_json)
     .bind(schema_version)
-    .bind(created_by)
+    .bind(params.created_by)
+    .bind(params.as_of)
+    .bind(&base_schema_hash)
     .fetch_one(&mut **tx)
     .await
     .map_err(|err| AppError::Database(format!("insert governed ax_sandboxes: {err}")))?;
 
-    let (n_cnt, l_cnt) =
-        populate_governed_base_tx(tx, tenant_id, sandbox_id, scope, policy, tenant_key).await?;
+    let (n_cnt, l_cnt) = if let Some(as_of_ts) = params.as_of {
+        let counts = crate::sim_repo::clone_base_from_history_tx(
+            tx,
+            tenant_id,
+            sandbox_id,
+            params.scope,
+            as_of_ts,
+        )
+        .await?;
+        mask_cloned_base_nodes_tx(tx, tenant_id, sandbox_id, params.policy, params.tenant_key)
+            .await?;
+        counts
+    } else {
+        populate_governed_base_tx(
+            tx,
+            tenant_id,
+            sandbox_id,
+            params.scope,
+            params.policy,
+            params.tenant_key,
+        )
+        .await?
+    };
     Ok((sandbox_id, n_cnt, l_cnt))
 }
 
@@ -1192,19 +1277,24 @@ impl PgStore {
         let (orphaned_node_ids, orphaned_link_ids) =
             query_orphaned_overlay_ids_tx(&mut tx, tenant_id, sandbox_id).await?;
 
+        let fresh_schema_hash =
+            crate::sim_repo::compute_published_schema_hash_tx(&mut tx, tenant_id).await?;
         let sb_row = sqlx::query(
             "UPDATE ax_sandboxes
                 SET base_captured_at = NOW(), schema_version = $2, node_count = $3,
-                    link_count = $4, updated_at = NOW()
+                    link_count = $4, base_schema_version = $2, base_schema_hash = $6,
+                    as_of_ts = NULL, updated_at = NOW()
               WHERE id = $1 AND tenant_id = $5
           RETURNING id, name, status, scope, node_count, link_count, base_captured_at,
-                    schema_version, created_by, actions, sim_result, created_at, updated_at",
+                    schema_version, created_by, actions, sim_result, created_at, updated_at,
+                    as_of_ts, base_schema_hash",
         )
         .bind(sandbox_id)
         .bind(schema_version)
         .bind(node_count)
         .bind(link_count)
         .bind(tenant_id)
+        .bind(&fresh_schema_hash)
         .fetch_one(&mut *tx)
         .await
         .map_err(|err| AppError::Database(format!("update governed ax_sandboxes: {err}")))?;
@@ -1305,23 +1395,24 @@ impl SimVisibilityPort for PgStore {
         let tenant_key = MaskKeyRing::from_env()?.tenant_key(tenant_id);
 
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
-        let (sandbox_id, node_count, link_count) = clone_governed_sandbox_tx(
-            &mut tx,
-            tenant_id,
+        let clone_params = GovernedCloneParams {
             name,
             created_by,
-            &scope,
+            scope: &scope,
+            as_of: req.as_of,
             policy,
-            &tenant_key,
-        )
-        .await?;
+            tenant_key: &tenant_key,
+        };
+        let (sandbox_id, node_count, link_count) =
+            clone_governed_sandbox_tx(&mut tx, tenant_id, &clone_params).await?;
 
         let row = sqlx::query(
             "UPDATE ax_sandboxes
                 SET status = 'READY', node_count = $2, link_count = $3,
                     base_captured_at = NOW(), updated_at = NOW()
               WHERE id = $1 AND tenant_id = $4
-          RETURNING id, name, scope, base_captured_at, schema_version, created_by, created_at, updated_at",
+          RETURNING id, name, scope, base_captured_at, schema_version, created_by, created_at,
+                    updated_at, as_of_ts, base_schema_hash",
         )
         .bind(sandbox_id)
         .bind(node_count)

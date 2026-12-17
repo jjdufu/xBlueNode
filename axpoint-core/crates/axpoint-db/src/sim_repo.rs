@@ -343,7 +343,7 @@ async fn current_main_schema_version_tx(
     .map_err(|err| AppError::Database(format!("query xb_schema_heads failed: {err}")))
 }
 
-async fn compute_published_schema_hash_tx(
+pub(crate) async fn compute_published_schema_hash_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
 ) -> Result<String, AppError> {
@@ -602,7 +602,7 @@ async fn select_historical_scoped_node_ids_tx(
     Ok(node_ids)
 }
 
-async fn clone_base_from_history_tx(
+pub(crate) async fn clone_base_from_history_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
     sandbox_id: Uuid,
