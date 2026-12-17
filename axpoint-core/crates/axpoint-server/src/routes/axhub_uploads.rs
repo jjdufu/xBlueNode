@@ -110,7 +110,13 @@ fn filter_parse_options(raw: &BTreeMap<String, String>) -> BTreeMap<String, Stri
         }
         if matches!(
             key.as_str(),
-            "log_format" | "json_explode" | "ocr" | "record_tag" | "split_by" | "parse_nested_json"
+            "log_format"
+                | "json_explode"
+                | "ocr"
+                | "parser_engine"
+                | "record_tag"
+                | "split_by"
+                | "parse_nested_json"
         ) {
             out.insert(key.clone(), trimmed.to_owned());
         }
@@ -212,7 +218,7 @@ async fn stream_multipart_to_disk(
                     dataset_prefix = Some(sanitize_dataset_prefix(trimmed));
                 }
             }
-            "log_format" | "json_explode" | "ocr" | "record_tag" | "split_by"
+            "log_format" | "json_explode" | "ocr" | "parser_engine" | "record_tag" | "split_by"
             | "parse_nested_json"
                 if !text_val.trim().is_empty() =>
             {
@@ -733,7 +739,13 @@ async fn read_preview_multipart(
         })?;
         if matches!(
             name.as_str(),
-            "log_format" | "json_explode" | "ocr" | "record_tag" | "split_by" | "parse_nested_json"
+            "log_format"
+                | "json_explode"
+                | "ocr"
+                | "parser_engine"
+                | "record_tag"
+                | "split_by"
+                | "parse_nested_json"
         ) && !text_val.trim().is_empty()
         {
             options.insert(name, text_val.trim().to_owned());

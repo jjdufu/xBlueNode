@@ -3809,6 +3809,81 @@ export const xblueApi = {
     requestJson<TypedSdkCodeResponse>(
       `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/sdk/${lang}`
     ),
+  h3Rollup: (body: H3RollupRequest): Promise<H3RollupResponse> =>
+    requestJson<H3RollupResponse>("/api/xblue/geo/h3-rollup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  evalDatalog: (
+    subgraphSlug: string,
+    body: DatalogEvalRequest
+  ): Promise<DatalogEvalResponse> =>
+    requestJson<DatalogEvalResponse>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/datalog-eval`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+  runEr: (
+    body: ErRunRequest,
+    subgraphSlug?: string
+  ): Promise<ErRunRecord> => {
+    const qs =
+      subgraphSlug && subgraphSlug.trim().length > 0
+        ? `?subgraph=${encodeURIComponent(subgraphSlug.trim())}`
+        : "";
+    return requestJson<ErRunRecord>(`/api/xblue/er/run${qs}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  },
+  listErCandidates: (
+    runId: string,
+    limit = 100
+  ): Promise<{ items: ErCandidateRecord[] }> =>
+    requestJson<{ items: ErCandidateRecord[] }>(
+      `/api/xblue/er/runs/${encodeURIComponent(runId)}/candidates?limit=${encodeURIComponent(String(limit))}`
+    ),
+  decideErCandidate: (
+    candidateId: string,
+    body: DecideErCandidateRequest
+  ): Promise<ErCandidateRecord> =>
+    requestJson<ErCandidateRecord>(
+      `/api/xblue/er/candidates/${encodeURIComponent(candidateId)}/decide`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+  exportOntology: (
+    subgraphSlug: string,
+    body: { format?: OntologyExportFormat; schema_doc?: SchemaDoc }
+  ): Promise<OntologyExportResponse> =>
+    requestJson<OntologyExportResponse>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/ontology/export`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+  importOntology: (
+    subgraphSlug: string,
+    body: { format?: OntologyExportFormat; content: string; summary?: string | null }
+  ): Promise<OntologyImportResponse> =>
+    requestJson<OntologyImportResponse>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/ontology/import`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
 };
 
 export interface SchemaImpactItem {
@@ -3994,22 +4069,27 @@ export interface DatalogEvalResponse {
 }
 
 export interface H3RollupRequest {
-  subgraph_slug?: string;
+  subgraph?: string;
   type_name?: string | null;
   resolution?: number;
-  metric_key?: string | null;
+  metric?: string | null;
+  agg?: AggFn | null;
   bbox?: [number, number, number, number] | null;
+  k_ring_center?: string | null;
+  k_ring_radius?: number | null;
 }
 
 export interface H3CellBucket {
   h3_index: string;
-  center: GeoPoint;
+  h3_i64: number;
   node_count: number;
-  metric_sum?: number | null;
-  metric_avg?: number | null;
+  metric_value?: number | null;
+  boundary: Array<[number, number]>;
 }
 
 export interface H3RollupResponse {
   resolution: number;
-  cells: H3CellBucket[];
+  total_nodes: number;
+  buckets: H3CellBucket[];
+  geojson: Record<string, unknown>;
 }

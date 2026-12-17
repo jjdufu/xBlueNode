@@ -801,6 +801,14 @@ export const analyticsApi = {
         ...(limit !== undefined ? { limit } : {}),
       }),
     }),
+
+  runForecast: (payload: ForecastRunRequest) =>
+    jsonPost<ForecastRunResponse>("/api/analytics/forecast/run", payload),
+
+  listForecastRuns: (limit = 50) =>
+    requestJson<ForecastRunRecord[]>(
+      `/api/analytics/forecast/runs?limit=${encodeURIComponent(String(limit))}`
+    ),
 };
 
 export const ScoreModelRecordSchema = z.object({

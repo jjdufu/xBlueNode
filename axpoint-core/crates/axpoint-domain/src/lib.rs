@@ -304,6 +304,9 @@ pub struct IngestResponse {
     pub embedding_model: String,
     /// Embedding vector dimension stored.
     pub embedding_dim: usize,
+    /// Parser engine identifier used for uploaded files (`pymupdf4llm`, `mineru`, `docling`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_used: Option<String>,
 }
 
 /// Summary record for an ingested knowledge document (`hg_docs`).

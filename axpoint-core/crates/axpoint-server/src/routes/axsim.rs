@@ -17,13 +17,14 @@ use axpoint_domain::guard::PolicyContext;
 use axpoint_domain::platform::{AuditRecord, BoxFuture, OutboxEvent, OutboxSubscriber};
 use axpoint_domain::ports::{
     AnalyticsQueryPort as _, CredentialStore as _, DatasetRepository as _, FlowRepository,
-    GraphStorePort, SidecarPort as _, SimExecutionPort, SimRepository, SimVisibilityPort as _,
-    StudioRepository as _,
+    GraphStorePort, OpsRepository as _, SidecarPort as _, SimExecutionPort, SimRepository,
+    SimVisibilityPort as _, StudioRepository as _,
 };
 use axpoint_domain::sim::replay::{
     PanelEntityBar, PanelReplayExecutionOutput, PanelReplaySpec, PanelStepSlice,
     ReplaySlotSnapshot, ReplayStepPoint, execute_replay_sequential,
 };
+use axpoint_domain::sim::sensitivity::analyze_sensitivity_indexed;
 use axpoint_domain::sim::uncertainty::solve_indexed_with_events;
 use axpoint_domain::sim::{
     CausalDiscoverRequest, CausalDiscoverResponse, CausalRcaRequest, CausalRcaResponse,
@@ -32,11 +33,12 @@ use axpoint_domain::sim::{
     CreateDecisionRequest, CreateOverlayLinkRequest, CreateOverlayNodeRequest,
     CreateScenarioRequest, CreateSimReplayRequest, DeadlineDiagnostic, DecisionRecord,
     DecisionStatus, FmuModelRecord, FmuSimulateRequest, FmuSimulateResponse, ImpactListQuery,
-    ImpactRow, IndexedSimGraph, InfluenceDiagramRequest, InfluenceDiagramResponse,
-    OptimizeSolveRequest, OptimizeSolveResponse, PatchOverlayLinkRequest, PatchOverlayNodeRequest,
-    RefreshBaseResponse, RegisterFmuModelRequest, SandboxGraphLink, SandboxGraphNode,
-    SandboxGraphResponse, SandboxScope, ScenarioRecord, ScenarioStatus, ScopePreflightReport,
-    ScopePreflightRequest, SimAskIntent, SimAskRequest, SimAskResponse, SimEventSpec,
+    ImpactRow, IndexedSimGraph, IndustryPhysicsRequest, IndustryPhysicsResponse,
+    InfluenceDiagramRequest, InfluenceDiagramResponse, OptimizeSolveRequest, OptimizeSolveResponse,
+    PatchOverlayLinkRequest, PatchOverlayNodeRequest, RefreshBaseResponse, RegisterFmuModelRequest,
+    SandboxGraphLink, SandboxGraphNode, SandboxGraphResponse, SandboxScope, ScenarioRecord,
+    ScenarioStatus, ScopePreflightReport, ScopePreflightRequest, SensitivityAnalysisRequest,
+    SensitivityAnalysisResponse, SimAskIntent, SimAskRequest, SimAskResponse, SimEventSpec,
     SimGoalConstraint, SimGraph, SimMode, SimOptimizationRecord, SimParams, SimReplayRecord,
     SimReplaySeriesResponse, evaluate_scope_preflight,
 };
@@ -140,6 +142,11 @@ pub(crate) fn router() -> Router<AppState> {
             get(get_replay_handler).delete(delete_replay_handler),
         )
         .route("/axsim/replays/{id}/series", get(get_replay_series_handler))
+        .merge(v7_scientific_router())
+}
+
+fn v7_scientific_router() -> Router<AppState> {
+    Router::new()
         .route(
             "/axsim/sandboxes/{id}/optimize",
             post(optimize_sandbox_handler),
@@ -147,6 +154,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/axsim/sandboxes/{id}/optimizations",
             get(list_optimizations_handler),
+        )
+        .route(
+            "/axsim/sandboxes/{id}/sensitivity",
+            post(sensitivity_sandbox_handler),
         )
         .route("/axsim/causal/discover", post(causal_discover_handler))
         .route("/axsim/causal/rca", post(causal_rca_handler))
@@ -159,6 +170,7 @@ pub(crate) fn router() -> Router<AppState> {
             "/axsim/sandboxes/{id}/fmu-run",
             post(run_fmu_sandbox_handler),
         )
+        .route("/axsim/physics/run", post(run_industry_physics_handler))
 }
 
 #[derive(Debug, Serialize)]
@@ -3244,6 +3256,82 @@ async fn run_fmu_sandbox_handler(
             "model_slug": model.slug,
             "fmi_version": resp.fmi_version,
             "steps": resp.timestamps.len(),
+        }),
+        created_at: chrono::Utc::now(),
+    });
+
+    Ok(Json(resp))
+}
+
+async fn sensitivity_sandbox_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiPath(sandbox_id): ApiPath<Uuid>,
+    ApiJson(req): ApiJson<SensitivityAnalysisRequest>,
+) -> Result<Json<SensitivityAnalysisResponse>, HttpError> {
+    principal.require(Permission::SimRun)?;
+    let Some(_sb) = state
+        .store
+        .get_sandbox(&principal.tenant_id, sandbox_id)
+        .await?
+    else {
+        return Err(HttpError(AppError::NotFound("SANDBOX_NOT_FOUND")));
+    };
+    let policy_ctx = build_sim_policy_ctx(&state, &principal, Some(&headers)).await?;
+    let (graph, _vis) =
+        load_governed_sim_graph(&state.store, &principal.tenant_id, sandbox_id, &policy_ctx)
+            .await?;
+    let indexed = IndexedSimGraph::from_sim_graph(&graph)?;
+    let resp = analyze_sensitivity_indexed(&indexed, &req)?;
+    Ok(Json(resp))
+}
+
+async fn run_industry_physics_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiJson(req): ApiJson<IndustryPhysicsRequest>,
+) -> Result<Json<IndustryPhysicsResponse>, HttpError> {
+    principal.require(Permission::SimRun)?;
+    let pack_id = req.pack_id.trim();
+    if pack_id.is_empty() {
+        return Err(HttpError(AppError::Forbidden("PACK_DISABLED")));
+    }
+    let allowed_env = std::env::var("AXPOINT_ALLOWED_PACKS").ok();
+    if !axpoint_domain::ops::is_pack_allowed_by_env(pack_id, allowed_env.as_deref()) {
+        return Err(HttpError(AppError::Forbidden("PACK_DISABLED")));
+    }
+    let Some(pack_state) = state
+        .store
+        .get_pack_state(&principal.tenant_id, pack_id)
+        .await?
+    else {
+        return Err(HttpError(AppError::Forbidden("PACK_DISABLED")));
+    };
+    if !pack_state.enabled {
+        return Err(HttpError(AppError::Forbidden("PACK_DISABLED")));
+    }
+
+    let resp = state
+        .sidecar
+        .run_industry_physics(&principal.tenant_id, pack_id, &req)
+        .await?;
+
+    let actor_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: actor_id,
+        username: principal.username.clone(),
+        action: AuditAction::FmuSimRun,
+        resource_ref: format!("physics:{pack_id}:{:?}", req.engine_kind),
+        status_code: 200,
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
+        trace_id: crate::telemetry::current_trace_id(),
+        detail_json: serde_json::json!({
+            "pack_id": pack_id,
+            "engine_kind": req.engine_kind,
+            "converged": resp.converged,
         }),
         created_at: chrono::Utc::now(),
     });

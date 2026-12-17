@@ -152,6 +152,7 @@ async fn upload_document_handler(
     principal.require(Permission::DataSync)?;
     let mut file_name = String::from("uploaded.pdf");
     let mut file_bytes: Option<Vec<u8>> = None;
+    let mut parser_engine: Option<String> = None;
 
     while let Some(field) = multipart.next_field().await.map_err(|err| {
         HttpError(AppError::bad(
@@ -177,6 +178,28 @@ async fn upload_document_handler(
                 ))
             })?;
             file_bytes = Some(bytes.to_vec());
+            continue;
+        }
+        if name == "parser_engine" {
+            let raw = field.text().await.map_err(|err| {
+                HttpError(AppError::bad(
+                    "INVALID_ARGUMENT",
+                    format!("invalid parser_engine field: {err}"),
+                ))
+            })?;
+            let normalized = raw.trim().to_ascii_uppercase();
+            if !normalized.is_empty() {
+                if !matches!(
+                    normalized.as_str(),
+                    "AUTO" | "PYMUPDF" | "MINERU" | "DOCLING"
+                ) {
+                    return Err(HttpError(AppError::bad(
+                        "INVALID_ARGUMENT",
+                        format!("unsupported parser_engine '{normalized}'"),
+                    )));
+                }
+                parser_engine = Some(normalized);
+            }
         }
     }
 
@@ -184,7 +207,10 @@ async fn upload_document_handler(
         .ok_or_else(|| HttpError(AppError::bad("INVALID_ARGUMENT", "missing 'file' field")))?;
 
     let part = reqwest::multipart::Part::bytes(raw_bytes).file_name(file_name.clone());
-    let form = reqwest::multipart::Form::new().part("file", part);
+    let mut form = reqwest::multipart::Form::new().part("file", part);
+    if let Some(engine) = parser_engine {
+        form = form.text("parser_engine", engine);
+    }
     let parse_url = format!("{}/parse", state.parser_base_url.trim_end_matches('/'));
     let traceparent = outbound_traceparent();
 
@@ -211,7 +237,7 @@ async fn upload_document_handler(
         .await
         .map_err(|err| HttpError(AppError::Parser(format!("invalid sidecar JSON: {err}"))))?;
 
-    let resp = run_ingest_pipeline(
+    let mut resp = run_ingest_pipeline(
         &state,
         &principal.tenant_id,
         principal.user_id,
@@ -222,6 +248,7 @@ async fn upload_document_handler(
         },
     )
     .await?;
+    resp.engine_used = parsed.engine;
 
     Ok(Json(resp))
 }
@@ -355,6 +382,7 @@ pub(crate) async fn ingest_text_with_deps(
         edge_count: commit_res.edge_count,
         embedding_model: ai.embedding_model_name().to_owned(),
         embedding_dim: embed_dim,
+        engine_used: None,
     })
 }
 

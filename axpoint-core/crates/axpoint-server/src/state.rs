@@ -59,6 +59,8 @@ pub(crate) struct HealthResponse {
 pub(crate) struct ParserSidecarResponse {
     pub(crate) title: String,
     pub(crate) markdown: String,
+    #[serde(default)]
+    pub(crate) engine: Option<String>,
 }
 
 /// Uniform HTTP error wrapper rendering `{error_code, message, trace_id}`.

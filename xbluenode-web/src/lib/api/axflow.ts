@@ -584,6 +584,250 @@ export const FALLBACK_OPERATOR_SPECS: readonly OperatorSpecDto[] = [
       },
     },
   },
+  {
+    kind: "OPTIMIZE_SOLVE",
+    display_name: "方案寻优",
+    description: "调用运筹优化求解器反求最优干预动作，并经前向推演内核复核红线约束",
+    config_schema: {
+      type: "object",
+      required: ["sandbox_id", "spec"],
+      properties: {
+        sandbox_id: {
+          type: "string",
+          title: "沙盘 UUID",
+        },
+        solver_kind: {
+          type: "string",
+          title: "求解策略",
+          enum: [
+            "ORTOOLS_CPSAT",
+            "ORTOOLS_VRP",
+            "HIGHS_MIP",
+            "SCIP_MINLP",
+            "CASADI_NMPC",
+          ],
+          default: "ORTOOLS_CPSAT",
+        },
+        spec: {
+          type: "object",
+          title: "求解规格 (JSON)",
+          default: {},
+        },
+      },
+    },
+  },
+  {
+    kind: "CAUSAL_RCA",
+    display_name: "根因定位",
+    description: "基于因果拓扑执行反事实异常归因或分布漂移定位",
+    config_schema: {
+      type: "object",
+      required: ["target_node"],
+      properties: {
+        subgraph_slug: {
+          type: "string",
+          title: "子图标识",
+          default: "main",
+        },
+        run_kind: {
+          type: "string",
+          title: "分析模式",
+          enum: [
+            "RCA_ANOMALY",
+            "RCA_DISTRIBUTION_SHIFT",
+            "DISCOVERY_PCMCI",
+            "DISCOVERY_LPCMCI",
+            "INFLUENCE_MEU",
+          ],
+          default: "RCA_ANOMALY",
+        },
+        target_node: {
+          type: "string",
+          title: "目标异常指标",
+        },
+        lake_table: {
+          type: "string",
+          title: "湖表名称",
+        },
+        dag_edges: {
+          type: "array",
+          title: "因果边列表 (JSON)",
+          default: [],
+        },
+        random_seed: {
+          type: "integer",
+          title: "随机种子",
+          default: 42,
+        },
+      },
+    },
+  },
+  {
+    kind: "ENTITY_RESOLVE",
+    display_name: "实体对齐",
+    description: "基于概率记录链接生成实体合并与桥接候选集",
+    config_schema: {
+      type: "object",
+      required: ["left_lake_table", "id_column"],
+      properties: {
+        subgraph_slug: {
+          type: "string",
+          title: "子图标识",
+          default: "main",
+        },
+        mode: {
+          type: "string",
+          title: "对齐模式",
+          enum: ["DEDUPE", "LINK"],
+          default: "DEDUPE",
+        },
+        left_lake_table: {
+          type: "string",
+          title: "左源湖表",
+        },
+        right_lake_table: {
+          type: "string",
+          title: "右源湖表",
+        },
+        id_column: {
+          type: "string",
+          title: "主键列名",
+          default: "id",
+        },
+        blocking_rules: {
+          type: "array",
+          title: "阻塞规则 (JSON)",
+          default: [],
+        },
+        comparisons: {
+          type: "array",
+          title: "字段比较规则 (JSON)",
+          default: [],
+        },
+        match_threshold: {
+          type: "number",
+          title: "审核阈值",
+          default: 0.7,
+        },
+        auto_merge_threshold: {
+          type: "number",
+          title: "自动合并阈值",
+          default: 0.95,
+        },
+      },
+    },
+  },
+  {
+    kind: "FORECAST_SERIES",
+    display_name: "时序预测",
+    description: "执行带共形区间、防泄漏间隔与层级协调的时序预测",
+    config_schema: {
+      type: "object",
+      required: ["dataset_name", "horizon_steps"],
+      properties: {
+        dataset_name: {
+          type: "string",
+          title: "数据集名称",
+        },
+        time_col: {
+          type: "string",
+          title: "时间列",
+          default: "ts",
+        },
+        entity_col: {
+          type: "string",
+          title: "实体列",
+          default: "entity_id",
+        },
+        value_col: {
+          type: "string",
+          title: "数值列",
+          default: "value",
+        },
+        model_kind: {
+          type: "string",
+          title: "预测模型",
+          enum: [
+            "AUTO_ARIMA",
+            "AUTO_ETS",
+            "AUTO_THETA",
+            "SEASONAL_NAIVE",
+            "LIGHTGBM_CONFORMAL",
+          ],
+          default: "AUTO_ETS",
+        },
+        reconciliation: {
+          type: "string",
+          title: "层级协调策略",
+          enum: ["NONE", "BOTTOM_UP", "TOP_DOWN", "MINT_SHRINK"],
+          default: "NONE",
+        },
+        horizon_steps: {
+          type: "integer",
+          title: "预测步长",
+          default: 7,
+          minimum: 1,
+          maximum: 365,
+        },
+        embargo_steps: {
+          type: "integer",
+          title: "隔离步长",
+          default: 7,
+          minimum: 0,
+          maximum: 730,
+        },
+        conformal_alpha: {
+          type: "number",
+          title: "显著性水平",
+          default: 0.1,
+        },
+        output_dataset: {
+          type: "string",
+          title: "输出数据集",
+        },
+      },
+    },
+  },
+  {
+    kind: "FMU_CO_SIM",
+    display_name: "物理仿真",
+    description: "校验 FMI 模型资产并执行多物理场协同仿真",
+    config_schema: {
+      type: "object",
+      required: ["model_slug", "stop_time", "step_size"],
+      properties: {
+        subgraph_slug: {
+          type: "string",
+          title: "子图标识",
+          default: "main",
+        },
+        model_slug: {
+          type: "string",
+          title: "模型标识",
+        },
+        start_time: {
+          type: "number",
+          title: "起始时间",
+          default: 0,
+        },
+        stop_time: {
+          type: "number",
+          title: "结束时间",
+          default: 10,
+        },
+        step_size: {
+          type: "number",
+          title: "仿真步长",
+          default: 0.5,
+        },
+        output_vars: {
+          type: "array",
+          title: "输出变量 (JSON)",
+          default: [],
+        },
+      },
+    },
+  },
 ];
 
 // ============================================================================
@@ -601,6 +845,13 @@ const CANONICAL_OPERATORS: readonly FlowOperator[] = [
   "ACTION_EMIT",
   "HTTP_CALL",
   "AGENT_TASK",
+  "TABULAR_SCORE",
+  "PANEL_REPLAY",
+  "OPTIMIZE_SOLVE",
+  "CAUSAL_RCA",
+  "ENTITY_RESOLVE",
+  "FORECAST_SERIES",
+  "FMU_CO_SIM",
 ];
 
 const CANONICAL_TRIGGERS: readonly TriggerType[] = [

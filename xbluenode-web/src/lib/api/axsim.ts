@@ -949,6 +949,95 @@ export const axsimApi = {
     );
     return SimReplaySeriesResponseSchema.parse(raw);
   },
+
+  optimizeSandbox: (sandboxId: string, req: OptimizeSolveRequest) =>
+    requestJson<OptimizeSolveResponse>(
+      `/api/axsim/sandboxes/${encodeURIComponent(sandboxId)}/optimize`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(req),
+      }
+    ),
+
+  listOptimizations: (sandboxId: string, limit = 50) =>
+    requestJson<{ items: SimOptimizationRecord[] }>(
+      `/api/axsim/sandboxes/${encodeURIComponent(sandboxId)}/optimizations?limit=${encodeURIComponent(String(limit))}`
+    ),
+
+  runSensitivity: (sandboxId: string, req: SensitivityAnalysisRequest) =>
+    requestJson<SensitivityAnalysisResponse>(
+      `/api/axsim/sandboxes/${encodeURIComponent(sandboxId)}/sensitivity`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(req),
+      }
+    ),
+
+  causalDiscover: (req: CausalDiscoverRequest) =>
+    requestJson<CausalDiscoverResponse>("/api/axsim/causal/discover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    }),
+
+  causalRca: (req: CausalRcaRequest) =>
+    requestJson<CausalRcaResponse>("/api/axsim/causal/rca", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    }),
+
+  causalInfluence: (req: InfluenceDiagramRequest) =>
+    requestJson<InfluenceDiagramResponse>("/api/axsim/causal/influence", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    }),
+
+  listFmuModels: (subgraphSlug?: string) => {
+    const qs =
+      subgraphSlug && subgraphSlug.trim().length > 0
+        ? `?subgraph=${encodeURIComponent(subgraphSlug.trim())}`
+        : "";
+    return requestJson<{ items: FmuModelRecord[] }>(
+      `/api/axsim/fmu/models${qs}`
+    );
+  },
+
+  registerFmuModel: (req: RegisterFmuModelRequest) =>
+    requestJson<FmuModelRecord>("/api/axsim/fmu/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    }),
+
+  runFmuSandbox: (
+    sandboxId: string,
+    req: FmuSimulateRequest,
+    subgraphSlug?: string
+  ) => {
+    const qs =
+      subgraphSlug && subgraphSlug.trim().length > 0
+        ? `?subgraph=${encodeURIComponent(subgraphSlug.trim())}`
+        : "";
+    return requestJson<FmuSimulateResponse>(
+      `/api/axsim/sandboxes/${encodeURIComponent(sandboxId)}/fmu-run${qs}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(req),
+      }
+    );
+  },
+
+  runIndustryPhysics: (req: IndustryPhysicsRequest) =>
+    requestJson<IndustryPhysicsResponse>("/api/axsim/physics/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    }),
 };
 
 export function listPanelReplays(params?: {
