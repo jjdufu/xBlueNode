@@ -2775,6 +2775,28 @@ async fn optimize_sandbox_handler(
     Ok(Json(resp))
 }
 
+fn build_optimization_verify_params(
+    req: &OptimizeSolveRequest,
+    proposed_actions: &[AxSimAction],
+) -> SimParams {
+    let mut params = SimParams::default();
+    let max_at_step = proposed_actions
+        .iter()
+        .map(|a| a.at_step)
+        .max()
+        .unwrap_or(0);
+    if !req.constraints.is_empty() || max_at_step > 0 {
+        params.mode = SimMode::Stepped;
+        if max_at_step > 0 {
+            params.horizon_steps = params
+                .horizon_steps
+                .max(max_at_step)
+                .min(axpoint_domain::sim::stepped::MAX_HORIZON_STEPS);
+        }
+    }
+    params
+}
+
 fn verify_optimization_forward_kernel(
     indexed: &IndexedSimGraph,
     req: &OptimizeSolveRequest,
@@ -2790,12 +2812,7 @@ fn verify_optimization_forward_kernel(
         return Ok(None);
     }
 
-    let mut verify_params = SimParams::default();
-    if req.constraints.is_empty() && !resp.proposed_actions.iter().any(|a| a.at_step > 0) {
-        verify_params.mode = SimMode::Steady;
-    } else {
-        verify_params.mode = SimMode::Stepped;
-    }
+    let verify_params = build_optimization_verify_params(req, &resp.proposed_actions);
     let forward = solve_indexed_with_events(
         indexed,
         &resp.proposed_actions,
@@ -2834,10 +2851,7 @@ async fn instantiate_proposed_optimization_scenario(
     let Some(result) = forward_out else {
         return Ok(None);
     };
-    let mut params = SimParams::default();
-    if !req.constraints.is_empty() || resp.proposed_actions.iter().any(|a| a.at_step > 0) {
-        params.mode = SimMode::Stepped;
-    }
+    let params = build_optimization_verify_params(req, &resp.proposed_actions);
     let actor_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
     let created = store
         .create_scenario_record(

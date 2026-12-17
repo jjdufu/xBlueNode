@@ -194,7 +194,12 @@ def parse_preview(
     )
 
 
-def parse_bytes_to_markdown(filename: str, content: bytes) -> tuple[str, str, str]:
+def parse_bytes_to_markdown(
+    filename: str,
+    content: bytes,
+    *,
+    parser_engine: str | None = None,
+) -> tuple[str, str, str]:
     """Convert uploaded file bytes into (title, markdown, engine_used) without staging Parquet."""
     path = Path(filename or "document.txt")
     suffix = path.suffix.lower()
@@ -207,13 +212,17 @@ def parse_bytes_to_markdown(filename: str, content: bytes) -> tuple[str, str, st
         text = content.decode("utf-8", errors="replace").strip()
         return title, text, "plain-utf8"
 
+    options: dict[str, str] = {}
+    if parser_engine is not None and parser_engine.strip():
+        options["parser_engine"] = parser_engine.strip()
+
     with tempfile.TemporaryDirectory() as tmp_str:
         ctx = ParseContext(
             tenant_id="default",
             parse_id=str(uuid.uuid4()),
             staging_dir=Path(tmp_str),
             filename=filename or "document.txt",
-            options={},
+            options=options,
             timezone="Asia/Shanghai",
             write_staging=False,
         )

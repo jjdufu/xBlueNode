@@ -228,11 +228,14 @@ async def parse_document(
     file: Annotated[UploadFile, File(...)],
     parser_engine: Annotated[str | None, Form()] = None,
 ) -> ParseResponse:
-    _ = parser_engine
     raw = await read_limited(file)
     if not raw:
         raise SidecarError(400, "INVALID_ARGUMENT", "Uploaded file is empty")
-    title, markdown, engine = parse_bytes_to_markdown(file.filename or "document.txt", raw)
+    title, markdown, engine = parse_bytes_to_markdown(
+        file.filename or "document.txt",
+        raw,
+        parser_engine=parser_engine,
+    )
     return ParseResponse(title=title, markdown=markdown, engine=engine)
 
 

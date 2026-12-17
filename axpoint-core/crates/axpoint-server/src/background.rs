@@ -537,21 +537,24 @@ fn build_flow_engine(state: &crate::state::AppState) -> Arc<axpoint_flow::FlowEn
         Arc::new(crate::routes::axsim::ServerSimPort {
             store: state.store.clone(),
         });
-    let operators = Arc::new(axpoint_flow::build_step10_operator_registry(
-        axpoint_flow::Step10OperatorDeps {
-            step09: axpoint_flow::Step09OperatorDeps {
-                step07: axpoint_flow::Step07OperatorDeps {
-                    store: Arc::clone(&store_arc),
-                    analytics: Arc::clone(&state_arc),
-                    sql_materializer: Some(Arc::clone(&state_arc)),
-                    ai: ai_arc,
-                    lake: Arc::clone(&state.analytics_pool),
-                    url_guard,
-                    cred_unsealer: Some(state_arc),
+    let operators = Arc::new(axpoint_flow::build_step50_operator_registry(
+        axpoint_flow::Step50OperatorDeps {
+            step10: axpoint_flow::Step10OperatorDeps {
+                step09: axpoint_flow::Step09OperatorDeps {
+                    step07: axpoint_flow::Step07OperatorDeps {
+                        store: Arc::clone(&store_arc),
+                        analytics: Arc::clone(&state_arc),
+                        sql_materializer: Some(Arc::clone(&state_arc)),
+                        ai: ai_arc,
+                        lake: Arc::clone(&state.analytics_pool),
+                        url_guard,
+                        cred_unsealer: Some(state_arc),
+                    },
+                    agent_task,
                 },
-                agent_task,
+                sim_port,
             },
-            sim_port,
+            sidecar: Arc::clone(&state.sidecar),
         },
     ));
     Arc::new(axpoint_flow::FlowEngine::new(

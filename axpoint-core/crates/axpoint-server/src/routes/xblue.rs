@@ -2998,19 +2998,44 @@ async fn run_algorithm_handler(
     principal.enforce_no_prod_mutation()?;
     principal.require(Permission::DataRead)?;
     let algo = GraphAlgo::from_str(algo_raw.trim())?;
-    let mut resp = state
-        .store
-        .run_algorithm(&principal.tenant_id, algo, req)
-        .await?;
     let client_ip = crate::routes::auth::extract_client_ip(&headers);
-    let policy = axpoint_server::policy::build_policy_context_for_store(
+    let target_slug = req
+        .subgraph
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
+    if target_slug != "main" {
+        let _ = axpoint_server::policy::authorize_resource_for_store(
+            &state.store,
+            &state.cedar,
+            &principal,
+            Permission::DataRead,
+            axpoint_domain::guard::GrantResourceKind::Subgraph,
+            target_slug,
+            &client_ip,
+        )
+        .await?;
+    }
+    let policy = axpoint_server::policy::build_policy_context_for_subgraph(
         &state.store,
         &state.cedar,
         &principal,
+        target_slug,
         false,
         &client_ip,
     )
     .await?;
+    let mut resp = state
+        .store
+        .run_algorithm_routed(
+            &principal.tenant_id,
+            algo,
+            req,
+            Some(&policy),
+            Some(state.sidecar.as_ref()),
+        )
+        .await?;
     if !policy.bypass_row_policies && !policy.node_types.is_empty() && !resp.top.is_empty() {
         let ids: Vec<Uuid> = resp.top.iter().map(|e| e.node_id).collect();
         let visible = state

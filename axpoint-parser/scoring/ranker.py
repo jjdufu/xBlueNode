@@ -24,6 +24,11 @@ from lake.catalog import (
 )
 from lake.writer import _table_exists, _write_df_to_ducklake
 from schemas import ColumnProfile
+from scoring.conformal import (
+    conformalize_point_forecasts,
+    enforce_embargo_constraint,
+    validate_conformal_alpha,
+)
 from scoring.regime import classify_discrete_regimes
 from scoring.scorecard import evaluate_composite_scorecard
 from scoring.specs import (
@@ -601,6 +606,158 @@ def predict_booster_with_shap(
     )
 
 
+def _apply_optional_conformal_calibration(
+    raw_df: pl.DataFrame,
+    work_df: pl.DataFrame,
+    req: SidecarScoreEvaluateRequest,
+    *,
+    time_col: str,
+    entity_col: str,
+    has_booster: bool,
+) -> tuple[pl.DataFrame, float | None]:
+    """Attach MAPIE conformal bounds (`pred_lower`, `pred_upper`) when calibration data exists."""
+    if req.conformal_alpha is None:
+        return work_df, None
+
+    alpha = validate_conformal_alpha(req.conformal_alpha)
+    ranker_raw = req.spec_json.get("ranker")
+    ranker_dict: dict[str, Any] = ranker_raw if isinstance(ranker_raw, dict) else {}
+
+    raw_horizon = req.spec_json.get("horizon_steps", ranker_dict.get("horizon_steps", 1))
+    raw_embargo = req.spec_json.get("embargo_steps", ranker_dict.get("embargo_steps"))
+    horizon_steps = int(raw_horizon) if raw_horizon is not None else 1
+    embargo_steps = int(raw_embargo) if raw_embargo is not None else horizon_steps
+    enforce_embargo_constraint(
+        embargo_steps=embargo_steps,
+        horizon_steps=horizon_steps,
+        context="scoring conformal calibration",
+    )
+
+    if work_df.height == 0:
+        return work_df, None
+
+    point_col = "ranker_pred" if has_booster else "rank_score"
+    y_pred_all = np.asarray(
+        work_df[point_col].cast(pl.Float64, strict=False).to_numpy(),
+        dtype=np.float64,
+    )
+
+    cal_y_true_raw = req.spec_json.get(
+        "calibration_y_true", ranker_dict.get("calibration_y_true")
+    )
+    cal_y_pred_raw = req.spec_json.get(
+        "calibration_y_pred", ranker_dict.get("calibration_y_pred")
+    )
+    if cal_y_true_raw is not None and cal_y_pred_raw is not None:
+        y_cal_true = np.asarray(cal_y_true_raw, dtype=np.float64).reshape(-1)
+        y_cal_pred = np.asarray(cal_y_pred_raw, dtype=np.float64).reshape(-1)
+        if y_cal_true.shape[0] != y_cal_pred.shape[0]:
+            raise SidecarError(
+                400,
+                "INVALID_ARGUMENT",
+                "calibration_y_true and calibration_y_pred must have equal length",
+            )
+        if not np.all(np.isfinite(y_pred_all)):
+            raise SidecarError(
+                422,
+                "INVALID_ARGUMENT",
+                "point predictions contain non-finite values during conformal calibration",
+            )
+        conf_res = conformalize_point_forecasts(
+            y_cal_true=y_cal_true,
+            y_cal_pred=y_cal_pred,
+            y_test_pred=y_pred_all,
+            y_test_true=None,
+            alpha=alpha,
+            horizon_steps=horizon_steps,
+            embargo_steps=embargo_steps,
+        )
+        updated_df = work_df.with_columns(
+            [
+                pl.Series("pred_lower", conf_res.pred_lower, dtype=pl.Float64),
+                pl.Series("pred_upper", conf_res.pred_upper, dtype=pl.Float64),
+            ]
+        )
+        return updated_df, conf_res.empirical_coverage
+
+    raw_label_col = req.spec_json.get("label_col", ranker_dict.get("label_col"))
+    if isinstance(raw_label_col, str) and raw_label_col.strip():
+        valid_label_col = validate_scoring_ident(raw_label_col, field_name="label_col")
+        if valid_label_col in raw_df.schema:
+            y_true_all = np.asarray(
+                raw_df[valid_label_col].cast(pl.Float64, strict=False).to_numpy(),
+                dtype=np.float64,
+            )
+            finite_mask = np.isfinite(y_true_all) & np.isfinite(y_pred_all)
+            min_cal = max(3, int(math.floor(1.0 / min(alpha, 1.0 - alpha))) + 1)
+            if int(np.sum(finite_mask)) >= min_cal and np.all(np.isfinite(y_pred_all)):
+                order_cols = [time_col]
+                if entity_col in raw_df.schema:
+                    order_cols.append(entity_col)
+                idx_df = (
+                    raw_df.select([c for c in order_cols if c in raw_df.schema])
+                    .with_columns(pl.Series("__row_idx", np.arange(raw_df.height, dtype=np.int64)))
+                    .filter(pl.Series(finite_mask))
+                    .sort([c for c in order_cols if c in raw_df.schema])
+                )
+                ordered_idx: np.ndarray = idx_df["__row_idx"].to_numpy()
+                cal_idx: np.ndarray = ordered_idx
+                holdout_idx: np.ndarray = np.zeros(0, dtype=np.int64)
+
+                if time_col in idx_df.schema:
+                    steps = idx_df[time_col].unique(maintain_order=True).to_list()
+                    if len(steps) >= embargo_steps + 3:
+                        step_to_pos = {s: i for i, s in enumerate(steps)}
+                        step_vals = idx_df[time_col].to_list()
+                        cutoff_pos: int | None = None
+                        for cand_pos in range(len(steps) - embargo_steps - 1):
+                            cnt = sum(1 for s in step_vals if step_to_pos[s] <= cand_pos)
+                            if cnt >= min_cal:
+                                cutoff_pos = cand_pos
+                                break
+                        if cutoff_pos is not None:
+                            holdout_start = cutoff_pos + embargo_steps + 1
+                            cal_mask = np.array(
+                                [step_to_pos[s] <= cutoff_pos for s in step_vals], dtype=bool
+                            )
+                            hold_mask = np.array(
+                                [step_to_pos[s] >= holdout_start for s in step_vals], dtype=bool
+                            )
+                            if int(np.sum(cal_mask)) >= min_cal and int(np.sum(hold_mask)) >= 1:
+                                cal_idx = ordered_idx[cal_mask]
+                                holdout_idx = ordered_idx[hold_mask]
+
+                if holdout_idx.size == 0 and ordered_idx.size >= min_cal + 1:
+                    split_at = max(min_cal, ordered_idx.size // 2)
+                    cal_idx = ordered_idx[:split_at]
+                    holdout_idx = ordered_idx[split_at:]
+
+                conf_res = conformalize_point_forecasts(
+                    y_cal_true=y_true_all[cal_idx],
+                    y_cal_pred=y_pred_all[cal_idx],
+                    y_test_pred=y_pred_all,
+                    y_test_true=None,
+                    alpha=alpha,
+                    horizon_steps=horizon_steps,
+                    embargo_steps=embargo_steps,
+                )
+                emp_cov = conf_res.empirical_coverage
+                if holdout_idx.size > 0:
+                    covered = (y_true_all[holdout_idx] >= conf_res.pred_lower[holdout_idx]) & (
+                        y_true_all[holdout_idx] <= conf_res.pred_upper[holdout_idx]
+                    )
+                    emp_cov = float(np.mean(covered))
+                updated_df = work_df.with_columns(
+                    [
+                        pl.Series("pred_lower", conf_res.pred_lower, dtype=pl.Float64),
+                        pl.Series("pred_upper", conf_res.pred_upper, dtype=pl.Float64),
+                    ]
+                )
+                return updated_df, emp_cov
+
+    return work_df, None
+
+
 def evaluate_tabular_score(
     req: SidecarScoreEvaluateRequest,
     *,
@@ -761,6 +918,15 @@ def evaluate_tabular_score(
             ]
         )
 
+    work_df, empirical_coverage = _apply_optional_conformal_calibration(
+        raw_df,
+        work_df,
+        req,
+        time_col=time_col,
+        entity_col=entity_col,
+        has_booster=booster_res is not None,
+    )
+
     latest_regime: str | None = None
     latest_margin: float | None = None
     regime_schema: list[ColumnProfile] = []
@@ -841,4 +1007,5 @@ def evaluate_tabular_score(
         snapshot_id=out_sync.snapshot_id,
         schema=out_sync.columns_schema,
         regime_schema=regime_schema,
+        empirical_coverage=empirical_coverage,
     )

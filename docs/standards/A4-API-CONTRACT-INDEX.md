@@ -76,6 +76,9 @@
 | `POST /graphql`、`GET /graphql/sdl` | `DATA_READ` | §05.6、§05.7 |
 | `POST /expr/validate`、`POST /expr/evaluate`、`POST /aggregate/recompute`、`GET /nodes/{id}/explain/{metric}` | `STUDIO_EDIT` / `DATA_READ` | [06](../../plans/completed/v1-foundation-step00-14/06-STEP05-06-XBLUESTUDIO-MODELING-AND-ROLLUP.md) §06.6 |
 | `GET /knowledge/node-candidates`、`POST /knowledge/node-candidates/{entity_id}/accept` | `STUDIO_EDIT` | 同上 |
+| `POST /geo/h3-rollup`、`POST /subgraphs/{slug}/datalog-eval` | `DATA_READ` | [04-STEP50](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/graph-science-and-workbench/04-STEP50-RUST-QMC-H3-DATALOG-AND-PRESCRIPTIVE-CORE.md) §50.0 |
+| `POST /er/run`、`GET /er/runs/{id}/candidates`、`POST /er/candidates/{id}/decide` | `STUDIO_EDIT` / `DATA_READ` | [01-STEP47](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/01-STEP47-PARSER-SPLINK-ER-LINKML-AND-FORECAST.md) §47.0、[04-STEP50](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/graph-science-and-workbench/04-STEP50-RUST-QMC-H3-DATALOG-AND-PRESCRIPTIVE-CORE.md) §50.0 |
+| `POST /subgraphs/{slug}/ontology/export`、`POST /subgraphs/{slug}/ontology/import` | `DATA_READ` / `STUDIO_EDIT` | [01-STEP47](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/01-STEP47-PARSER-SPLINK-ER-LINKML-AND-FORECAST.md) §47.0、[04-STEP50](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/graph-science-and-workbench/04-STEP50-RUST-QMC-H3-DATALOG-AND-PRESCRIPTIVE-CORE.md) §50.0 |
 
 ## 5. AxAnalytics（`/api/analytics`）
 
@@ -91,6 +94,7 @@
 | `POST /ask`（可选 `context`，见 [10](../../plans/completed/v1-foundation-step00-14/10-STEP11-12-XBLUEVIEW-TWIN-DASHBOARD-EXPORT.md) §11.6）、`POST /ask/{turn_id}/feedback`、`GET /ask/sessions/{session_id}` | `DATA_READ` | §04.6、[02-STEP16](../../plans/completed/v2-ux-and-grounded-ai-step15-22/grounded-ai/02-STEP16-ONTOLOGY-GROUNDED-ASK-AND-CITATION-GUARD.md) §16.2 |
 | `POST /grounding-eval/run`、`GET /grounding-eval/runs` | `GUARD_ADMIN` \| `OPS_ADMIN` / `DATA_READ` | [02-STEP16](../../plans/completed/v2-ux-and-grounded-ai-step15-22/grounded-ai/02-STEP16-ONTOLOGY-GROUNDED-ASK-AND-CITATION-GUARD.md) §16.5 |
 | `GET /score-models`、`POST /score-models`、`GET /score-models/{id}`、`POST /score-models/{id}/promote` | `DATA_READ` / `DATA_ADMIN` | [02-STEP37](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.0、§37.1 |
+| `POST /forecast/run`、`GET /forecast/runs` | `DATA_READ` | [01-STEP47](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/01-STEP47-PARSER-SPLINK-ER-LINKML-AND-FORECAST.md) §47.0、[04-STEP50](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/graph-science-and-workbench/04-STEP50-RUST-QMC-H3-DATALOG-AND-PRESCRIPTIVE-CORE.md) §50.0 |
 | `POST /transform/draft`、`PATCH /transform/{id}`、`POST /transform/{id}/apply`、`POST /transform/{id}/discard` | `DATA_SYNC` | §04.7 |
 | `GET /data-apis`、`POST /data-apis`、`GET /data-apis/{id}`、`PATCH /data-apis/{id}`、`DELETE /data-apis/{id}`、`POST /data-apis/{id}/test`、`GET /data-apis/{id}/calls` | `DATA_READ` / `DATA_SYNC` | [API_CONTRACT.md](../API_CONTRACT.md) §1 |
 | `GET /api/data-api/{tenant_id}/{slug}`、`POST /api/data-api/{tenant_id}/{slug}`、`GET /api/data-api/{tenant_id}/{slug}/openapi` | `DATA_READ` | [API_CONTRACT.md](../API_CONTRACT.md) §1 |
@@ -149,6 +153,9 @@
 | `POST /ask` | `SIM_RUN` | §10.7.3 |
 | `POST /scenarios/{id}/decisions`、`GET /decisions/{id}`、`POST /decisions/{id}/rebase` | `SIM_RUN`（审批需 `SIM_APPLY`） | §10.8 |
 | `GET /replays`、`POST /replays`、`GET /replays/{id}`、`DELETE /replays/{id}`、`GET /replays/{id}/series` | `DATA_READ` / `SIM_RUN` | [01-STEP36](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/01-STEP36-PANEL-REPLAY-KERNEL-AND-ASOF-GUARD.md) §36.2、[03-STEP38](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/03-STEP38-PACK-RUNTIME-GOVERNANCE-AND-FLOW-OPS.md) §38.0 |
+| `POST /sandboxes/{id}/optimize`、`GET /sandboxes/{id}/optimizations` | `SIM_RUN` / `DATA_READ` | [02-STEP48](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/02-STEP48-CAUSAL-DISCOVERY-OPTIMIZATION-AND-PHYSICS-TWIN.md) §48.0、[04-STEP50](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/graph-science-and-workbench/04-STEP50-RUST-QMC-H3-DATALOG-AND-PRESCRIPTIVE-CORE.md) §50.0 |
+| `POST /causal/discover`、`POST /causal/rca`、`POST /causal/influence` | `STUDIO_EDIT` / `SIM_RUN` | [02-STEP48](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/02-STEP48-CAUSAL-DISCOVERY-OPTIMIZATION-AND-PHYSICS-TWIN.md) §48.0、[04-STEP50](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/graph-science-and-workbench/04-STEP50-RUST-QMC-H3-DATALOG-AND-PRESCRIPTIVE-CORE.md) §50.0 |
+| `GET /fmu/models`、`POST /fmu/models`、`POST /sandboxes/{id}/fmu-run` | `DATA_READ` / `SIM_RUN` | [02-STEP48](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/02-STEP48-CAUSAL-DISCOVERY-OPTIMIZATION-AND-PHYSICS-TWIN.md) §48.0、[04-STEP50](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/graph-science-and-workbench/04-STEP50-RUST-QMC-H3-DATALOG-AND-PRESCRIPTIVE-CORE.md) §50.0 |
 
 ## 9. xBlueView（`/api/xblueview`）
 
