@@ -120,7 +120,10 @@ async function prepareLivePage(
     ({ token, initLocale }) => {
       sessionStorage.setItem("axpoint_pat_token", token);
       sessionStorage.removeItem("axpoint_logged_out");
-      localStorage.setItem("axpoint_locale", initLocale);
+      if (!sessionStorage.getItem("__pw_locale_initialized")) {
+        localStorage.setItem("axpoint_locale", initLocale);
+        sessionStorage.setItem("__pw_locale_initialized", "1");
+      }
     },
     { token: AUTH_TOKEN, initLocale: locale }
   );
