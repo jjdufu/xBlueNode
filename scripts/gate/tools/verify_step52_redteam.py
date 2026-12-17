@@ -1325,7 +1325,7 @@ def verify_rt52_03_duckpgq_cte_security_equivalence(
                     {
                         "name": "Company",
                         "display_name": "Company",
-                        "title_template": "{title}",
+                        "title_template": "{node_key}",
                         "properties": [
                             {
                                 "name": "revenue",
