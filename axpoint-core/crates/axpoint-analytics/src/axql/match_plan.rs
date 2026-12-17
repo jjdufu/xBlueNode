@@ -1567,8 +1567,8 @@ pub fn build_duckpgq_csr_plan(
     };
     let quant = format!("{{{},{}}}", hop.min_hops, hop.max_hops);
     let edge_pat = match hop.direction {
-        LinkDirection::Out => format!("-[\"__e\":\"__axpgq_edges\"]{quant}->"),
-        LinkDirection::In => format!("<-[\"__e\":\"__axpgq_edges\"]{quant}-"),
+        LinkDirection::Out => format!("-[\"__e\":\"__axpgq_edges\"]->{quant}"),
+        LinkDirection::In => format!("<-[\"__e\":\"__axpgq_edges\"]-{quant}"),
     };
     let base_cte_sql = format!(
         "\"__axql_base\" AS (\

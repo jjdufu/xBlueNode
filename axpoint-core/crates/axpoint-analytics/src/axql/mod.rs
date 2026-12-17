@@ -388,7 +388,8 @@ pub async fn execute_compiled_axql(
                 });
             }
             Err(AppError::Timeout(code)) => return Err(AppError::Timeout(code)),
-            Err(_) => {
+            Err(err) => {
+                tracing::warn!(error = %err, "duckpgq CSR execution failed; falling back to DuckDB CTE");
                 artifact.plan.execution_backend = AxqlExecutionBackend::DuckdbCte;
                 artifact.plan.compiled_sql.clone_from(&artifact.guarded.sql);
             }
