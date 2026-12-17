@@ -650,13 +650,13 @@ async function seedV7JourneyFixtures(
             target_node_id: essA.id,
             metric_key: "supply_mw",
             mode: "RATIO",
-            delta_ratio: 0.25,
+            value: 0.25,
           },
           {
             target_node_id: essB.id,
             metric_key: "supply_mw",
             mode: "RATIO",
-            delta_ratio: -0.15,
+            value: -0.15,
           },
         ],
         params: {
