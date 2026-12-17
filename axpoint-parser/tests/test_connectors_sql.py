@@ -43,7 +43,9 @@ def test_sqlite_discover_preview_and_sync_lifecycle(
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
     monkeypatch.setenv("AXPOINT_LAKE_CATALOG_DSN", f"ducklake:{tmp_path / 'cat.ducklake'}")
 
-    db_path = tmp_path / "source_erp.sqlite"
+    acme_dir = tmp_path / "tenants" / "acme"
+    acme_dir.mkdir(parents=True, exist_ok=True)
+    db_path = acme_dir / "source_erp.sqlite"
     _seed_sqlite_db(db_path)
 
     client = TestClient(app)
@@ -176,7 +178,9 @@ def test_custom_sql_rejects_mutating_and_multi_statements(
 ) -> None:
     monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
-    db_path = tmp_path / "ro.sqlite"
+    default_dir = tmp_path / "tenants" / "default"
+    default_dir.mkdir(parents=True, exist_ok=True)
+    db_path = default_dir / "ro.sqlite"
     _seed_sqlite_db(db_path)
 
     client = TestClient(app)
@@ -192,3 +196,74 @@ def test_custom_sql_rejects_mutating_and_multi_statements(
     )
     assert resp.status_code == 400
     assert resp.json()["error_code"] == "SQL_REJECTED"
+
+
+def test_sqlite_and_file_upload_enforce_tenant_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
+    monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+
+    victim_dir = tmp_path / "tenants" / "victim"
+    victim_dir.mkdir(parents=True, exist_ok=True)
+    victim_db = victim_dir / "secret.sqlite"
+    _seed_sqlite_db(victim_db)
+
+    victim_staging = victim_dir / "staging"
+    victim_staging.mkdir(parents=True, exist_ok=True)
+    victim_pq = victim_staging / "secret.parquet"
+    pq.write_table(pa.table({"k": ["classified"]}), victim_pq)
+
+    acme_staging = tmp_path / "tenants" / "acme" / "staging"
+    acme_staging.mkdir(parents=True, exist_ok=True)
+    acme_pq = acme_staging / "own.parquet"
+    pq.write_table(pa.table({"k": ["ok"]}), acme_pq)
+
+    client = TestClient(app)
+    hdrs = {"X-AxPoint-Internal-Token": TEST_TOKEN, "X-AxPoint-Tenant": "acme"}
+
+    for bad_sqlite in (
+        "tenants/victim/secret.sqlite",
+        "../victim/secret.sqlite",
+        str(victim_db),
+    ):
+        resp = client.post(
+            "/connectors/test",
+            headers=hdrs,
+            json={"connector_type": "SQLITE", "config": {"path": bad_sqlite}},
+        )
+        assert resp.status_code == 403, f"expected 403 for {bad_sqlite}, got {resp.status_code}"
+        assert resp.json()["error_code"] == "PERMISSION_DENIED"
+
+    for bad_upload in (
+        "tenants/victim/staging/secret.parquet",
+        str(victim_pq),
+    ):
+        resp = client.post(
+            "/connectors/preview",
+            headers=hdrs,
+            json={
+                "connector_type": "FILE_UPLOAD",
+                "config": {},
+                "ref": {"staging_path": bad_upload},
+                "limit": 10,
+            },
+        )
+        assert resp.status_code == 403, f"expected 403 for {bad_upload}, got {resp.status_code}"
+        assert resp.json()["error_code"] == "PERMISSION_DENIED"
+
+    ok_resp = client.post(
+        "/connectors/preview",
+        headers=hdrs,
+        json={
+            "connector_type": "FILE_UPLOAD",
+            "config": {},
+            "ref": {"staging_path": "tenants/acme/staging/own.parquet"},
+            "limit": 10,
+        },
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["rows"] == [{"k": "ok"}]

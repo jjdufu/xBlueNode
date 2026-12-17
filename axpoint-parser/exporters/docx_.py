@@ -157,6 +157,7 @@ def _render_sections_into_docx(
     doc: ExportDocument,
     *,
     anchor_el: Any | None,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> None:
     table_style = _resolve_table_style_name(doc_obj)
@@ -226,7 +227,7 @@ def _render_sections_into_docx(
 
             total_rows = 0
             row_kinds = section.row_kinds
-            for raw_row in iter_table_rows(section, data_root=data_root):
+            for raw_row in iter_table_rows(section, tenant_id=tenant_id, data_root=data_root):
                 if total_rows < DOCX_MAX_TABLE_ROWS:
                     kind = (
                         row_kinds[total_rows].upper()
@@ -287,13 +288,19 @@ def export(
     doc: ExportDocument,
     out_path: Path,
     *,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> ExportResult:
     """Export `ExportDocument` to `.docx` with optional template placeholder coalescing."""
     placeholder_map = build_placeholder_map(doc)
 
     if doc.template_path:
-        tmpl_path = resolve_template_file(doc.template_path, expected_suffix=".docx")
+        tmpl_path = resolve_template_file(
+            doc.template_path,
+            expected_suffix=".docx",
+            tenant_id=tenant_id,
+            data_root=data_root,
+        )
         doc_obj = DocxDocument(str(tmpl_path))
         _replace_all_placeholders(doc_obj, placeholder_map)
 
@@ -317,6 +324,7 @@ def export(
             doc_obj,
             doc,
             anchor_el=anchor_para._p if anchor_para is not None else None,
+            tenant_id=tenant_id,
             data_root=data_root,
         )
 
@@ -353,6 +361,7 @@ def export(
             doc_obj,
             doc,
             anchor_el=None,
+            tenant_id=tenant_id,
             data_root=data_root,
         )
 

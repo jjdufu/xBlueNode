@@ -94,6 +94,33 @@ def validate_tenant_id(tenant_id: str) -> str:
     return cleaned
 
 
+def header_tenant(request: Request) -> str:
+    """Extract and validate X-AxPoint-Tenant header (defaulting to 'default')."""
+    raw = request.headers.get("x-axpoint-tenant", "default").strip() or "default"
+    return validate_tenant_id(raw)
+
+
+def verify_tenant(request: Request, declared_tenant: str | None = None) -> str:
+    """Resolve effective tenant_id and enforce header/body-or-query agreement."""
+    raw_hdr = request.headers.get("x-axpoint-tenant", "").strip()
+    raw_decl = declared_tenant.strip() if declared_tenant is not None else ""
+    if raw_hdr and raw_decl:
+        hdr = validate_tenant_id(raw_hdr)
+        decl = validate_tenant_id(raw_decl)
+        if hdr != decl:
+            raise SidecarError(
+                status_code=403,
+                error_code="PERMISSION_DENIED",
+                message="x-axpoint-tenant header does not match request tenant_id",
+            )
+        return hdr
+    if raw_hdr:
+        return validate_tenant_id(raw_hdr)
+    if raw_decl:
+        return validate_tenant_id(raw_decl)
+    return "default"
+
+
 def validate_lake_table(table_name: str) -> str:
     """Validate lake table identifier against ^[a-z][a-z0-9_]{0,62}$."""
     cleaned = table_name.strip()
@@ -515,6 +542,7 @@ __all__ = [
     "configure_logging",
     "error_json_response",
     "extract_trace_id",
+    "header_tenant",
     "parse_xml_bytes_safe",
     "quote_sql_ident",
     "read_limited",
@@ -524,4 +552,5 @@ __all__ = [
     "validate_lake_table",
     "validate_sql_ident",
     "validate_tenant_id",
+    "verify_tenant",
 ]

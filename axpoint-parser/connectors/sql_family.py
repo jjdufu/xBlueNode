@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
 
@@ -24,6 +25,7 @@ from security import (
     SidecarError,
     check_outbound_host,
     resolve_path_under_root,
+    safe_tenant_dir,
     validate_sql_ident,
 )
 from settings import get_data_root
@@ -556,7 +558,16 @@ class SqliteConnector(BaseConnector):
         if not raw_path:
             raise SidecarError(400, "INVALID_ARGUMENT", "SQLite config missing 'path'")
         root = get_data_root().resolve()
-        self._db_path = resolve_path_under_root(raw_path, data_root=root)
+        tenant_dir = safe_tenant_dir(self.tenant_id, data_root=root, create=False)
+        raw_p = Path(raw_path)
+        if raw_p.is_absolute() or (raw_p.parts and raw_p.parts[0] == "tenants"):
+            self._db_path = resolve_path_under_root(
+                raw_path, data_root=root, required_prefix=tenant_dir
+            )
+        else:
+            self._db_path = resolve_path_under_root(
+                tenant_dir / raw_p, data_root=root, required_prefix=tenant_dir
+            )
 
     def _connect_ro(self) -> sqlite3.Connection:
         if not self._db_path.is_file():

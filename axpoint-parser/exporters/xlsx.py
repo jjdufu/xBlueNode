@@ -252,6 +252,7 @@ def _write_table_sheets(
     fallback_title: str,
     tz_name: str,
     used_lower: set[str],
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> None:
     columns = table.columns
@@ -282,7 +283,7 @@ def _write_table_sheets(
         group_val = None
         group_start_sheet_row = None
 
-    for raw_row in iter_table_rows(table, data_root=data_root):
+    for raw_row in iter_table_rows(table, tenant_id=tenant_id, data_root=data_root):
         if sheet_data_rows >= XLSX_MAX_DATA_ROWS:
             _flush_merge(sheet_data_rows + 1)
             next_title = sanitize_sheet_title(base_raw, used_lower, fallback=fallback_title)
@@ -374,6 +375,7 @@ def export(
     doc: ExportDocument,
     out_path: Path,
     *,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> ExportResult:
     """Export `ExportDocument` to an `.xlsx` workbook via openpyxl `write_only=True`."""
@@ -398,6 +400,7 @@ def export(
                         fallback_title=f"数据表_{table_idx}",
                         tz_name=doc.timezone,
                         used_lower=used_lower,
+                        tenant_id=tenant_id,
                         data_root=data_root,
                     )
 
@@ -423,6 +426,7 @@ def export(
                         fallback_title=f"图表数据_{chart_idx}",
                         tz_name=doc.timezone,
                         used_lower=used_lower,
+                        tenant_id=tenant_id,
                         data_root=data_root,
                     )
 

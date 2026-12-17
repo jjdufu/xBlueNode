@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -310,7 +311,7 @@ def test_all_six_formats_end_to_end_and_gate_verifier() -> None:
 
 
 def test_parquet_streaming_and_cleanup_plus_single_file_csv_and_md(tmp_path: Path) -> None:
-    staging_dir = tmp_path / "staging"
+    staging_dir = tmp_path / "tenants" / "default" / "staging"
     staging_dir.mkdir(parents=True, exist_ok=True)
     pq_file = staging_dir / "saved_query_60k.parquet"
 
@@ -337,7 +338,7 @@ def test_parquet_streaming_and_cleanup_plus_single_file_csv_and_md(tmp_path: Pat
                     ExportColumnSpec(name="order_id", data_type="STRING"),
                     ExportColumnSpec(name="amount", data_type="DECIMAL"),
                 ],
-                rows_parquet_path="staging/saved_query_60k.parquet",
+                rows_parquet_path="tenants/default/staging/saved_query_60k.parquet",
             )
         ],
     )
@@ -358,6 +359,33 @@ def test_parquet_streaming_and_cleanup_plus_single_file_csv_and_md(tmp_path: Pat
     assert not raw_csv.startswith(b"\xef\xbb\xbf")
     assert raw_csv.count(b"\n") == n_rows + 1
 
+    # Rust export spill path ({data_root}/exports/{tenant_id}/.tmp_*.parquet) works and cleans up
+    exports_spill_dir = tmp_path / "exports" / "default"
+    exports_spill_dir.mkdir(parents=True, exist_ok=True)
+    spill_pq = exports_spill_dir / ".tmp_job_spill.parquet"
+    pq.write_table(pa.table({"order_id": ["ORD-1"], "amount": ["9.99"]}), spill_pq)
+    spill_doc = single_table_doc.model_copy(
+        update={
+            "sections": [
+                ExportTable(
+                    title="导出溢出",
+                    columns=[
+                        ExportColumnSpec(name="order_id", data_type="STRING"),
+                        ExportColumnSpec(name="amount", data_type="DECIMAL"),
+                    ],
+                    rows_parquet_path=str(spill_pq),
+                )
+            ]
+        }
+    )
+    spill_res = export_document(
+        "CSV",
+        SidecarExportRequest(tenant_id="default", job_id="job-spill-csv", document=spill_doc),
+        data_root=tmp_path,
+    )
+    assert Path(spill_res.file_path).is_file()
+    assert not spill_pq.exists()
+
     # Markdown without charts -> plain .md file
     md_doc = ExportDocument(
         title="无图表简报",
@@ -377,28 +405,48 @@ def test_parquet_streaming_and_cleanup_plus_single_file_csv_and_md(tmp_path: Pat
     assert md_res.file_name == "无图表简报.md"
     assert Path(md_res.file_path).read_text(encoding="utf-8").startswith("# 无图表简报")
 
-    # Path traversal in rows_parquet_path -> 403 PERMISSION_DENIED
-    bad_pq_doc = ExportDocument(
-        title="越权测试",
-        generated_at=datetime(2026, 2, 1, 0, 0, 0, tzinfo=UTC),
-        generated_by="dev",
-        timezone="UTC",
-        sections=[
-            ExportTable(
-                title="非法路径",
-                columns=[ExportColumnSpec(name="x", data_type="STRING")],
-                rows_parquet_path="/etc/passwd",
-            )
-        ],
-    )
-    with pytest.raises(SidecarError) as exc_info:
-        export_document(
-            "CSV",
-            SidecarExportRequest(tenant_id="default", job_id="job-bad-pq", document=bad_pq_doc),
-            data_root=tmp_path,
+    # Path traversal & cross-tenant rows_parquet_path -> 403 PERMISSION_DENIED and victim untouched
+    victim_staging = tmp_path / "tenants" / "victim" / "staging"
+    victim_staging.mkdir(parents=True, exist_ok=True)
+    victim_pq = victim_staging / "secret.parquet"
+    pq.write_table(pa.table({"x": ["top-secret"]}), victim_pq)
+
+    victim_export_dir = tmp_path / "exports" / "victim"
+    victim_export_dir.mkdir(parents=True, exist_ok=True)
+    victim_export_pq = victim_export_dir / ".tmp_secret.parquet"
+    pq.write_table(pa.table({"x": ["top-secret"]}), victim_export_pq)
+
+    for bad_pq in (
+        "/etc/passwd",
+        "tenants/victim/staging/secret.parquet",
+        str(victim_export_pq),
+    ):
+        bad_pq_doc = ExportDocument(
+            title="越权测试",
+            generated_at=datetime(2026, 2, 1, 0, 0, 0, tzinfo=UTC),
+            generated_by="dev",
+            timezone="UTC",
+            sections=[
+                ExportTable(
+                    title="非法路径",
+                    columns=[ExportColumnSpec(name="x", data_type="STRING")],
+                    rows_parquet_path=bad_pq,
+                )
+            ],
         )
-    assert exc_info.value.status_code == 403
-    assert exc_info.value.error_code == "PERMISSION_DENIED"
+        with pytest.raises(SidecarError) as exc_info:
+            export_document(
+                "CSV",
+                SidecarExportRequest(
+                    tenant_id="default", job_id="job-bad-pq", document=bad_pq_doc
+                ),
+                data_root=tmp_path,
+            )
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.error_code == "PERMISSION_DENIED"
+
+    assert victim_pq.is_file()
+    assert victim_export_pq.is_file()
 
 
 def test_xlsx_pivot_merging_and_sheet_auto_splitting(
@@ -464,9 +512,15 @@ def test_xlsx_pivot_merging_and_sheet_auto_splitting(
 def test_docx_and_pptx_templates_replace_all_placeholders(
     template_paths: tuple[Path, Path], tmp_path: Path
 ) -> None:
-    docx_tmpl, pptx_tmpl = template_paths
+    docx_fixture, pptx_fixture = template_paths
+    tenant_tpl_dir = tmp_path / "export_templates" / "default"
+    tenant_tpl_dir.mkdir(parents=True, exist_ok=True)
+    docx_tmpl = tenant_tpl_dir / "report_template.docx"
+    pptx_tmpl = tenant_tpl_dir / "deck_template.pptx"
+    shutil.copyfile(docx_fixture, docx_tmpl)
+    shutil.copyfile(pptx_fixture, pptx_tmpl)
 
-    # 1. Official fixture report_template.docx
+    # 1. Official fixture report_template.docx installed under tenant's export_templates dir
     doc_with_docx_tmpl = ExportDocument(
         title="供应概览",
         subtitle="季度经营模板出品",
@@ -512,7 +566,7 @@ def test_docx_and_pptx_templates_replace_all_placeholders(
     assert "12,345.67" in combined_docx_text
 
     # 2. Split-run DOCX template ({{ + report_ + title + }} across separate w:r runs)
-    split_tmpl_path = tmp_path / "split_runs_template.docx"
+    split_tmpl_path = tenant_tpl_dir / "split_runs_template.docx"
     split_doc = DocxDocument()
     p_split = split_doc.add_paragraph()
     p_split.add_run("报告名：{{")
@@ -568,3 +622,27 @@ def test_docx_and_pptx_templates_replace_all_placeholders(
     assert "供应概览" in combined_pptx_text
     assert "季度经营模板出品" in combined_pptx_text
     assert "12,345.67" in combined_pptx_text
+
+    # 4. Template path isolation: host absolute paths & cross-tenant paths -> 403 PERMISSION_DENIED
+    victim_tpl_dir = tmp_path / "export_templates" / "victim"
+    victim_tpl_dir.mkdir(parents=True, exist_ok=True)
+    victim_docx = victim_tpl_dir / "secret.docx"
+    shutil.copyfile(docx_fixture, victim_docx)
+
+    for forbidden_tpl in (
+        str(docx_fixture),
+        str(victim_docx),
+        "export_templates/victim/secret.docx",
+        "../victim/secret.docx",
+    ):
+        bad_tmpl_doc = doc_with_docx_tmpl.model_copy(update={"template_path": forbidden_tpl})
+        with pytest.raises(SidecarError) as exc_info:
+            export_document(
+                "DOCX",
+                SidecarExportRequest(
+                    tenant_id="default", job_id="job-bad-tmpl", document=bad_tmpl_doc
+                ),
+                data_root=tmp_path,
+            )
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.error_code == "PERMISSION_DENIED"

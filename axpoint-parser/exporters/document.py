@@ -31,7 +31,7 @@ from schemas import (
     SidecarExportRequest,
     SidecarExportResponse,
 )
-from security import SidecarError, resolve_path_under_root, validate_tenant_id
+from security import SidecarError, resolve_path_under_root, safe_tenant_dir, validate_tenant_id
 from settings import get_data_root
 
 logger = logging.getLogger(__name__)
@@ -155,11 +155,45 @@ def atomic_write_export(
         raise
 
 
-def resolve_template_file(raw_path: str, *, expected_suffix: str) -> Path:
-    """Validate and resolve a `.docx` or `.pptx` user/test template path."""
+def _resolve_tenant_export_parquet(
+    raw_path: str | Path,
+    *,
+    tenant_id: str,
+    data_root: Path | None = None,
+) -> Path:
+    """Resolve a Parquet staging/export path strictly inside the tenant's own directories."""
+    valid_tenant = validate_tenant_id(tenant_id)
+    root = (data_root or get_data_root()).resolve()
+    candidate = resolve_path_under_root(raw_path, data_root=root)
+    exports_dir = (root / "exports" / valid_tenant).resolve()
+    tenant_dir = safe_tenant_dir(valid_tenant, data_root=root, create=False)
+    if not (candidate.is_relative_to(exports_dir) or candidate.is_relative_to(tenant_dir)):
+        raise SidecarError(
+            status_code=403,
+            error_code="PERMISSION_DENIED",
+            message="parquet path is outside permitted tenant directory",
+        )
+    return candidate
+
+
+def resolve_template_file(
+    raw_path: str,
+    *,
+    expected_suffix: str,
+    tenant_id: str = "default",
+    data_root: Path | None = None,
+) -> Path:
+    """Validate and resolve a `.docx` or `.pptx` template strictly inside permitted directories."""
     cleaned = raw_path.strip()
     if not cleaned or "\x00" in cleaned:
         raise SidecarError(400, "INVALID_ARGUMENT", "empty or NUL template_path")
+
+    valid_tenant = validate_tenant_id(tenant_id)
+    root = (data_root or get_data_root()).resolve()
+    export_templates_dir = (root / "export_templates" / valid_tenant).resolve()
+    tenant_dir = safe_tenant_dir(valid_tenant, data_root=root, create=False)
+    builtin_templates_dir = (PARSER_ROOT / "exporters" / "templates").resolve()
+    allowed_prefixes = (export_templates_dir, tenant_dir, builtin_templates_dir)
 
     raw_p = Path(cleaned)
     if not raw_p.is_absolute() and ".." in raw_p.parts:
@@ -167,10 +201,43 @@ def resolve_template_file(raw_path: str, *, expected_suffix: str) -> Path:
 
     if raw_p.is_absolute():
         candidate = raw_p.resolve()
+        if not any(candidate.is_relative_to(prefix) for prefix in allowed_prefixes):
+            raise SidecarError(
+                403,
+                "PERMISSION_DENIED",
+                "template_path is outside permitted template directories",
+            )
     else:
-        data_candidate = (get_data_root().resolve() / raw_p).resolve()
-        repo_candidate = (PARSER_ROOT / raw_p).resolve()
-        candidate = data_candidate if data_candidate.is_file() else repo_candidate
+        first_part = raw_p.parts[0] if raw_p.parts else ""
+        if first_part in {"export_templates", "tenants"}:
+            candidate = (root / raw_p).resolve()
+            if not any(candidate.is_relative_to(prefix) for prefix in allowed_prefixes):
+                raise SidecarError(
+                    403,
+                    "PERMISSION_DENIED",
+                    "template_path is outside permitted tenant template directory",
+                )
+        else:
+            search_candidates = [
+                (export_templates_dir / raw_p).resolve(),
+                (tenant_dir / raw_p).resolve(),
+                (builtin_templates_dir / raw_p).resolve(),
+            ]
+            allowed_candidates = [
+                cand
+                for cand in search_candidates
+                if any(cand.is_relative_to(prefix) for prefix in allowed_prefixes)
+            ]
+            if not allowed_candidates:
+                raise SidecarError(
+                    403,
+                    "PERMISSION_DENIED",
+                    "template_path is outside permitted template directories",
+                )
+            candidate = next(
+                (cand for cand in allowed_candidates if cand.is_file()),
+                allowed_candidates[0],
+            )
 
     if candidate.suffix.lower() != expected_suffix.lower():
         raise SidecarError(
@@ -190,12 +257,17 @@ def resolve_template_file(raw_path: str, *, expected_suffix: str) -> Path:
 def iter_table_rows(
     table: ExportTable,
     *,
+    tenant_id: str = "default",
     data_root: Path | None = None,
     batch_size: int = 10_000,
 ) -> Iterator[list[Any]]:
-    """Yield rows lazily from inline `table.rows` or a Parquet spill file under data_root."""
+    """Yield rows lazily from inline `table.rows` or a tenant-scoped Parquet spill file."""
     if table.rows_parquet_path:
-        pq_path = resolve_path_under_root(table.rows_parquet_path, data_root=data_root)
+        pq_path = _resolve_tenant_export_parquet(
+            table.rows_parquet_path,
+            tenant_id=tenant_id,
+            data_root=data_root,
+        )
         if not pq_path.is_file():
             raise SidecarError(
                 400,
@@ -220,9 +292,10 @@ def iter_table_rows(
 def cleanup_document_parquet_files(
     doc: ExportDocument,
     *,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> None:
-    """Best-effort cleanup of temporary `rows_parquet_path` files inside `AXPOINT_DATA_ROOT`."""
+    """Best-effort cleanup of temporary tenant-scoped `rows_parquet_path` files."""
     candidates: list[str] = []
     for section in doc.sections:
         if isinstance(section, ExportTable) and section.rows_parquet_path:
@@ -236,10 +309,17 @@ def cleanup_document_parquet_files(
 
     for raw_path in candidates:
         try:
-            resolved = resolve_path_under_root(raw_path, data_root=data_root)
+            resolved = _resolve_tenant_export_parquet(
+                raw_path,
+                tenant_id=tenant_id,
+                data_root=data_root,
+            )
+            if resolved.suffix.lower() != ".parquet":
+                logger.warning("Skipped unlinking non-parquet path: %s", raw_path)
+                continue
             resolved.unlink(missing_ok=True)
         except SidecarError:
-            logger.warning("Skipped unlinking out-of-root parquet path: %s", raw_path)
+            logger.warning("Skipped unlinking out-of-tenant parquet path: %s", raw_path)
         except OSError as exc:
             logger.warning("Failed to unlink temporary parquet file %s: %s", raw_path, exc)
 

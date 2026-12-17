@@ -239,6 +239,7 @@ def _add_kpi_slides(prs: PresentationType, kpis: list[ExportKpi]) -> None:
 def _try_build_native_chart_data(
     chart: ExportChart,
     *,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> tuple[XL_CHART_TYPE, Any] | None:
     xl_type = _NATIVE_CHART_MAP.get(chart.widget_kind.upper())
@@ -265,7 +266,7 @@ def _try_build_native_chart_data(
         series_indices = series_indices[:1]
 
     sampled_rows: list[list[Any]] = []
-    for raw_row in iter_table_rows(chart.data_table, data_root=data_root):
+    for raw_row in iter_table_rows(chart.data_table, tenant_id=tenant_id, data_root=data_root):
         sampled_rows.append(raw_row)
         if len(sampled_rows) >= 200:
             break
@@ -295,6 +296,7 @@ def _add_chart_slide(
     chart: ExportChart,
     *,
     fallback_title: str,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> None:
     slide_title = chart.title.strip() or fallback_title
@@ -306,7 +308,7 @@ def _add_chart_slide(
     box_w = Inches(max(6.0, slide_w_in - 1.4))
     box_h = Inches(max(3.8, slide_h_in - 2.0))
 
-    native = _try_build_native_chart_data(chart, data_root=data_root)
+    native = _try_build_native_chart_data(chart, tenant_id=tenant_id, data_root=data_root)
     if native is not None:
         xl_type, chart_data = native
         shapes_any: Any = slide.shapes
@@ -349,6 +351,7 @@ def _add_table_slides(
     *,
     fallback_title: str,
     tz_name: str,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> None:
     columns = table.columns
@@ -358,7 +361,7 @@ def _add_table_slides(
 
     formatted_rows: list[list[str]] = []
     total_seen = 0
-    for raw_row in iter_table_rows(table, data_root=data_root):
+    for raw_row in iter_table_rows(table, tenant_id=tenant_id, data_root=data_root):
         if total_seen < PPTX_MAX_TABLE_ROWS:
             formatted_rows.append(
                 [
@@ -471,13 +474,19 @@ def export(
     doc: ExportDocument,
     out_path: Path,
     *,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> ExportResult:
     """Export `ExportDocument` to `.pptx` with native CategoryChartData & 15-row pagination."""
     placeholder_map = build_placeholder_map(doc)
 
     if doc.template_path:
-        tmpl_path = resolve_template_file(doc.template_path, expected_suffix=".pptx")
+        tmpl_path = resolve_template_file(
+            doc.template_path,
+            expected_suffix=".pptx",
+            tenant_id=tenant_id,
+            data_root=data_root,
+        )
         prs = Presentation(str(tmpl_path))
         _replace_template_placeholders(prs, placeholder_map)
         existing_text = _extract_slides_text(prs)
@@ -521,6 +530,7 @@ def export(
                 prs,
                 section,
                 fallback_title=f"图表 {chart_idx}",
+                tenant_id=tenant_id,
                 data_root=data_root,
             )
         elif isinstance(section, ExportTable):
@@ -530,6 +540,7 @@ def export(
                 section,
                 fallback_title=f"数据表 {table_idx}",
                 tz_name=doc.timezone,
+                tenant_id=tenant_id,
                 data_root=data_root,
             )
 

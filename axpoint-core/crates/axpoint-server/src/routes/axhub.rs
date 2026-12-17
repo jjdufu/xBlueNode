@@ -982,6 +982,40 @@ async fn list_sync_jobs_handler(
     Ok(Json(list))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DatasetPreviewMode {
+    SqlWithPolicy,
+    SidecarLake,
+    Denied,
+}
+
+fn decide_dataset_preview_mode(
+    policy: &axpoint_domain::guard::PolicyContext,
+    dataset_id: Uuid,
+    snapshot_id: Option<i64>,
+) -> DatasetPreviewMode {
+    let id_str = dataset_id.to_string();
+    if policy.denied_datasets.contains(&id_str) {
+        return DatasetPreviewMode::Denied;
+    }
+    if policy.bypass_row_policies {
+        return DatasetPreviewMode::SidecarLake;
+    }
+    if snapshot_id.is_some() {
+        let row_policy_restricted = policy
+            .datasets
+            .get(&id_str)
+            .is_none_or(|spec| spec.duckdb_row_filter.is_some());
+        if row_policy_restricted {
+            DatasetPreviewMode::Denied
+        } else {
+            DatasetPreviewMode::SidecarLake
+        }
+    } else {
+        DatasetPreviewMode::SqlWithPolicy
+    }
+}
+
 async fn preview_dataset_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1022,6 +1056,11 @@ async fn preview_dataset_handler(
     )
     .await?;
 
+    let preview_mode = decide_dataset_preview_mode(&policy, id, query.snapshot_id);
+    if preview_mode == DatasetPreviewMode::Denied {
+        return Err(HttpError(AppError::Forbidden("POLICY_DENIED")));
+    }
+
     if ds.last_snapshot_id.is_none() && ds.row_count == 0 {
         return Ok(Json(PreviewResponse {
             columns: ds.schema_json,
@@ -1029,7 +1068,7 @@ async fn preview_dataset_handler(
         }));
     }
 
-    if query.snapshot_id.is_none() && !policy.bypass_row_policies {
+    if preview_mode == DatasetPreviewMode::SqlWithPolicy {
         let (session, _) =
             crate::routes::analytics::acquire_tenant_session(&state, &principal.tenant_id, false)
                 .await?;
@@ -1076,6 +1115,7 @@ async fn preview_dataset_handler(
 
 async fn list_snapshots_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     principal: AuthPrincipal,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<Vec<LakeSnapshotInfo>>, HttpError> {
@@ -1085,6 +1125,17 @@ async fn list_snapshots_handler(
         .get_dataset(&principal.tenant_id, id)
         .await?
         .ok_or(AppError::NotFound("DATASET_NOT_FOUND"))?;
+    let client_ip = crate::routes::auth::extract_client_ip(&headers);
+    let _ = axpoint_server::policy::authorize_resource_for_store(
+        &state.store,
+        &state.cedar,
+        &principal,
+        Permission::DataRead,
+        axpoint_domain::guard::GrantResourceKind::Dataset,
+        &id.to_string(),
+        &client_ip,
+    )
+    .await?;
     let snaps = state
         .sidecar
         .list_snapshots(&principal.tenant_id, &ds.lake_table)
@@ -1483,4 +1534,92 @@ async fn delete_glossary_handler(
         return Err(HttpError(AppError::NotFound("GLOSSARY_TERM_NOT_FOUND")));
     }
     Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axpoint_domain::guard::{DatasetPolicySpec, PolicyContext};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn snapshot_preview_blocks_row_policy_bypass_and_fails_closed() {
+        let ds_id = Uuid::new_v4();
+        let mut datasets = BTreeMap::new();
+        datasets.insert(
+            ds_id.to_string(),
+            DatasetPolicySpec {
+                duckdb_row_filter: Some(String::from("region = 'EAST'")),
+                column_masks: BTreeMap::new(),
+            },
+        );
+        let restricted_ctx = PolicyContext {
+            bypass_row_policies: false,
+            reveal_pii_authorized: false,
+            datasets,
+            node_types: BTreeMap::new(),
+            denied_datasets: BTreeSet::new(),
+        };
+
+        assert_eq!(
+            decide_dataset_preview_mode(&restricted_ctx, ds_id, None),
+            DatasetPreviewMode::SqlWithPolicy
+        );
+        assert_eq!(
+            decide_dataset_preview_mode(&restricted_ctx, ds_id, Some(42)),
+            DatasetPreviewMode::Denied
+        );
+
+        let missing_ds_id = Uuid::new_v4();
+        assert_eq!(
+            decide_dataset_preview_mode(&restricted_ctx, missing_ds_id, Some(42)),
+            DatasetPreviewMode::Denied
+        );
+
+        let mut unrestricted_map = BTreeMap::new();
+        unrestricted_map.insert(
+            ds_id.to_string(),
+            DatasetPolicySpec {
+                duckdb_row_filter: None,
+                column_masks: BTreeMap::new(),
+            },
+        );
+        let unrestricted_ctx = PolicyContext {
+            bypass_row_policies: false,
+            reveal_pii_authorized: false,
+            datasets: unrestricted_map,
+            node_types: BTreeMap::new(),
+            denied_datasets: BTreeSet::new(),
+        };
+        assert_eq!(
+            decide_dataset_preview_mode(&unrestricted_ctx, ds_id, Some(42)),
+            DatasetPreviewMode::SidecarLake
+        );
+
+        let admin_ctx = PolicyContext {
+            bypass_row_policies: true,
+            reveal_pii_authorized: false,
+            datasets: BTreeMap::new(),
+            node_types: BTreeMap::new(),
+            denied_datasets: BTreeSet::new(),
+        };
+        assert_eq!(
+            decide_dataset_preview_mode(&admin_ctx, ds_id, Some(42)),
+            DatasetPreviewMode::SidecarLake
+        );
+
+        let mut denied_set = BTreeSet::new();
+        denied_set.insert(ds_id.to_string());
+        let denied_ctx = PolicyContext {
+            bypass_row_policies: true,
+            reveal_pii_authorized: false,
+            datasets: BTreeMap::new(),
+            node_types: BTreeMap::new(),
+            denied_datasets: denied_set,
+        };
+        assert_eq!(
+            decide_dataset_preview_mode(&denied_ctx, ds_id, Some(42)),
+            DatasetPreviewMode::Denied
+        );
+    }
 }

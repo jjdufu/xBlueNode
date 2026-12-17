@@ -25,6 +25,7 @@ from security import (
     check_outbound_host,
     check_outbound_url,
     resolve_path_under_root,
+    safe_tenant_dir,
 )
 from settings import get_data_root
 
@@ -292,8 +293,12 @@ def iter_local_file_batches(
             return
         staged_pq = stage_dir / f"{res.tables[0].table_name}.parquet"
         if not staged_pq.is_file():
+            root = get_data_root().resolve()
+            tenant_dir = safe_tenant_dir(tenant_id, data_root=root, create=False)
             staged_pq = resolve_path_under_root(
-                res.tables[0].staging_path, data_root=get_data_root()
+                res.tables[0].staging_path,
+                data_root=root,
+                required_prefix=tenant_dir,
             )
         if not staged_pq.is_file():
             return
@@ -310,13 +315,19 @@ def _bytes_to_arrow_via_parser(filename: str, content: bytes, tenant_id: str) ->
     res = parse_unified(filename, content, tenant_id=tenant_id)
     if not res.tables:
         return pa.table({})
-    first_pq = resolve_path_under_root(res.tables[0].staging_path, data_root=get_data_root())
+    root = get_data_root().resolve()
+    tenant_dir = safe_tenant_dir(tenant_id, data_root=root, create=False)
+    first_pq = resolve_path_under_root(
+        res.tables[0].staging_path, data_root=root, required_prefix=tenant_dir
+    )
     try:
         return pq.read_table(first_pq)
     finally:
         for tbl in res.tables:
             try:
-                p = resolve_path_under_root(tbl.staging_path, data_root=get_data_root())
+                p = resolve_path_under_root(
+                    tbl.staging_path, data_root=root, required_prefix=tenant_dir
+                )
                 p.unlink(missing_ok=True)
             except Exception:
                 pass
@@ -334,7 +345,11 @@ class FileUploadConnector(BaseConnector):
         staging_path = str(ref.get("staging_path") or "").strip()
         if not staging_path:
             return pa.table({})
-        pq_file = resolve_path_under_root(staging_path, data_root=get_data_root())
+        root = get_data_root().resolve()
+        tenant_dir = safe_tenant_dir(self.tenant_id, data_root=root, create=False)
+        pq_file = resolve_path_under_root(
+            staging_path, data_root=root, required_prefix=tenant_dir
+        )
         tbl = pq.read_table(pq_file)
         return tbl.slice(0, min(max(limit, 1), 1000))
 
@@ -350,7 +365,11 @@ class FileUploadConnector(BaseConnector):
         staging_path = str(ref.get("staging_path") or "").strip()
         if not staging_path:
             return
-        pq_file = resolve_path_under_root(staging_path, data_root=get_data_root())
+        root = get_data_root().resolve()
+        tenant_dir = safe_tenant_dir(self.tenant_id, data_root=root, create=False)
+        pq_file = resolve_path_under_root(
+            staging_path, data_root=root, required_prefix=tenant_dir
+        )
         pf = pq.ParquetFile(pq_file)
         for rb in pf.iter_batches(batch_size=max(batch_rows, 1)):
             if rb.num_rows > 0:

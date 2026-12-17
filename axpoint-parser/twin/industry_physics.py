@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import ast
 import math
 import random
 import re
 import shutil
 import tempfile
 import time
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -15,7 +17,263 @@ from security import SidecarError, validate_tenant_id
 
 _SAFE_SD_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_ ]{0,63}$")
 _SAFE_SD_EXPR_RE = re.compile(r"^[A-Za-z0-9_+\-*/().\s,]+$")
-_FORBIDDEN_SD_TOKENS = ("__", "import", "exec", "eval", "open", "system", "os.")
+_SD_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_FORBIDDEN_SD_WORDS: frozenset[str] = frozenset(
+    {
+        "import",
+        "exec",
+        "eval",
+        "compile",
+        "open",
+        "system",
+        "os",
+        "sys",
+        "subprocess",
+        "builtins",
+        "getattr",
+        "setattr",
+        "delattr",
+        "globals",
+        "locals",
+        "breakpoint",
+        "lambda",
+    }
+)
+_MAX_VENSIM_MDL_BYTES = 262_144
+_MAX_VENSIM_STEPS = 10_000
+
+_ALLOWED_PANDAPOWER_PRESETS: frozenset[str] = frozenset(
+    {
+        "GBnetwork",
+        "GBreducednetwork",
+        "case118",
+        "case11_iwamoto",
+        "case1354pegase",
+        "case14",
+        "case145",
+        "case1888rte",
+        "case24_ieee_rts",
+        "case2848rte",
+        "case2869pegase",
+        "case30",
+        "case300",
+        "case3120sp",
+        "case33bw",
+        "case39",
+        "case4gs",
+        "case5",
+        "case57",
+        "case6470rte",
+        "case6495rte",
+        "case6515rte",
+        "case6ww",
+        "case89pegase",
+        "case9",
+        "case9241pegase",
+        "case_ieee30",
+        "case_illinois200",
+        "create_cigre_network_hv",
+        "create_cigre_network_lv",
+        "create_cigre_network_mv",
+        "create_dickert_lv_network",
+        "create_kerber_dorfnetz",
+        "create_kerber_landnetz_freileitung_1",
+        "create_kerber_landnetz_freileitung_2",
+        "create_kerber_landnetz_kabel_1",
+        "create_kerber_landnetz_kabel_2",
+        "create_kerber_vorstadtnetz_kabel_1",
+        "create_kerber_vorstadtnetz_kabel_2",
+        "create_synthetic_voltage_control_lv_network",
+        "example_multivoltage",
+        "example_simple",
+        "four_loads_with_branches_out",
+        "iceland",
+        "ieee_european_lv_asymmetric",
+        "kb_extrem_dorfnetz",
+        "kb_extrem_dorfnetz_trafo",
+        "kb_extrem_landnetz_freileitung",
+        "kb_extrem_landnetz_freileitung_trafo",
+        "kb_extrem_landnetz_kabel",
+        "kb_extrem_landnetz_kabel_trafo",
+        "kb_extrem_vorstadtnetz_1",
+        "kb_extrem_vorstadtnetz_2",
+        "kb_extrem_vorstadtnetz_trafo_1",
+        "kb_extrem_vorstadtnetz_trafo_2",
+        "lv_schutterwald",
+        "mv_oberrhein",
+        "panda_four_load_branch",
+        "simple_four_bus_system",
+        "simple_mv_open_ring_net",
+    }
+)
+
+_ALLOWED_VENSIM_AST_NAMES: frozenset[str] = frozenset(
+    {
+        "AllocateAvailableStructure",
+        "AllocateByPriorityStructure",
+        "ArithmeticStructure",
+        "CallStructure",
+        "DelayFixedStructure",
+        "DelayNStructure",
+        "DelayStructure",
+        "ForecastStructure",
+        "InitialStructure",
+        "InlineLookupsStructure",
+        "IntegStructure",
+        "LogicStructure",
+        "LookupsStructure",
+        "ReferenceStructure",
+        "SampleIfTrueStructure",
+        "SmoothNStructure",
+        "SmoothStructure",
+        "SubscriptsReferenceStructure",
+        "TrendStructure",
+    }
+)
+_FORBIDDEN_VENSIM_CALL_PREFIXES: tuple[str, ...] = (
+    "get_xls",
+    "get_direct",
+    "get_data",
+    "tabbed_array",
+    "external",
+    "eval",
+    "exec",
+    "import",
+    "open",
+    "system",
+    "__",
+)
+
+_ALLOWED_PYSD_IMPORTS: frozenset[str] = frozenset({"numpy", "xarray"})
+_ALLOWED_PYSD_IMPORT_FROM: dict[str, frozenset[str] | None] = {
+    "pathlib": frozenset({"Path"}),
+    "pysd": frozenset({"Component"}),
+    "pysd.py_backend.functions": None,
+    "pysd.py_backend.statefuls": None,
+    "pysd.py_backend.lookups": None,
+    "pysd.py_backend.utils": None,
+    "pysd.py_backend.allocation": None,
+}
+_FORBIDDEN_PY_NAMES: frozenset[str] = frozenset(
+    {
+        "eval",
+        "exec",
+        "compile",
+        "open",
+        "__import__",
+        "getattr",
+        "setattr",
+        "delattr",
+        "globals",
+        "locals",
+        "vars",
+        "dir",
+        "breakpoint",
+        "input",
+        "type",
+        "object",
+        "super",
+        "memoryview",
+        "bytearray",
+        "__builtins__",
+        "__loader__",
+        "__spec__",
+        "__package__",
+        "os",
+        "sys",
+        "subprocess",
+        "shutil",
+        "importlib",
+        "builtins",
+        "ctypes",
+        "socket",
+        "http",
+        "urllib",
+    }
+)
+_FORBIDDEN_PY_ATTRS: frozenset[str] = frozenset(
+    {
+        "open",
+        "read_text",
+        "read_bytes",
+        "write_text",
+        "write_bytes",
+        "unlink",
+        "rmdir",
+        "mkdir",
+        "iterdir",
+        "glob",
+        "rglob",
+        "resolve",
+        "expanduser",
+        "chmod",
+        "symlink_to",
+        "rename",
+        "replace",
+        "system",
+        "popen",
+        "eval",
+        "exec",
+        "compile",
+        "load",
+        "loads",
+    }
+)
+_ALLOWED_PYSD_AST_NODE_TYPES: tuple[type[ast.AST], ...] = (
+    ast.Module,
+    ast.Expr,
+    ast.Import,
+    ast.ImportFrom,
+    ast.alias,
+    ast.Assign,
+    ast.FunctionDef,
+    ast.arguments,
+    ast.arg,
+    ast.Return,
+    ast.For,
+    ast.If,
+    ast.IfExp,
+    ast.Lambda,
+    ast.Call,
+    ast.keyword,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.BoolOp,
+    ast.Compare,
+    ast.Subscript,
+    ast.Slice,
+    ast.Attribute,
+    ast.Name,
+    ast.Constant,
+    ast.List,
+    ast.Tuple,
+    ast.Dict,
+    ast.Set,
+    ast.Load,
+    ast.Store,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Div,
+    ast.FloorDiv,
+    ast.Mod,
+    ast.Pow,
+    ast.UAdd,
+    ast.USub,
+    ast.Not,
+    ast.And,
+    ast.Or,
+    ast.Eq,
+    ast.NotEq,
+    ast.Lt,
+    ast.LtE,
+    ast.Gt,
+    ast.GtE,
+    ast.Is,
+    ast.IsNot,
+    ast.In,
+    ast.NotIn,
+)
 
 
 def _build_pandapower_net(spec: Mapping[str, Any]) -> Any:
@@ -30,9 +288,16 @@ def _build_pandapower_net(spec: Mapping[str, Any]) -> Any:
     preset = spec.get("preset")
     if isinstance(preset, str) and preset.strip():
         p_name = preset.strip()
-        if not hasattr(pn, p_name):
+        if p_name not in _ALLOWED_PANDAPOWER_PRESETS:
+            raise SidecarError(
+                400,
+                "INVALID_ARGUMENT",
+                f"pandapower preset is not in allowlist: {p_name!r}",
+            )
+        factory = getattr(pn, p_name, None)
+        if not callable(factory):
             raise SidecarError(400, "INVALID_ARGUMENT", f"unknown pandapower preset: {p_name!r}")
-        return getattr(pn, p_name)()
+        return factory()
 
     sn_mva = float(spec.get("sn_mva", 100.0))
     net = pp.create_empty_network(sn_mva=sn_mva)
@@ -308,27 +573,28 @@ def _run_pandapower_dc_opf(req: IndustryPhysicsRequest, t0: float) -> IndustryPh
 
 
 def _validate_sd_expr(expr: str, *, label: str) -> str:
-    cleaned = expr.strip()
-    lower = cleaned.lower()
+    cleaned = unicodedata.normalize("NFKC", expr).strip()
     if not cleaned or not _SAFE_SD_EXPR_RE.fullmatch(cleaned):
         raise SidecarError(400, "INVALID_ARGUMENT", f"unsafe expression in {label}: {expr!r}")
-    for tok in _FORBIDDEN_SD_TOKENS:
-        if tok in lower:
-            raise SidecarError(400, "INVALID_ARGUMENT", f"forbidden token in {label}: {tok!r}")
+    if "__" in cleaned:
+        raise SidecarError(400, "INVALID_ARGUMENT", f"forbidden dunder token in {label}")
+    for word in _SD_WORD_RE.findall(cleaned):
+        if word.lower() in _FORBIDDEN_SD_WORDS:
+            raise SidecarError(400, "INVALID_ARGUMENT", f"forbidden token in {label}: {word!r}")
     return cleaned
 
 
 def _build_vensim_mdl(spec: Mapping[str, Any]) -> str:
     if isinstance(spec.get("vensim_mdl"), str) and spec["vensim_mdl"].strip():
         raw_mdl = spec["vensim_mdl"]
-        lower = raw_mdl.lower()
-        for tok in _FORBIDDEN_SD_TOKENS:
-            if tok in lower:
-                raise SidecarError(
-                    400,
-                    "INVALID_ARGUMENT",
-                    f"forbidden token in vensim_mdl: {tok!r}",
-                )
+        if "\x00" in raw_mdl:
+            raise SidecarError(400, "INVALID_ARGUMENT", "NUL byte forbidden in vensim_mdl")
+        if len(raw_mdl.encode("utf-8")) > _MAX_VENSIM_MDL_BYTES:
+            raise SidecarError(
+                400,
+                "INVALID_ARGUMENT",
+                f"vensim_mdl exceeds max size ({_MAX_VENSIM_MDL_BYTES} bytes)",
+            )
         return str(raw_mdl)
 
     stocks = spec.get("stocks", {})
@@ -346,8 +612,10 @@ def _build_vensim_mdl(spec: Mapping[str, Any]) -> str:
     dt = float(spec.get("time_step", 1.0))
     if t_final <= t_init or dt <= 0.0:
         raise SidecarError(400, "INVALID_ARGUMENT", "invalid PYSD_ODE time bounds")
-    if math.ceil((t_final - t_init) / dt) > 10_000:
-        raise SidecarError(400, "INVALID_ARGUMENT", "PYSD_ODE step count exceeds 10000")
+    if math.ceil((t_final - t_init) / dt) > _MAX_VENSIM_STEPS:
+        raise SidecarError(
+            400, "INVALID_ARGUMENT", f"PYSD_ODE step count exceeds {_MAX_VENSIM_STEPS}"
+        )
 
     lines = ["{UTF-8}"]
     for s_name, s_cfg in stocks.items():
@@ -401,9 +669,309 @@ def _build_vensim_mdl(spec: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _walk_vensim_ast_node(node: Any) -> None:
+    """Recursively validate a PySD AbstractSyntax node before Python code generation."""
+    if node is None or isinstance(node, (int, float, bool, str)):
+        return
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            _walk_vensim_ast_node(item)
+        return
+    if isinstance(node, Mapping):
+        for k, v in node.items():
+            _walk_vensim_ast_node(k)
+            _walk_vensim_ast_node(v)
+        return
+
+    cls_name = type(node).__name__
+    mod_name = getattr(type(node), "__module__", "")
+    if mod_name.startswith("numpy"):
+        return
+    if cls_name not in _ALLOWED_VENSIM_AST_NAMES:
+        raise SidecarError(
+            400,
+            "INVALID_ARGUMENT",
+            f"forbidden Vensim construct in vensim_mdl: {cls_name}",
+        )
+
+    if cls_name == "CallStructure":
+        fn_ref = getattr(node, "function", None)
+        fn_name = str(getattr(fn_ref, "reference", fn_ref or ""))
+        norm_fn = unicodedata.normalize("NFKC", fn_name).strip().lower()
+        if any(norm_fn.startswith(pfx) for pfx in _FORBIDDEN_VENSIM_CALL_PREFIXES):
+            raise SidecarError(
+                400,
+                "INVALID_ARGUMENT",
+                f"forbidden Vensim function call in vensim_mdl: {fn_name!r}",
+            )
+
+    for attr_val in vars(node).values():
+        _walk_vensim_ast_node(attr_val)
+
+
+def _extract_numeric_control(el: Any) -> float | None:
+    comps = getattr(el, "components", None) or []
+    if len(comps) != 1:
+        return None
+    ast_val = getattr(comps[0], "ast", None)
+    if isinstance(ast_val, (int, float)) and not isinstance(ast_val, bool):
+        return float(ast_val)
+    return None
+
+
+def _validate_vensim_abstract_model(
+    abs_model: Any,
+    tmp_dir: Path,
+) -> tuple[float | None, float | None, float | None]:
+    """Validate parsed PySD AbstractModel for disallowed I/O, macros, and time-step bounds."""
+    resolved_tmp = tmp_dir.resolve()
+    t_init: float | None = None
+    t_final: float | None = None
+    dt: float | None = None
+
+    sections = getattr(abs_model, "sections", None) or []
+    if not sections:
+        raise SidecarError(400, "INVALID_ARGUMENT", "vensim_mdl produced no valid model sections")
+
+    for sec in sections:
+        sec_type = str(getattr(sec, "type", "main")).strip().lower()
+        if sec_type != "main":
+            raise SidecarError(
+                400,
+                "INVALID_ARGUMENT",
+                f"unsupported Vensim section type in vensim_mdl: {sec_type!r}",
+            )
+        sec_path = getattr(sec, "path", None)
+        if sec_path is not None:
+            cand = Path(str(sec_path)).resolve()
+            if not cand.is_relative_to(resolved_tmp):
+                raise SidecarError(
+                    403,
+                    "PERMISSION_DENIED",
+                    "vensim_mdl references external path outside sandbox",
+                )
+        for sub in getattr(sec, "subscripts", None) or []:
+            sub_val = getattr(sub, "subscripts", None)
+            if sub_val is not None:
+                _walk_vensim_ast_node(sub_val)
+
+        for el in getattr(sec, "elements", None) or []:
+            el_name = unicodedata.normalize("NFKC", str(getattr(el, "name", ""))).strip()
+            if "__" in el_name:
+                raise SidecarError(
+                    400,
+                    "INVALID_ARGUMENT",
+                    f"forbidden identifier in vensim_mdl: {el_name!r}",
+                )
+            upper_name = el_name.upper()
+            if upper_name == "INITIAL TIME":
+                t_init = _extract_numeric_control(el)
+            elif upper_name == "FINAL TIME":
+                t_final = _extract_numeric_control(el)
+            elif upper_name == "TIME STEP":
+                dt = _extract_numeric_control(el)
+
+            for comp in getattr(el, "components", None) or []:
+                _walk_vensim_ast_node(getattr(comp, "ast", None))
+
+    if t_init is not None and t_final is not None and dt is not None:
+        if not (math.isfinite(t_init) and math.isfinite(t_final) and math.isfinite(dt)):
+            raise SidecarError(400, "INVALID_ARGUMENT", "non-finite PYSD_ODE time bounds")
+        if t_final <= t_init or dt <= 0.0:
+            raise SidecarError(400, "INVALID_ARGUMENT", "invalid PYSD_ODE time bounds")
+        if math.ceil((t_final - t_init) / dt) > _MAX_VENSIM_STEPS:
+            raise SidecarError(
+                400, "INVALID_ARGUMENT", f"PYSD_ODE step count exceeds {_MAX_VENSIM_STEPS}"
+            )
+    return t_init, t_final, dt
+
+
+def _is_root_path_assign(stmt: ast.Assign) -> bool:
+    """Match the exact PySD boilerplate `_root = Path(__file__).parent`."""
+    if len(stmt.targets) != 1:
+        return False
+    tgt = stmt.targets[0]
+    if not (isinstance(tgt, ast.Name) and tgt.id == "_root"):
+        return False
+    val = stmt.value
+    return (
+        isinstance(val, ast.Attribute)
+        and val.attr == "parent"
+        and isinstance(val.value, ast.Call)
+        and isinstance(val.value.func, ast.Name)
+        and val.value.func.id == "Path"
+        and len(val.value.args) == 1
+        and isinstance(val.value.args[0], ast.Name)
+        and val.value.args[0].id == "__file__"
+        and not val.value.keywords
+    )
+
+
+def _is_init_outer_refs_fn(fn: ast.FunctionDef) -> bool:
+    """Match PySD's boilerplate `_init_outer_references(data)` function."""
+    if fn.name != "_init_outer_references" or fn.decorator_list:
+        return False
+    if len(fn.body) != 1 or not isinstance(fn.body[0], ast.For):
+        return False
+    loop = fn.body[0]
+    if not (
+        isinstance(loop.target, ast.Name)
+        and isinstance(loop.iter, ast.Name)
+        and len(loop.body) == 1
+        and isinstance(loop.body[0], ast.Assign)
+        and not loop.orelse
+    ):
+        return False
+    return True
+
+
+def _validate_generated_pysd_ast(py_source: str) -> None:
+    """Enforce a closed AST allowlist on PySD-generated Python before `pysd.load()`."""
+    try:
+        tree = ast.parse(py_source, filename="model.py")
+    except SyntaxError as exc:
+        raise SidecarError(
+            400, "INVALID_ARGUMENT", f"generated PySD module has invalid syntax: {exc}"
+        ) from exc
+
+    allowed_file_name_ids: set[int] = set()
+    allowed_for_node_ids: set[int] = set()
+
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Expr):
+            if not (isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)):
+                raise SidecarError(
+                    400, "INVALID_ARGUMENT", "unexpected top-level expression in PySD module"
+                )
+            continue
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.name not in _ALLOWED_PYSD_IMPORTS:
+                    raise SidecarError(
+                        400, "INVALID_ARGUMENT", f"forbidden import in PySD module: {alias.name!r}"
+                    )
+            continue
+        if isinstance(stmt, ast.ImportFrom):
+            mod = stmt.module or ""
+            if stmt.level != 0 or mod not in _ALLOWED_PYSD_IMPORT_FROM:
+                raise SidecarError(
+                    400, "INVALID_ARGUMENT", f"forbidden import-from in PySD module: {mod!r}"
+                )
+            allowed_names = _ALLOWED_PYSD_IMPORT_FROM[mod]
+            if allowed_names is not None:
+                for alias in stmt.names:
+                    if alias.name not in allowed_names:
+                        raise SidecarError(
+                            400,
+                            "INVALID_ARGUMENT",
+                            f"forbidden symbol {alias.name!r} from {mod!r}",
+                        )
+            continue
+        if isinstance(stmt, ast.Assign):
+            if _is_root_path_assign(stmt):
+                val = stmt.value
+                assert isinstance(val, ast.Attribute) and isinstance(val.value, ast.Call)
+                allowed_file_name_ids.add(id(val.value.args[0]))
+            continue
+        if isinstance(stmt, ast.FunctionDef):
+            if _is_init_outer_refs_fn(stmt):
+                allowed_for_node_ids.add(id(stmt.body[0]))
+            continue
+        raise SidecarError(
+            400,
+            "INVALID_ARGUMENT",
+            f"forbidden top-level statement in PySD module: {type(stmt).__name__}",
+        )
+
+    for node in ast.walk(tree):
+        if not isinstance(node, _ALLOWED_PYSD_AST_NODE_TYPES):
+            raise SidecarError(
+                400,
+                "INVALID_ARGUMENT",
+                f"forbidden AST node in PySD module: {type(node).__name__}",
+            )
+        if isinstance(node, ast.For) and id(node) not in allowed_for_node_ids:
+            raise SidecarError(400, "INVALID_ARGUMENT", "forbidden loop construct in PySD module")
+        if isinstance(node, ast.Attribute):
+            norm_attr = unicodedata.normalize("NFKC", node.attr)
+            if norm_attr.startswith("_") or norm_attr in _FORBIDDEN_PY_ATTRS:
+                raise SidecarError(
+                    400,
+                    "INVALID_ARGUMENT",
+                    f"forbidden attribute access in PySD module: {node.attr!r}",
+                )
+        elif isinstance(node, ast.Name):
+            norm_id = unicodedata.normalize("NFKC", node.id)
+            if norm_id == "__file__" and id(node) not in allowed_file_name_ids:
+                raise SidecarError(400, "INVALID_ARGUMENT", "forbidden __file__ access in PySD")
+            if norm_id in _FORBIDDEN_PY_NAMES:
+                raise SidecarError(
+                    400,
+                    "INVALID_ARGUMENT",
+                    f"forbidden builtin/module reference in PySD module: {node.id!r}",
+                )
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id == "Path":
+                if not (
+                    len(node.args) == 1
+                    and isinstance(node.args[0], ast.Name)
+                    and id(node.args[0]) in allowed_file_name_ids
+                ):
+                    raise SidecarError(
+                        400, "INVALID_ARGUMENT", "forbidden Path() call in PySD module"
+                    )
+
+
+def _validate_pysd_params(
+    raw_params: Any,
+    t_init: float | None,
+    t_final: float | None,
+    dt: float | None,
+) -> dict[str, float] | None:
+    if raw_params is None:
+        return None
+    if not isinstance(raw_params, Mapping):
+        raise SidecarError(400, "INVALID_ARGUMENT", "spec_json.params must be an object")
+    clean: dict[str, float] = {}
+    eff_init = t_init
+    eff_final = t_final
+    eff_dt = dt
+    for k, v in raw_params.items():
+        key = unicodedata.normalize("NFKC", str(k)).strip()
+        if not key or "__" in key or len(key) > 128:
+            raise SidecarError(400, "INVALID_ARGUMENT", f"invalid PYSD_ODE param name: {k!r}")
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise SidecarError(
+                400, "INVALID_ARGUMENT", f"PYSD_ODE param {key!r} must be a finite number"
+            )
+        fval = float(v)
+        if not math.isfinite(fval):
+            raise SidecarError(
+                400, "INVALID_ARGUMENT", f"PYSD_ODE param {key!r} must be a finite number"
+            )
+        clean[key] = fval
+        upper = key.upper().replace("_", " ")
+        if upper == "INITIAL TIME":
+            eff_init = fval
+        elif upper == "FINAL TIME":
+            eff_final = fval
+        elif upper == "TIME STEP":
+            eff_dt = fval
+    if eff_init is not None and eff_final is not None and eff_dt is not None:
+        if eff_final <= eff_init or eff_dt <= 0.0:
+            raise SidecarError(400, "INVALID_ARGUMENT", "invalid PYSD_ODE param time bounds")
+        if math.ceil((eff_final - eff_init) / eff_dt) > _MAX_VENSIM_STEPS:
+            raise SidecarError(
+                400, "INVALID_ARGUMENT", f"PYSD_ODE step count exceeds {_MAX_VENSIM_STEPS}"
+            )
+    return clean
+
+
 def _run_pysd_ode(req: IndustryPhysicsRequest, t0: float) -> IndustryPhysicsResponse:
     try:
         import pysd
+        from pysd.builders.python.python_model_builder import ModelBuilder
+        from pysd.translators.vensim.vensim_file import VensimFile
     except ImportError as exc:
         raise SidecarError(
             501, "ENGINE_NOT_INSTALLED", "pysd is not installed in this runtime tier"
@@ -414,9 +982,15 @@ def _run_pysd_ode(req: IndustryPhysicsRequest, t0: float) -> IndustryPhysicsResp
     try:
         mdl_path = tmp_dir / "model.mdl"
         mdl_path.write_text(mdl_text, encoding="utf-8")
-        model = pysd.read_vensim(str(mdl_path))
-        params = req.spec_json.get("params")
-        df = model.run(params=dict(params) if isinstance(params, Mapping) else None)
+        vf = VensimFile(str(mdl_path))
+        vf.parse()
+        abs_model = vf.get_abstract_model()
+        t_init, t_final, dt = _validate_vensim_abstract_model(abs_model, tmp_dir)
+        params = _validate_pysd_params(req.spec_json.get("params"), t_init, t_final, dt)
+        py_model_file = Path(ModelBuilder(abs_model).build_model())
+        _validate_generated_pysd_ast(py_model_file.read_text(encoding="utf-8"))
+        model = pysd.load(str(py_model_file))
+        df = model.run(params=params)
     except SidecarError:
         raise
     except Exception as exc:

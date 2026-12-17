@@ -1169,3 +1169,193 @@ async def test_industry_physics_pack_gating_and_engines(
         assert des_res["converged"] is True
         assert des_res["result_json"]["completed_jobs"] > 20
         assert des_res["result_json"]["bottleneck_station"] == "bottleneck_etch"
+
+
+@pytest.mark.asyncio
+async def test_industry_physics_vensim_mdl_and_pandapower_hardening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from security import SidecarError
+    from twin.industry_physics import _validate_generated_pysd_ast
+
+    monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
+    monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
+
+    # 1. Generated PySD AST verifier rejects arbitrary imports, dunder escapes, Path I/O, NFKC
+    for malicious_py in (
+        "import os\nx = os.system('id')\n",
+        "from pysd.py_backend.external import ExtData\n",
+        "def f():\n    return ().__class__.__mro__\n",
+        "from pathlib import Path\nx = Path('/etc/passwd').read_text()\n",
+        "def f():\n    return eval('1+1')\n",
+        "def f():\n    return \uff45\uff56\uff41\uff4c('1+1')\n",
+    ):
+        with pytest.raises(SidecarError) as exc_info:
+            _validate_generated_pysd_ast(malicious_py)
+        assert exc_info.value.status_code == 400
+
+    valid_customer_mdl = """{UTF-8}
+Inventory = INTEG ( Production - Demand, 100 )
+~ Units
+~ 客户原始 Vensim 模型 |
+
+Production = SMOOTH( Target Production, 2 )
+~ Units/Day
+~ |
+
+Target Production = IF THEN ELSE( Inventory < 80, 15, Base Target ) + STEP( 2, 5 )
+~ Units/Day
+~ |
+
+Base Target = 10
+~ Units/Day
+~ |
+
+Demand = MAX( 0, 12 * EXP( -0.01 * Time ) ) + ZIDZ( 1, 2 )
+~ Units/Day
+~ |
+
+FINAL TIME = 10
+~ Day
+~ |
+
+INITIAL TIME = 0
+~ Day
+~ |
+
+SAVEPER = TIME STEP
+~ Day
+~ |
+
+TIME STEP = 1
+~ Day
+~ |
+
+\\\\---/// Sketch information - do not modify anything except names
+V300  Do not put anything below this section - it will be ignored
+"""
+
+    xls_exfil_mdl = """{UTF-8}
+Secret = GET XLS DATA('/etc/passwd', 'Sheet1', '1', 'A1')
+~
+~ |
+FINAL TIME = 10
+~
+~ |
+INITIAL TIME = 0
+~
+~ |
+SAVEPER = TIME STEP
+~
+~ |
+TIME STEP = 1
+~
+~ |
+"""
+
+    dos_mdl = """{UTF-8}
+Inventory = INTEG ( 1, 0 )
+~
+~ |
+FINAL TIME = 1000
+~
+~ |
+INITIAL TIME = 0
+~
+~ |
+SAVEPER = TIME STEP
+~
+~ |
+TIME STEP = 0.001
+~
+~ |
+"""
+
+    transport = ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        sd_hdrs = _auth_headers(
+            extra={"X-AxPoint-Pack-Enabled": "true", "X-AxPoint-Enabled-Pack": "semi_supply"}
+        )
+        # 2. Valid customer raw vensim_mdl executes safely with params override
+        r_base = await client.post(
+            "/twin/industry/run",
+            headers=sd_hdrs,
+            json={
+                "pack_id": "semi_supply",
+                "engine_kind": "PYSD_ODE",
+                "spec_json": {"vensim_mdl": valid_customer_mdl},
+            },
+        )
+        assert r_base.status_code == 200, r_base.text
+        base_inv = r_base.json()["result_json"]["final_values"]["Inventory"]
+
+        r_ok = await client.post(
+            "/twin/industry/run",
+            headers=sd_hdrs,
+            json={
+                "pack_id": "semi_supply",
+                "engine_kind": "PYSD_ODE",
+                "spec_json": {"vensim_mdl": valid_customer_mdl, "params": {"Base Target": 14}},
+            },
+        )
+        assert r_ok.status_code == 200, r_ok.text
+        ok_body = r_ok.json()
+        assert ok_body["converged"] is True
+        assert ok_body["result_json"]["timestamps"][-1] == 10.0
+        assert ok_body["result_json"]["final_values"]["Inventory"] > base_inv
+
+        # 3. External file read via GET XLS DATA rejected before execution
+        r_xls = await client.post(
+            "/twin/industry/run",
+            headers=sd_hdrs,
+            json={
+                "pack_id": "semi_supply",
+                "engine_kind": "PYSD_ODE",
+                "spec_json": {"vensim_mdl": xls_exfil_mdl},
+            },
+        )
+        assert r_xls.status_code == 400
+        assert r_xls.json()["error_code"] == "INVALID_ARGUMENT"
+
+        # 4. Raw vensim_mdl step-count DoS rejected
+        r_dos = await client.post(
+            "/twin/industry/run",
+            headers=sd_hdrs,
+            json={
+                "pack_id": "semi_supply",
+                "engine_kind": "PYSD_ODE",
+                "spec_json": {"vensim_mdl": dos_mdl},
+            },
+        )
+        assert r_dos.status_code == 400
+        assert r_dos.json()["error_code"] == "INVALID_ARGUMENT"
+
+        # 5. pandapower preset allowlist rejects non-allowlisted symbols & accepts case4gs
+        pg_hdrs = _auth_headers(
+            extra={"X-AxPoint-Pack-Enabled": "true", "X-AxPoint-Enabled-Pack": "power_grid"}
+        )
+        for bad_preset in ("sorted_from_json", "__init__", "os"):
+            r_bad_pp = await client.post(
+                "/twin/industry/run",
+                headers=pg_hdrs,
+                json={
+                    "pack_id": "power_grid",
+                    "engine_kind": "PANDAPOWER_AC_PF",
+                    "spec_json": {"preset": bad_preset},
+                },
+            )
+            assert r_bad_pp.status_code == 400
+            assert r_bad_pp.json()["error_code"] == "INVALID_ARGUMENT"
+
+        r_ok_pp = await client.post(
+            "/twin/industry/run",
+            headers=pg_hdrs,
+            json={
+                "pack_id": "power_grid",
+                "engine_kind": "PANDAPOWER_AC_PF",
+                "spec_json": {"preset": "case4gs"},
+            },
+        )
+        assert r_ok_pp.status_code == 200, r_ok_pp.text
+        assert r_ok_pp.json()["converged"] is True
