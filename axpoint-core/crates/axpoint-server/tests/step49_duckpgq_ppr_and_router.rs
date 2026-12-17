@@ -661,11 +661,13 @@ async fn step49_db_bitemporal_ppr_four_backend_router_and_forecast_embargo() -> 
 }
 
 async fn seed_tenant(owner_pool: &PgPool, tenant_id: &str) -> TestResult {
-    sqlx::query("INSERT INTO ax_tenants (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING")
-        .bind(tenant_id)
-        .bind("Step 49 Tenant")
-        .execute(owner_pool)
-        .await?;
+    sqlx::query(
+        "INSERT INTO sec_tenants (tenant_id, display_name) VALUES ($1, $2) ON CONFLICT (tenant_id) DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind("Step 49 Tenant")
+    .execute(owner_pool)
+    .await?;
     Ok(())
 }
 
