@@ -127,12 +127,18 @@ pub(crate) fn execute_duckdb_pushdown_all(
         }
         GraphAlgo::Pagerank => solve_pagerank_pushdown(&conn, nodes, params),
         GraphAlgo::Kcore => solve_kcore_pushdown(&conn, nodes),
-        GraphAlgo::StronglyConnected | GraphAlgo::Louvain | GraphAlgo::BetweennessCentrality => {
-            Err(AppError::bad(
-                "LIMIT_OUT_OF_RANGE",
-                "algorithm is not supported by DUCKDB_PUSHDOWN",
-            ))
-        }
+        GraphAlgo::StronglyConnected
+        | GraphAlgo::Louvain
+        | GraphAlgo::BetweennessCentrality
+        | GraphAlgo::LeidenMultiplex
+        | GraphAlgo::TemporalMotif
+        | GraphAlgo::MaxFlowMinCut
+        | GraphAlgo::HypergraphCentrality
+        | GraphAlgo::NestedSbm
+        | GraphAlgo::WeightedBetweennessApprox => Err(AppError::bad(
+            "LIMIT_OUT_OF_RANGE",
+            "algorithm is not supported by DUCKDB_PUSHDOWN",
+        )),
     }
 }
 

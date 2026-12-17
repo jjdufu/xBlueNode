@@ -1146,3 +1146,87 @@ pub struct DecideApprovalParams {
     /// Optional reviewer comment.
     pub comment: String,
 }
+
+/// Typed `FlowNode.config` contract for [`FlowOperator::OptimizeSolve`] (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptimizeSolveOpConfig {
+    /// Target `AxSim` sandbox UUID.
+    pub sandbox_id: Uuid,
+    /// Optimization solver backend.
+    #[serde(default)]
+    pub solver_kind: crate::enums::OptimizeSolverKind,
+    /// Optimization task specification JSON matching [`crate::sim::OptimizeSolveRequest`].
+    pub spec: serde_json::Value,
+}
+
+/// Typed `FlowNode.config` contract for [`FlowOperator::CausalRca`] (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CausalRcaOpConfig {
+    /// Target subgraph slug (`"main"` default).
+    #[serde(default)]
+    pub subgraph_slug: Option<String>,
+    /// Causal task kind (`RCA_ANOMALY`, `RCA_DISTRIBUTION_SHIFT`, `DISCOVERY_PCMCI`, or `INFLUENCE_MEU`).
+    #[serde(default)]
+    pub run_kind: crate::enums::CausalRunKind,
+    /// Target anomalous node/metric key.
+    pub target_node: String,
+    /// Optional source `DuckLake` table name.
+    #[serde(default)]
+    pub lake_table: Option<String>,
+}
+
+/// Typed `FlowNode.config` contract for [`FlowOperator::EntityResolve`] (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityResolveOpConfig {
+    /// Target subgraph slug (`"main"` default).
+    #[serde(default)]
+    pub subgraph_slug: Option<String>,
+    /// Probabilistic resolution mode (`DEDUPE` or `LINK`).
+    #[serde(default)]
+    pub mode: crate::enums::ErMode,
+    /// Left `DuckLake` dataset table name.
+    pub left_lake_table: String,
+    /// Optional right `DuckLake` dataset table name (`LINK` mode).
+    #[serde(default)]
+    pub right_lake_table: Option<String>,
+    /// Primary record identifier column name.
+    pub id_column: String,
+}
+
+/// Typed `FlowNode.config` contract for [`FlowOperator::ForecastSeries`] (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForecastSeriesOpConfig {
+    /// Source `DuckLake` dataset name.
+    pub dataset_name: String,
+    /// Forecasting model family.
+    #[serde(default)]
+    pub model_kind: crate::enums::ForecastModelKind,
+    /// Hierarchical reconciliation strategy.
+    #[serde(default)]
+    pub reconciliation: crate::enums::ForecastReconciliation,
+    /// Forecast horizon steps (`1..=365`).
+    pub horizon_steps: i32,
+    /// Embargo steps (`>= horizon_steps` for `LIGHTGBM_CONFORMAL`).
+    #[serde(default)]
+    pub embargo_steps: i32,
+    /// Optional output dataset name.
+    #[serde(default)]
+    pub output_dataset: Option<String>,
+}
+
+/// Typed `FlowNode.config` contract for [`FlowOperator::FmuCoSim`] (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FmuCoSimOpConfig {
+    /// Registered `.fmu` model slug.
+    pub model_slug: String,
+    /// Simulation start time in seconds.
+    #[serde(default)]
+    pub start_time: f64,
+    /// Simulation stop time in seconds.
+    pub stop_time: f64,
+    /// Fixed communication step size in seconds.
+    pub step_size: f64,
+    /// Optional parameter overrides JSON object.
+    #[serde(default)]
+    pub start_values: serde_json::Value,
+}

@@ -2333,6 +2333,14 @@ fn execute_graph_algorithm(
                 })
                 .collect())
         }
+        GraphAlgo::LeidenMultiplex
+        | GraphAlgo::TemporalMotif
+        | GraphAlgo::MaxFlowMinCut
+        | GraphAlgo::HypergraphCentrality
+        | GraphAlgo::NestedSbm
+        | GraphAlgo::WeightedBetweennessApprox => {
+            Err(AppError::Unsupported("SIDECAR_GRAPH_ALGO_REQUIRED"))
+        }
     }
 }
 

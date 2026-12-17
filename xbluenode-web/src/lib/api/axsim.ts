@@ -1,8 +1,14 @@
 import { z } from "zod";
 import { requestJson } from "./client";
 import type {
+  CausalRunKind,
   DeadlineWindowStatus,
+  FmiVersion,
   InterventionMode,
+  MonteCarloSamplerKind,
+  OptimizeSolverKind,
+  OptimizeStatus,
+  PhysicsEngineKind,
   ReplayOriginMode,
   SimEventTriggerKind,
   SimThresholdOp,
@@ -11,7 +17,7 @@ import type { GeoPoint, GeoShapeDto, SpatialFilterSpec } from "./xblue";
 
 export type SandboxStatus = "CLONING" | "READY" | "ARCHIVED";
 export type GraphDirection = "OUT" | "IN" | "BOTH";
-export type SimMode = "STEADY" | "STEPPED";
+export type SimMode = "STEADY" | "STEPPED" | "OPTIMIZE";
 export type ScenarioStatus = "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED";
 export type DecisionStatus =
   | "PENDING_APPROVAL"
@@ -62,6 +68,7 @@ export interface UncertaintyConfig {
   samples: number;
   coefficient_cv: number;
   seed: number;
+  sampler_kind?: MonteCarloSamplerKind;
 }
 
 export interface SimParams {
@@ -970,4 +977,251 @@ export function getPanelReplaySeries(
   id: string
 ): Promise<SimReplaySeriesResponse> {
   return axsimApi.getPanelReplaySeries(id);
+}
+
+// ============================================================================
+// Phase 7 (Step 47~52): Prescriptive Optimization, Causal Inference, Sobol
+// Sensitivity & FMI / Industry Physics Digital Twin Contracts
+// ============================================================================
+
+export type OptimizeDirection = "MINIMIZE" | "MAXIMIZE";
+
+export interface EdgeSensitivityRank {
+  edge_type: string;
+  src_type: string;
+  dst_type: string;
+  sobol_s1: number;
+  sobol_st: number;
+}
+
+export interface SensitivityAnalysisRequest {
+  target_node_id: string;
+  target_metric: string;
+  actions?: AxSimAction[];
+  params?: SimParams;
+  top_k?: number;
+}
+
+export interface SensitivityAnalysisResponse {
+  target_node_id: string;
+  target_metric: string;
+  sampler_kind: MonteCarloSamplerKind;
+  mean_value: number;
+  p10: number;
+  p50: number;
+  p90: number;
+  rankings: EdgeSensitivityRank[];
+}
+
+export interface OptimizeVariableDomain {
+  target_node_id: string;
+  metric_key: string;
+  mode?: InterventionMode;
+  min_value: number;
+  max_value: number;
+  step_size?: number | null;
+  discrete_values?: number[];
+  at_step?: number;
+}
+
+export interface OptimizeObjectiveSpec {
+  target_node_id?: string | null;
+  target_type_name?: string | null;
+  metric_key: string;
+  direction?: OptimizeDirection;
+}
+
+export interface OptimizeSolveRequest {
+  name: string;
+  solver_kind?: OptimizeSolverKind;
+  objective: OptimizeObjectiveSpec;
+  variables?: OptimizeVariableDomain[];
+  constraints?: SimGoalConstraint[];
+  solver_payload?: Record<string, unknown>;
+  time_limit_sec?: number;
+  num_workers?: number;
+  random_seed?: number;
+}
+
+export interface OptimizeSolveResponse {
+  optimization_id?: string | null;
+  linked_scenario_id?: string | null;
+  status: OptimizeStatus;
+  objective_value?: number | null;
+  optimality_gap?: number | null;
+  proposed_actions: AxSimAction[];
+  binding_constraints: string[];
+  shadow_prices: Record<string, number>;
+  verified_by_forward_kernel: boolean;
+  residual_breaches: DeadlineDiagnostic[];
+  diagnostics_json: Record<string, unknown>;
+  duration_ms: number;
+}
+
+export interface SimOptimizationRecord {
+  id: string;
+  sandbox_id: string;
+  name: string;
+  solver_kind: OptimizeSolverKind;
+  status: OptimizeStatus;
+  spec_json: Record<string, unknown>;
+  proposed_actions: AxSimAction[];
+  objective_value?: number | null;
+  optimality_gap?: number | null;
+  diagnostics_json: Record<string, unknown>;
+  linked_scenario_id?: string | null;
+  duration_ms: number;
+  created_by?: string | null;
+  created_at: string;
+  completed_at?: string | null;
+}
+
+export interface CausalDiscoverRequest {
+  subgraph_slug?: string;
+  lake_table: string;
+  time_col: string;
+  variable_cols: string[];
+  run_kind?: CausalRunKind;
+  ci_test?: string;
+  tau_min?: number;
+  tau_max?: number;
+  fdr_alpha?: number;
+  random_seed?: number;
+}
+
+export interface CausalDiscoveredEdge {
+  src_metric: string;
+  dst_metric: string;
+  lag_steps: number;
+  coefficient: number;
+  p_value: number;
+  maturity: "PROPOSED";
+}
+
+export interface CausalDiscoverResponse {
+  run_id?: string | null;
+  proposed_draft_id?: string | null;
+  sample_count: number;
+  edges: CausalDiscoveredEdge[];
+  duration_ms: number;
+}
+
+export interface CausalDagEdge {
+  src: string;
+  dst: string;
+}
+
+export interface CausalRcaRequest {
+  subgraph_slug?: string;
+  run_kind?: CausalRunKind;
+  dag_edges: CausalDagEdge[];
+  target_node: string;
+  baseline_rows?: Array<Record<string, number>>;
+  anomaly_rows?: Array<Record<string, number>>;
+  lake_table?: string | null;
+  random_seed?: number;
+}
+
+export interface CausalRcaNodeAttribution {
+  node: string;
+  contribution: number;
+  ci_low?: number | null;
+  ci_high?: number | null;
+  share: number;
+}
+
+export interface CausalRcaResponse {
+  run_id?: string | null;
+  target_node: string;
+  attributions: CausalRcaNodeAttribution[];
+  duration_ms: number;
+}
+
+export interface InfluenceDiagramRequest {
+  subgraph_slug?: string;
+  diagram_spec: Record<string, unknown>;
+  evidence?: Record<string, string>;
+}
+
+export interface InfluenceDecisionPolicy {
+  decision_node: string;
+  recommended_state: string;
+  expected_utility: number;
+  state_utilities: Record<string, number>;
+}
+
+export interface InfluenceDiagramResponse {
+  run_id?: string | null;
+  max_expected_utility: number;
+  policies: InfluenceDecisionPolicy[];
+  duration_ms: number;
+}
+
+export interface CausalRunRecord {
+  id: string;
+  subgraph_slug: string;
+  run_kind: CausalRunKind;
+  status: string;
+  spec_json: Record<string, unknown>;
+  result_json: Record<string, unknown>;
+  proposed_draft_id?: string | null;
+  duration_ms: number;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface FmuModelRecord {
+  id: string;
+  subgraph_slug: string;
+  slug: string;
+  display_name: string;
+  fmi_version: FmiVersion;
+  storage_rel_path: string;
+  sha256_hex: string;
+  input_vars_json: unknown[];
+  output_vars_json: unknown[];
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface RegisterFmuModelRequest {
+  subgraph_slug?: string;
+  slug: string;
+  display_name: string;
+  fmi_version?: FmiVersion;
+  storage_rel_path: string;
+  sha256_hex: string;
+  input_vars_json?: unknown[];
+  output_vars_json?: unknown[];
+}
+
+export interface FmuSimulateRequest {
+  model_slug: string;
+  start_time?: number;
+  stop_time: number;
+  step_size: number;
+  start_values?: Record<string, number>;
+  input_series?: Record<string, number[]>;
+  output_vars?: string[];
+}
+
+export interface FmuSimulateResponse {
+  fmi_version: FmiVersion;
+  timestamps: number[];
+  outputs: Record<string, number[]>;
+  duration_ms: number;
+}
+
+export interface IndustryPhysicsRequest {
+  pack_id: string;
+  engine_kind: PhysicsEngineKind;
+  spec_json: Record<string, unknown>;
+  random_seed?: number;
+}
+
+export interface IndustryPhysicsResponse {
+  engine_kind: PhysicsEngineKind;
+  converged: boolean;
+  result_json: Record<string, unknown>;
+  duration_ms: number;
 }

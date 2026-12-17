@@ -51,6 +51,16 @@ function suggestedOutputPathsForOperator(kind: FlowOperator): string[] {
       return ["scored_rows", "regime_code", "boundary_margin", "model_id", "maturity"];
     case "PANEL_REPLAY":
       return ["replay_id", "terminal_multiple", "max_drawdown", "retention_rate"];
+    case "OPTIMIZE_SOLVE":
+      return ["optimization_id", "status", "objective_value", "proposed_actions", "verified_by_forward_kernel"];
+    case "CAUSAL_RCA":
+      return ["run_id", "target_node", "attributions"];
+    case "ENTITY_RESOLVE":
+      return ["run_id", "pairs_evaluated", "candidates"];
+    case "FORECAST_SERIES":
+      return ["run_id", "empirical_coverage", "max_reconciliation_error", "output_dataset"];
+    case "FMU_CO_SIM":
+      return ["fmi_version", "timestamps", "outputs"];
   }
 }
 

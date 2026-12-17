@@ -37,6 +37,8 @@
 | 0027 | `0027_data_apis_and_incremental_transforms.sql` | 基线增量 | 原生参数化 Data API 表 `an_data_apis`、调用计量表 `an_data_api_calls`（强制租户 RLS）及 `an_transform_drafts` 增量物化水位线列 | [API_CONTRACT.md](../API_CONTRACT.md) §1 |
 | 0028 | `0028_federated_state_truth_and_bitemporal.sql` | Step 41～43 | `SNAPSHOT_PK_DIFF` 同步模式、`EDGE_TYPE` 安全策略与授权、`LOUVAIN / BETWEENNESS_CENTRALITY / KCORE` 图算法、`xb_mappings` 联邦直查与权威等级、`xb_nodes.field_sources`、双时态历史表 `xb_node_history` / `xb_link_history`、`ax_sandboxes` 历史时点与规则指纹、副本消融验证表 `xb_ablation_runs` | [01-STEP41](../../plans/completed/v6-federated-runtime-and-app-factory-step41-46/federated-and-runtime/01-STEP41-TRUE-LOG-CDC-DURABLE-STREAMS-AND-WIDE-TABLE-DECOMPOSE.md) §41.1 |
 | 0029 | `0029_pack_registry_and_sync_compensation.sql` | Step 43～44 | `ax_action_log` 外部同步补偿列、`ax_outbox` 动作触发主题、`RERANK` 模型用途、两级受控共享仓库 `ax_shared_listings` / `ax_shared_subscriptions`、看板增量快照表 `xv_dashboard_snapshots`、MCP OAuth 2.0 PKCE 授权码表 `sec_mcp_oauth_codes` 与审计动作扩展 | [04-STEP44](../../plans/completed/v6-federated-runtime-and-app-factory-step41-46/factory-and-ecosystem/04-STEP44-APP-PACK-EXPORT-CAPABILITY-REGISTRY-SDK-AND-MCP-OAUTH.md) §44.1 |
+| 0030 | `0030_prescriptive_causal_and_er.sql` | Step 47 / 50 | `GraphAlgo`（`LEIDEN_MULTIPLEX / TEMPORAL_MOTIF / MAX_FLOW_MIN_CUT / HYPERGRAPH_CENTRALITY / NESTED_SBM / WEIGHTED_BETWEENNESS_APPROX`）与 `AuditAction` 枚举约束扩展、逆向优化任务表 `ax_sim_optimizations`、因果发现与反事实根因表 `ax_causal_runs`、概率实体解析运行表 `xb_er_runs` 与候选审核表 `xb_er_candidates`（强制租户 RLS） | [01-STEP47](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/01-STEP47-PARSER-SPLINK-ER-LINKML-AND-FORECAST.md) §47.1 |
+| 0031 | `0031_scientific_graph_forecast_and_twin.sql` | Step 48～50 | 时序预测与共形校准运行表 `an_forecast_runs`（`chk_forecast_embargo_leaks`）、`hg_edges` 双时态事实有效期列（`valid_from / valid_to / invalidated_by`）、`xb_nodes` H3 六边形空间索引列（`h3_res7 / h3_res9`）与 FMI 物理协同仿真模型表 `ax_sim_fmu_models`（强制租户 RLS） | [02-STEP48](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/02-STEP48-CAUSAL-DISCOVERY-OPTIMIZATION-AND-PHYSICS-TWIN.md) §48.1 |
 
 Step 01 与 Step 06 不含迁移（Step 06 使用 0006 中的映射表与 0004 中的时序表）。
 
@@ -49,10 +51,10 @@ Step 01 与 Step 06 不含迁移（Step 06 使用 0006 中的映射表与 0004 �
 | `hg_docs` | 0001 | 0003（`upload_id`） | 仓库已有 / 02 | 是（0002 开启） |
 | `hg_paras` | 0001 | 0013（`pii_spans`） | 仓库已有 / 13 | 是 |
 | `hg_entities` | 0001 | 0004 | 仓库已有 / 03 | 是 |
-| `hg_edges`、`hg_embeddings` | 0001 | — | 仓库已有 | 是 |
-| `xb_node_types` | 0001 | 0006、0013、0018（语义分层与业务域）、0021（`actions` 契约） | 05 / 13 / 18 / 26 | 是 |
+| `hg_edges`、`hg_embeddings` | 0001 | 0031（`hg_edges` 双时态 `valid_from / valid_to / invalidated_by`） | 仓库已有 / 49 | 是 |
+| `xb_node_types` | 0001 | 0006、0013、0018（语义分层与业务域）、0021（`actions` 契约）、0028（`state_machine`、`authoritative_mappings`） | 05 / 13 / 18 / 26 / 43 | 是 |
 | `xb_edge_types` | 0001 | 0006、0021（`spec` 边派生与聚合规则） | 05 / 26 | 是 |
-| `xb_nodes` | 0001 | 0004、0006、0017（`subgraph_slug` 隔离）、0023（`geo_shape`） | 03 / 05 / 17 / 28 | 是 |
+| `xb_nodes` | 0001 | 0004、0006、0017（`subgraph_slug` 隔离）、0023（`geo_shape`）、0028（`field_sources`）、0031（`h3_res7 / h3_res9`） | 03 / 05 / 17 / 28 / 43 / 50 | 是 |
 | `xb_links` | 0001 | 0004、0006、0017（`subgraph_slug` 隔离）、0021（`metrics`、`row_version`） | 03 / 05 / 17 / 26 | 是 |
 | `ax_flows` | 0001 | 0007 | 07 | 是 |
 | `ax_sandboxes` | 0001 | 0010 | 10 | 是 |
@@ -60,13 +62,13 @@ Step 01 与 Step 06 不含迁移（Step 06 使用 0006 中的映射表与 0004 �
 | `sec_users` | 0002 | 0013 | 00 / 13 | 是 |
 | `sec_roles`、`sec_user_roles` | 0002 | — | 00 | 是 |
 | `sec_api_tokens` | 0002 | 0017（`token_profile`、`web_base_url`） | 00 / 09 / 17 | 是 |
-| `sec_audit_logs` | 0002 | 0013（哈希链）、0017（构建与克隆动作）、0018（快照回退动作）、0019（`IM_ACCOUNT_BIND`）、0020（`CHART_PUBLISH`）、0021（`OBJECT_ACTION_INVOKE`、`TRIAL_TICK_CERTIFY`）、0024（`HARNESS_VERIFY_RUN`） | 00 / 13 / 17 / 18 / 21 / 25 / 26 / 29 | 是（应用角色无 UPDATE / DELETE） |
+| `sec_audit_logs` | 0002 | 0013（哈希链）、0017（构建与克隆动作）、0018（快照回退动作）、0019（`IM_ACCOUNT_BIND`）、0020（`CHART_PUBLISH`）、0021（`OBJECT_ACTION_INVOKE`、`TRIAL_TICK_CERTIFY`）、0024（`HARNESS_VERIFY_RUN`）、0025、0029、0030（Phase 7 科学计算与优化审计动作） | 00 / 13 / 17 / 18 / 21 / 25 / 26 / 29 / 36 / 44 / 50 | 是（应用角色无 UPDATE / DELETE） |
 | `ax_jobs`、`ax_outbox` | 0002 | — | 00 | 是 |
 | `ax_retention_policies` | 0002 | 0019（`IM_EVENT_DEDUP` 目标） | 00 / 21 | 是 |
 | `ds_credentials`、`ds_connections`、`ds_column_meta`、`ds_sync_jobs`、`ds_uploads`、`ds_webhooks`、`ds_webhook_buffer`、`ds_stream_offsets`、`ds_quality_rules`、`ds_glossary_terms`、`ds_lineage` | 0003 | — | 02 | 是 |
 | `ds_datasets` | 0003 | 0013（归属、密级）、0024（`LOG_CDC`、常驻流与租约列） | 02 / 13 / 29 | 是 |
 | `xb_metric_series`（按月分区，含 `xb_metric_series_default`） | 0004 | — | 03 | 是 |
-| `xb_metric_rollups`、`xb_rollup_watermarks`、`xb_rollup_dirty`、`xb_entity_links`、`xb_graph_algo_results` | 0004 | — | 03 | 是 |
+| `xb_metric_rollups`、`xb_rollup_watermarks`、`xb_rollup_dirty`、`xb_entity_links`、`xb_graph_algo_results` | 0004 | 0028、0030（`xb_graph_algo_results` 图算法枚举扩充） | 03 / 42 / 47 / 49 | 是 |
 | `xb_link_metric_series`、`xb_runtime_certifications` | 0021 | — | 26 | 是 |
 | `xb_competency_suites`、`xb_harness_runs` | 0024 | — | 29 | 是 |
 | `an_metrics`、`an_saved_queries`、`an_query_history` | 0005 | — | 04 | 是 |
@@ -103,6 +105,8 @@ Step 01 与 Step 06 不含迁移（Step 06 使用 0006 中的映射表与 0004 �
 | `an_data_apis`、`an_data_api_calls` | 0027 | — | 基线增量 | 是 |
 | `xb_node_history`、`xb_link_history`、`xb_ablation_runs` | 0028 | — | 43 | 是 |
 | `ax_shared_listings`、`ax_shared_subscriptions`、`xv_dashboard_snapshots`、`sec_mcp_oauth_codes` | 0029 | — | 44 | 是 |
+| `ax_sim_optimizations`、`ax_causal_runs`、`xb_er_runs`、`xb_er_candidates` | 0030 | — | 47 / 48 / 50 | 是 |
+| `an_forecast_runs`、`ax_sim_fmu_models` | 0031 | — | 47 / 48 / 50 | 是 |
 | `ax_backups` | 0014 | — | 14 | 否（平台级，仅 `default` 租户 `OPS_ADMIN` 经接口访问） |
 
 DuckLake 目录表位于 `lake_catalog` 模式，属主为 `axpoint_lake`，由 DuckLake 扩展自行创建与迁移，不在 `deploy/migrations/` 中。

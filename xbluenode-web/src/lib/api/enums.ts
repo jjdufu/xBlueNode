@@ -173,7 +173,13 @@ export type GraphAlgo =
   | "LABEL_PROPAGATION"
   | "LOUVAIN"
   | "BETWEENNESS_CENTRALITY"
-  | "KCORE";
+  | "KCORE"
+  | "LEIDEN_MULTIPLEX"
+  | "TEMPORAL_MOTIF"
+  | "MAX_FLOW_MIN_CUT"
+  | "HYPERGRAPH_CENTRALITY"
+  | "NESTED_SBM"
+  | "WEIGHTED_BETWEENNESS_APPROX";
 
 export type AggFn =
   | "SUM"
@@ -207,7 +213,12 @@ export type FlowOperator =
   | "HTTP_CALL"
   | "AGENT_TASK"
   | "TABULAR_SCORE"
-  | "PANEL_REPLAY";
+  | "PANEL_REPLAY"
+  | "OPTIMIZE_SOLVE"
+  | "CAUSAL_RCA"
+  | "ENTITY_RESOLVE"
+  | "FORECAST_SERIES"
+  | "FMU_CO_SIM";
 
 export type TriggerType =
   | "MANUAL"
@@ -366,7 +377,13 @@ export type AuditAction =
   | "REGISTRY_REVOKE"
   | "VIEW_COPILOT_PATCH"
   | "MCP_OAUTH_GRANT"
-  | "ACTION_SYNC_RETRY";
+  | "ACTION_SYNC_RETRY"
+  | "SIM_OPTIMIZE_RUN"
+  | "CAUSAL_RUN"
+  | "ER_CANDIDATE_DECIDE"
+  | "ONTOLOGY_IMPORT"
+  | "FORECAST_RUN"
+  | "FMU_SIM_RUN";
 
 export type TokenKind =
   | "ACCESS"
@@ -454,7 +471,11 @@ export type DeadlineWindowStatus =
   | "ACTIONABLE_WINDOW"
   | "IMMEDIATE_BREACH_UNAVOIDABLE_BY_LAG";
 
-export type GraphAlgoBackend = "PETGRAPH_MEMORY" | "DUCKDB_PUSHDOWN";
+export type GraphAlgoBackend =
+  | "PETGRAPH_MEMORY"
+  | "DUCKDB_PUSHDOWN"
+  | "DUCKPGQ_CSR"
+  | "SIDECAR_SCIENCE";
 
 export type HarnessRunStatus = "PASS" | "GAP_DETECTED" | "FAILED";
 
@@ -502,3 +523,63 @@ export type SharedReviewStatus =
   | "APPROVED"
   | "SUSPENDED"
   | "UNLISTED";
+
+export type ParserEngine = "AUTO" | "PYMUPDF" | "MINERU" | "DOCLING";
+
+export type ErMode = "DEDUPE" | "LINK";
+
+export type ErDecision = "PENDING" | "MERGED" | "BRIDGED" | "REJECTED";
+
+export type OntologyExportFormat =
+  | "LINKML_YAML"
+  | "OWL_TURTLE"
+  | "JSON_SCHEMA"
+  | "SHACL";
+
+export type ForecastModelKind =
+  | "AUTO_ARIMA"
+  | "AUTO_ETS"
+  | "AUTO_THETA"
+  | "SEASONAL_NAIVE"
+  | "LIGHTGBM_CONFORMAL";
+
+export type ForecastReconciliation =
+  | "NONE"
+  | "BOTTOM_UP"
+  | "TOP_DOWN"
+  | "MINT_SHRINK";
+
+export type OptimizeSolverKind =
+  | "ORTOOLS_CPSAT"
+  | "ORTOOLS_VRP"
+  | "HIGHS_MIP"
+  | "SCIP_MINLP"
+  | "CASADI_NMPC";
+
+export type OptimizeStatus =
+  | "PENDING"
+  | "RUNNING"
+  | "OPTIMAL"
+  | "FEASIBLE"
+  | "INFEASIBLE"
+  | "TIMEOUT"
+  | "FAILED";
+
+export type CausalRunKind =
+  | "DISCOVERY_PCMCI"
+  | "DISCOVERY_LPCMCI"
+  | "RCA_ANOMALY"
+  | "RCA_DISTRIBUTION_SHIFT"
+  | "INFLUENCE_MEU";
+
+export type MonteCarloSamplerKind = "PSEUDO_RANDOM" | "SOBOL_QMC";
+
+export type PhysicsEngineKind =
+  | "PANDAPOWER_AC_PF"
+  | "PANDAPOWER_DC_OPF"
+  | "PYSD_ODE"
+  | "SIMPY_DES";
+
+export type FmiVersion = "2.0" | "3.0";
+
+export type AxqlExecutionBackend = "DUCKDB_CTE" | "DUCKPGQ_CSR";

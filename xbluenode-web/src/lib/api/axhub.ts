@@ -3,6 +3,7 @@ import type {
   ConnectorType,
   DataType,
   JobStatus,
+  ParserEngine,
   PiiCategory,
   QualityRuleKind,
   SourceKind,
@@ -757,4 +758,14 @@ export interface DecomposePreviewResponse {
   total_columns: number;
   suggested_entities: DecomposeEntitySuggestion[];
   suggested_links: DecomposeLinkSuggestion[];
+}
+
+export interface UploadParseOptions {
+  parser_engine?: ParserEngine;
+  ocr?: boolean;
+  log_format?: string;
+  json_explode?: boolean;
+  record_tag?: string;
+  split_by?: string;
+  parse_nested_json?: boolean;
 }

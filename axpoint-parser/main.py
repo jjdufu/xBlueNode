@@ -13,11 +13,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from causal.router import router as causal_router
 from charts import render_chart_bytes, shutdown_chart_pool
 from connectors.base import arrow_table_to_preview
 from connectors.mqtt_stream import shutdown_mqtt_subscriber_pool
 from connectors.registry import create_connector, list_connector_specs
+from er.router import router as er_router
 from exporters import export_document, normalize_export_format
+from forecast.router import router as forecast_router
+from graph_algo.router import router as graph_algo_router
 from lake.decompose import preview_wide_table_decomposition
 from lake.maintenance import run_maintenance
 from lake.reference import install_reference_dataset, list_reference_catalog
@@ -29,6 +33,8 @@ from lake.writer import (
     preview_lake,
     sync_dataset,
 )
+from ontology.router import router as ontology_router
+from optimize.router import router as optimize_router
 from parsers.engine import (
     parse_bytes_to_markdown,
     parse_preview,
@@ -84,6 +90,7 @@ from security import (
     validate_tenant_id,
 )
 from settings import get_model_path
+from twin.router import router as twin_router
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -99,6 +106,7 @@ _STATUS_ERROR_CODES: dict[int, str] = {
     415: "UNSUPPORTED_FORMAT",
     422: "PARSE_FAILED",
     429: "RATE_LIMITED",
+    501: "ENGINE_NOT_INSTALLED",
     502: "UPSTREAM_PARSER",
     504: "UPSTREAM_TIMEOUT",
 }
@@ -117,6 +125,13 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 app.add_middleware(InternalTokenMiddleware)
+app.include_router(er_router)
+app.include_router(ontology_router)
+app.include_router(forecast_router)
+app.include_router(graph_algo_router)
+app.include_router(causal_router)
+app.include_router(optimize_router)
+app.include_router(twin_router)
 
 
 @app.exception_handler(SidecarError)
@@ -211,7 +226,9 @@ def health() -> dict[str, object]:
 @app.post("/parse", response_model=ParseResponse)
 async def parse_document(
     file: Annotated[UploadFile, File(...)],
+    parser_engine: Annotated[str | None, Form()] = None,
 ) -> ParseResponse:
+    _ = parser_engine
     raw = await read_limited(file)
     if not raw:
         raise SidecarError(400, "INVALID_ARGUMENT", "Uploaded file is empty")
@@ -228,6 +245,7 @@ def _merge_parse_options(
     record_tag: str | None = None,
     split_by: str | None = None,
     parse_nested_json: str | None = None,
+    parser_engine: str | None = None,
 ) -> dict[str, str]:
     merged_opts: dict[str, str] = {}
     if options:
@@ -248,6 +266,7 @@ def _merge_parse_options(
         ("record_tag", record_tag),
         ("split_by", split_by),
         ("parse_nested_json", parse_nested_json),
+        ("parser_engine", parser_engine),
     ):
         if val is not None and val != "":
             merged_opts[key] = val
@@ -265,6 +284,7 @@ async def parse_unified_endpoint(
     record_tag: Annotated[str | None, Form()] = None,
     split_by: Annotated[str | None, Form()] = None,
     parse_nested_json: Annotated[str | None, Form()] = None,
+    parser_engine: Annotated[str | None, Form()] = None,
 ) -> UnifiedParseResponse:
     tenant_id = _header_tenant(request)
     tz = _header_timezone(request)
@@ -280,6 +300,7 @@ async def parse_unified_endpoint(
         record_tag=record_tag,
         split_by=split_by,
         parse_nested_json=parse_nested_json,
+        parser_engine=parser_engine,
     )
 
     return parse_unified(
@@ -319,6 +340,7 @@ async def parse_preview_endpoint(
     record_tag: Annotated[str | None, Form()] = None,
     split_by: Annotated[str | None, Form()] = None,
     parse_nested_json: Annotated[str | None, Form()] = None,
+    parser_engine: Annotated[str | None, Form()] = None,
 ) -> UnifiedParseResponse:
     tenant_id = _header_tenant(request)
     tz = _header_timezone(request)
@@ -334,6 +356,7 @@ async def parse_preview_endpoint(
         record_tag=record_tag,
         split_by=split_by,
         parse_nested_json=parse_nested_json,
+        parser_engine=parser_engine,
     )
 
     return parse_preview(

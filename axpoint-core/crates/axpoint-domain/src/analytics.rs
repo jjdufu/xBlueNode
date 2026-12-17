@@ -10,8 +10,9 @@ use uuid::Uuid;
 
 use crate::axhub::{ColumnMeta, Dataset};
 use crate::enums::{
-    AggFn, ConnectorType, DataType, DesignMaturity, GroundingMode, Permission, PiiCategory,
-    RollupGrain, SyncMode, WidgetKind,
+    AggFn, AxqlExecutionBackend, ConnectorType, DataType, DesignMaturity, ForecastModelKind,
+    ForecastReconciliation, GroundingMode, Permission, PiiCategory, RollupGrain, SyncMode,
+    WidgetKind,
 };
 
 /// Principal context passed into [`crate::ports::AnalyticsQueryPort`] methods.
@@ -1732,6 +1733,9 @@ pub struct AxqlCompilePlan {
     /// `true` when compiled from `SELECT GRAPH FROM MATCH (...)` (`02-STEP42` §42.0).
     #[serde(default)]
     pub returns_graph: bool,
+    /// Graph path execution backend (`DUCKPGQ_CSR` when `duckpgq` is active, else `DUCKDB_CTE`; `03-STEP49` §49.0).
+    #[serde(default)]
+    pub execution_backend: AxqlExecutionBackend,
 }
 
 /// Node vertex item returned inside [`AxqlGraphPayload`] for `SELECT GRAPH` queries (`02-STEP42` §42.0).
@@ -1885,6 +1889,9 @@ pub struct SidecarScoreEvaluateRequest {
     /// Optional relative path to serialized ranker weights under `AXPOINT_DATA_ROOT`.
     #[serde(default)]
     pub artifact_relpath: String,
+    /// Optional `MAPIE` conformal significance level `alpha ∈ (0.01, 0.5)` for prediction intervals (`01-STEP47` §47.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conformal_alpha: Option<f64>,
 }
 
 /// Internal Sidecar response from `POST /scoring/evaluate` (`02-STEP37` §37.0 & `03-STEP38` §38.2).
@@ -1907,6 +1914,9 @@ pub struct SidecarScoreEvaluateResponse {
     /// Optional inferred output column profiles for `regime_output_lake_table`.
     #[serde(default)]
     pub regime_schema: Vec<crate::axhub::ColumnProfile>,
+    /// Empirical holdout conformal interval coverage when `conformal_alpha` is enabled (`01-STEP47` §47.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empirical_coverage: Option<f64>,
 }
 
 /// Internal Sidecar request for `POST /scoring/train` (`02-STEP37` §37.1).
@@ -2102,6 +2112,172 @@ pub struct NewDataApiCallInput {
     pub params_json: serde_json::Value,
     /// Optional error code.
     pub error_code: Option<String>,
+}
+
+/// Ordered step discriminant inside a structured [`LogicalFormPlan`] (`03-STEP49` §49.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LogicalFormStepKind {
+    /// Retrieve grounded paragraphs from hypergraph document knowledge base.
+    RetrieveDocs,
+    /// Traverse typed ontology relationships via `AxQL` / `DuckPGQ`.
+    GraphTraverse,
+    /// Execute deterministic semantic metric or guarded SQL aggregation.
+    MetricAgg,
+    /// Query or run a deterministic `AxSim` scenario.
+    SimQuery,
+}
+
+/// Single deterministic tool-chain step inside a [`LogicalFormPlan`] (`03-STEP49` §49.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogicalFormStep {
+    /// Step identifier referenced by subsequent steps.
+    pub step_id: String,
+    /// Deterministic execution stage kind.
+    pub kind: LogicalFormStepKind,
+    /// Structured JSON arguments validated against step schema.
+    #[serde(default)]
+    pub args: serde_json::Value,
+}
+
+/// Constrained JSON Schema multi-step compound query plan preventing intermediate LLM arithmetic (`03-STEP49` §49.0).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogicalFormPlan {
+    /// Ordered deterministic execution steps.
+    #[serde(default)]
+    pub steps: Vec<LogicalFormStep>,
+    /// Optional final synthesis hint referencing concrete step outputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synthesis_template: Option<String>,
+}
+
+/// Parent-to-child aggregation edge defining a forecast hierarchy tree (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForecastHierarchyEdge {
+    /// Parent aggregate node/series identifier.
+    pub parent_id: String,
+    /// Child leaf/intermediate node/series identifier.
+    pub child_id: String,
+}
+
+const fn default_forecast_seed() -> u64 {
+    42
+}
+
+/// Request payload for `POST /api/analytics/forecast/run` and Sidecar `POST /forecast/run` (`01-STEP47` & `04-STEP50`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForecastRunRequest {
+    /// Source `DuckLake` time-series dataset name.
+    pub dataset_name: String,
+    /// Monotonic time step or timestamp column name.
+    pub time_col: String,
+    /// Entity / series identifier column name.
+    pub entity_col: String,
+    /// Numeric target series value column name.
+    pub value_col: String,
+    /// Forecasting model family (`AUTO_ARIMA`, `AUTO_ETS`, `AUTO_THETA`, `SEASONAL_NAIVE`, `LIGHTGBM_CONFORMAL`).
+    #[serde(default)]
+    pub model_kind: ForecastModelKind,
+    /// Hierarchical reconciliation strategy (`NONE`, `BOTTOM_UP`, `TOP_DOWN`, `MINT_SHRINK`).
+    #[serde(default)]
+    pub reconciliation: ForecastReconciliation,
+    /// Forecast horizon in steps (`1..=365`).
+    pub horizon_steps: i32,
+    /// Anti-leakage embargo gap in steps (`>= horizon_steps` mandatory for `LIGHTGBM_CONFORMAL`).
+    #[serde(default)]
+    pub embargo_steps: i32,
+    /// Optional conformal significance level `alpha ∈ (0.01, 0.5)` for `(1 - alpha)` intervals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conformal_alpha: Option<f64>,
+    /// Optional series hierarchy edges enabling `HierarchicalForecast` reconciliation.
+    #[serde(default)]
+    pub hierarchy_edges: Vec<ForecastHierarchyEdge>,
+    /// Optional seasonal period length (e.g. `7`, `12`, `24`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_length: Option<u32>,
+    /// Optional target `DuckLake` dataset name to persist reconciled predictions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_dataset: Option<String>,
+    /// Deterministic seed (default `42`).
+    #[serde(default = "default_forecast_seed")]
+    pub random_seed: u64,
+}
+
+/// Single forecasted time-series point with optional conformal interval bounds (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForecastPoint {
+    /// Series / entity identifier.
+    pub entity_id: String,
+    /// Forecast step label or timestamp string.
+    pub step: String,
+    /// Point forecast (reconciled when `reconciliation != NONE`).
+    pub y_hat: f64,
+    /// Lower conformal prediction bound, if requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pred_lower: Option<f64>,
+    /// Upper conformal prediction bound, if requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pred_upper: Option<f64>,
+}
+
+/// Response payload from `POST /api/analytics/forecast/run` and Sidecar `POST /forecast/run` (`01-STEP47` & `04-STEP50`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForecastRunResponse {
+    /// Persisted `an_forecast_runs.id`, when saved by Core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<Uuid>,
+    /// Forecasting model executed.
+    pub model_kind: ForecastModelKind,
+    /// Hierarchical reconciliation strategy applied.
+    pub reconciliation: ForecastReconciliation,
+    /// Empirical holdout coverage when conformal calibration was executed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empirical_coverage: Option<f64>,
+    /// Maximum absolute coherence discrepancy `|sum(children) - parent|` across hierarchy nodes (`< 1e-6` when coherent).
+    #[serde(default)]
+    pub max_reconciliation_error: f64,
+    /// Forecasted series points.
+    pub points: Vec<ForecastPoint>,
+    /// Summary evaluation metrics JSON (`mae`, `rmse`, `smape`, etc.).
+    #[serde(default)]
+    pub metrics_json: serde_json::Value,
+    /// Optional persisted output `DuckLake` table name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_dataset: Option<String>,
+    /// Wall-clock duration in milliseconds.
+    pub duration_ms: i32,
+}
+
+/// Persisted `an_forecast_runs` record (`02-STEP48` §48.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForecastRunRecord {
+    /// Forecast run UUID.
+    pub id: Uuid,
+    /// Source dataset name.
+    pub dataset_name: String,
+    /// Forecasting model kind.
+    pub model_kind: ForecastModelKind,
+    /// Hierarchical reconciliation strategy.
+    pub reconciliation: ForecastReconciliation,
+    /// Forecast horizon in steps.
+    pub horizon_steps: i32,
+    /// Embargo steps enforced.
+    pub embargo_steps: i32,
+    /// Optional conformal significance alpha.
+    pub conformal_alpha: Option<f64>,
+    /// Lifecycle status (`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`).
+    pub status: String,
+    /// Serialized request specification JSON.
+    pub spec_json: serde_json::Value,
+    /// Evaluation metrics JSON.
+    pub metrics_json: serde_json::Value,
+    /// Optional output dataset name.
+    pub output_dataset: Option<String>,
+    /// Creator user UUID.
+    pub created_by: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
 }
 
 #[cfg(test)]

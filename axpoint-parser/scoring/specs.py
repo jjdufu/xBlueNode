@@ -336,6 +336,7 @@ class SidecarScoreEvaluateRequest(BaseModel):
     regime_output_lake_table: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,62}$")
     spec_json: dict[str, Any]
     artifact_relpath: str = ""
+    conformal_alpha: float | None = Field(default=None, gt=0.0, lt=0.5)
 
     @field_validator("regime_output_lake_table", mode="before")
     @classmethod
@@ -360,3 +361,4 @@ class SidecarScoreEvaluateResponse(BaseModel):
         serialization_alias="schema",
     )
     regime_schema: list[ColumnProfile] = Field(default_factory=list)
+    empirical_coverage: float | None = None

@@ -4,7 +4,10 @@ import type {
   AlertStatus,
   Environment,
   FlowOperator,
+  ForecastModelKind,
+  ForecastReconciliation,
   NotifyKind,
+  OptimizeSolverKind,
   OutboxTopic,
   RunStatus,
   Severity,
@@ -2988,5 +2991,52 @@ export function retryActionSync(actionLogId: number): Promise<ActionLogRecord> {
     `/api/axflow/actions/${encodeURIComponent(String(actionLogId))}/retry-sync`,
     { method: "POST" }
   );
+}
+
+// ============================================================================
+// Phase 7 (Step 47~52): Scientific Operator Configuration Contracts
+// ============================================================================
+
+export interface OptimizeSolveOpConfig {
+  sandbox_id: string;
+  name: string;
+  solver_kind?: OptimizeSolverKind;
+  spec: Record<string, unknown>;
+}
+
+export interface CausalRcaOpConfig {
+  subgraph_slug?: string;
+  target_node: string;
+  lake_table?: string | null;
+  spec?: Record<string, unknown>;
+}
+
+export interface EntityResolveOpConfig {
+  target_type_name: string;
+  source_datasets: string[];
+  auto_merge_threshold?: number;
+  review_threshold?: number;
+}
+
+export interface ForecastSeriesOpConfig {
+  dataset_name: string;
+  time_col: string;
+  entity_col: string;
+  value_col: string;
+  model_kind?: ForecastModelKind;
+  reconciliation?: ForecastReconciliation;
+  horizon_steps: number;
+  embargo_steps?: number;
+  conformal_alpha?: number | null;
+  output_dataset?: string | null;
+}
+
+export interface FmuCoSimOpConfig {
+  sandbox_id?: string | null;
+  model_slug: string;
+  start_time?: number;
+  stop_time: number;
+  step_size: number;
+  output_vars?: string[];
 }
 

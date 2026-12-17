@@ -10,6 +10,8 @@ import type {
   DesignMaturity,
   EndpointKind,
   Environment,
+  ErDecision,
+  ErMode,
   GeoPredicateOp,
   GraphAlgo,
   GraphAlgoBackend,
@@ -17,6 +19,7 @@ import type {
   HarnessGapKind,
   HarnessRunStatus,
   MetricSourceTag,
+  OntologyExportFormat,
   PiiCategory,
   PropagationPathKind,
   RollupGrain,
@@ -3878,4 +3881,135 @@ export interface TypedSdkCodeResponse {
   language: "typescript" | "python";
   filename: string;
   code: string;
+}
+
+// ============================================================================
+// Phase 7 (Step 47~52): Probabilistic ER, LinkML Ontology Interop, Stratified
+// Datalog Rules & H3 Spatial Rollup Contracts
+// ============================================================================
+
+export type ErComparisonKind =
+  | "EXACT"
+  | "JARO_WINKLER"
+  | "LEVENSHTEIN"
+  | "NUMERIC_TOLERANCE";
+
+export interface ErComparisonRule {
+  column: string;
+  kind?: ErComparisonKind;
+  thresholds?: number[];
+}
+
+export interface ErRunRequest {
+  target_type_name: string;
+  mode?: ErMode;
+  source_datasets?: string[];
+  blocking_rules?: string[];
+  comparisons?: ErComparisonRule[];
+  auto_merge_threshold?: number;
+  review_threshold?: number;
+  max_candidates?: number;
+  random_seed?: number;
+}
+
+export interface ErRunRecord {
+  id: string;
+  subgraph_slug: string;
+  mode: ErMode;
+  status: string;
+  spec_json: Record<string, unknown>;
+  summary_json: Record<string, unknown>;
+  candidate_count: number;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface ErCandidateRecord {
+  id: string;
+  run_id: string;
+  left_source: string;
+  left_key: string;
+  right_source: string;
+  right_key: string;
+  match_probability: number;
+  match_weight: number;
+  cluster_id: string;
+  bayes_breakdown: Record<string, unknown>;
+  decision: ErDecision;
+  decided_by?: string | null;
+  decided_at?: string | null;
+}
+
+export interface DecideErCandidateRequest {
+  decision: ErDecision;
+  reason?: string | null;
+}
+
+export interface OntologyExportResponse {
+  format: OntologyExportFormat;
+  content_type: string;
+  content: string;
+  class_count: number;
+  relation_count: number;
+}
+
+export interface OntologyImportRequest {
+  subgraph_slug?: string;
+  format?: OntologyExportFormat;
+  content: string;
+  summary?: string | null;
+}
+
+export interface OntologyImportResponse {
+  draft_id?: string | null;
+  schema_doc: Record<string, unknown>;
+  warnings: string[];
+}
+
+export interface DatalogAtom {
+  predicate: string;
+  terms: string[];
+  negated?: boolean;
+}
+
+export interface DatalogRuleSpec {
+  name: string;
+  head: DatalogAtom;
+  body: DatalogAtom[];
+}
+
+export interface DatalogEvalRequest {
+  subgraph_slug?: string;
+  rules: DatalogRuleSpec[];
+  base_facts?: Record<string, string[][]>;
+  query_predicate?: string | null;
+  max_iterations?: number;
+}
+
+export interface DatalogEvalResponse {
+  derived_facts: Record<string, string[][]>;
+  strata_count: number;
+  iterations: number;
+  converged: boolean;
+}
+
+export interface H3RollupRequest {
+  subgraph_slug?: string;
+  type_name?: string | null;
+  resolution?: number;
+  metric_key?: string | null;
+  bbox?: [number, number, number, number] | null;
+}
+
+export interface H3CellBucket {
+  h3_index: string;
+  center: GeoPoint;
+  node_count: number;
+  metric_sum?: number | null;
+  metric_avg?: number | null;
+}
+
+export interface H3RollupResponse {
+  resolution: number;
+  cells: H3CellBucket[];
 }

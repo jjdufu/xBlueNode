@@ -187,10 +187,11 @@ pub async fn probe_analytics_runtime() -> Result<String, AppError> {
 }
 
 /// Installs the required `DuckDB` offline extensions (`icu`, `ducklake`, `postgres`, `mysql_scanner`,
-/// `sqlite_scanner`) into `$HOME/.duckdb/extensions/` during container image build (`05-STEP04` §04.1).
+/// `sqlite_scanner`) and best-effort community `duckpgq` into `$HOME/.duckdb/extensions/` during
+/// container image build (`05-STEP04` §04.1, `03-STEP49` §49.1).
 ///
 /// # Errors
-/// Returns [`AppError::Config`] if opening in-memory `DuckDB` or executing `INSTALL` fails.
+/// Returns [`AppError::Config`] if opening in-memory `DuckDB` or executing core `INSTALL` fails.
 pub fn install_duckdb_extensions() -> Result<(), AppError> {
     let conn = duckdb::Connection::open_in_memory()
         .map_err(|err| AppError::Config(format!("duckdb open_in_memory failed: {err}")))?;
@@ -198,6 +199,12 @@ pub fn install_duckdb_extensions() -> Result<(), AppError> {
         "INSTALL icu; INSTALL ducklake; INSTALL postgres; INSTALL mysql_scanner; INSTALL sqlite_scanner;",
     )
     .map_err(|err| AppError::Config(format!("duckdb extension install failed: {err}")))?;
+    if let Err(err) = conn.execute_batch("INSTALL duckpgq FROM community; LOAD duckpgq;") {
+        tracing::warn!(
+            error = %err,
+            "optional community extension duckpgq unavailable; AxQL MATCH will fall back to DUCKDB_CTE"
+        );
+    }
     Ok(())
 }
 

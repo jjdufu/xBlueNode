@@ -1309,6 +1309,7 @@ impl AnalyticsQueryPort for MockAnalytics {
             snapshot_id: 7,
             schema: Vec::new(),
             regime_schema: Vec::new(),
+            empirical_coverage: None,
         }))
     }
     fn train_tabular_ranker(
@@ -4797,7 +4798,10 @@ mod step10_causal_sim_tests {
         };
         assert_eq!(out.get("sandbox_id"), Some(&serde_json::json!(sb_id)));
         assert_eq!(sim_port.calls.lock().await.len(), 1);
-        assert_eq!(crate::default_operator_specs().len(), 12);
+        assert_eq!(
+            crate::default_operator_specs().len(),
+            FlowOperator::ALL.len()
+        );
         Ok(())
     }
 

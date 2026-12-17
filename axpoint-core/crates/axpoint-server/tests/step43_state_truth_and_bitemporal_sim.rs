@@ -1039,20 +1039,17 @@ async fn verify_authority_rank_arbitration(
         .get("items")
         .and_then(serde_json::Value::as_array)
         .ok_or("missing mappings items array")?;
-    let erp_id = mappings
-        .iter()
-        .find(|m| m.get("name").and_then(serde_json::Value::as_str) == Some("erp_master"))
-        .and_then(|m| m.get("id"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or("missing erp_master mapping")?
-        .parse::<Uuid>()?;
-    let crm_id = mappings
-        .iter()
-        .find(|m| m.get("name").and_then(serde_json::Value::as_str) == Some("crm_low_rank"))
-        .and_then(|m| m.get("id"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or("missing crm_low_rank mapping")?
-        .parse::<Uuid>()?;
+    let mapping_id = |name: &str| -> Result<Uuid, Box<dyn std::error::Error>> {
+        Ok(mappings
+            .iter()
+            .find(|m| m.get("name").and_then(serde_json::Value::as_str) == Some(name))
+            .and_then(|m| m.get("id"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("missing {name} mapping"))?
+            .parse::<Uuid>()?)
+    };
+    let erp_id = mapping_id("erp_master")?;
+    let crm_id = mapping_id("crm_low_rank")?;
 
     let cols = mock_account_lake_columns();
     let erp_rows: Vec<serde_json::Map<String, serde_json::Value>> = serde_json::from_value(

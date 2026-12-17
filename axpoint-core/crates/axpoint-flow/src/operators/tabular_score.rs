@@ -134,6 +134,7 @@ where
             regime_output_lake_table: reg_ds.as_ref().map(|d| d.lake_table.clone()),
             spec_json: model.spec_json.clone(),
             artifact_relpath: model.artifact_relpath.clone(),
+            conformal_alpha: None,
         };
         let evaluated = self
             .analytics

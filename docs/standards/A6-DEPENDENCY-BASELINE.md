@@ -17,6 +17,7 @@
 | pgvector | `0.8.x` | 镜像内置 |
 | DuckDB | `2.0.x` | Rust 与 Python 两侧保持同一大版本 |
 | DuckLake 扩展 | `1.0.x` | 构建镜像时 `INSTALL ducklake; INSTALL postgres;`，运行期禁止自动安装 |
+| DuckPGQ 扩展 | `community`（DuckDB 2.0） | 构建镜像或预装脚本执行 `INSTALL duckpgq FROM community; LOAD duckpgq;`，供 `AxQL` `MATCH` 属性图 CSR 加速；扩展不可用时自动降级回退至 `DUCKDB_CTE` 递归 CTE 路径 |
 | sqlx-cli | `0.9.x` | `cargo install sqlx-cli --no-default-features --features rustls,postgres` |
 
 ## 2. Rust（`axpoint-core/Cargo.toml` → `[workspace.dependencies]`）
@@ -65,6 +66,8 @@
 | 13 | `cedar-policy` | 4.14 | ABAC 策略求值 |
 | 13 | `hkdf` | 0.12 | 按租户派生脱敏密钥 |
 | 28 | `geo` | 0.29（`use-serde`） | 纯 Rust 多边形围栏包含判定、球面缓冲距离与凸包求解（MIT / Apache-2.0） |
+| 50 | `openqmc-rs` | 0.3 | 纯安全 Rust Sobol 准蒙特卡洛低差异序列与 Saltelli-Sobol 全局灵敏度分析（Apache-2.0，零 `unsafe`） |
+| 50 | `h3o` | 0.11 | 纯安全 Rust H3 空间六边形层级索引与空间上卷聚合（BSD-3-Clause，零 `unsafe`） |
 | 测试 | `testcontainers` / `testcontainers-modules` | 0.28 | Kafka、MinIO 等外部服务集成测试 |
 | 测试 | `insta` | 1 | 快照测试 |
 | 测试 | `proptest` | 1 | 表达式 AST 格式化与重解析往返属性测试（Step 06） |
@@ -91,7 +94,15 @@ dependencies = [
   "xlsxwriter==3.3.*", "jinja2>=3.1,<4", "weasyprint==70.*", "cairosvg>=2.7,<3",
   # Step 13 PII 识别（spaCy 中文模型 zh_core_web_sm 以 wheel 形式在镜像构建时离线安装）
   "presidio-analyzer==2.2.*", "presidio-anonymizer==2.2.*", "spacy>=3.8,<4",
+  "spacy-pkuseg>=1.0.0,<2.0.0", "lightgbm>=4.5,<5",
   "opentelemetry-instrumentation-fastapi>=0.50b0",
+  # Phase 7（Step 47~48）科学计算、概率实体消歧、本体互操作、分层预测、因果发现与处方级优化（lite 默认内置）
+  "pymupdf>=1.25,<2", "pymupdf4llm>=0.0.17,<2",
+  "splink>=4.0,<6", "linkml>=1.8,<2", "linkml-runtime>=1.8,<2",
+  "mapie>=0.9,<2", "statsforecast>=2.0,<3", "hierarchicalforecast>=1.0,<2",
+  "tigramite>=5.2,<6", "dowhy>=0.11,<1", "pyagrum>=1.16,<3",
+  "ortools>=9.11,<10", "highspy>=1.8,<2", "casadi>=3.6,<4",
+  "igraph>=0.11,<2", "leidenalg>=0.10,<1", "raphtory>=0.14,<1", "hypernetx>=2.3,<3", "fastjsonschema>=2.20,<3",
 ]
 
 [project.optional-dependencies]
@@ -100,6 +111,9 @@ full = [
   # A3 中镜像层为 full 的驱动（依赖系统库或体积较大）
   "pymssql>=2.3,<3", "oracledb>=2", "dmPython>=2.5", "pyhive[hive_pure_sasl]>=0.7",
   "cassandra-driver>=3.29,<4", "happybase>=1.2,<2",
+  # Phase 7（Step 47~48）重型版面解析、非线性混合整数与物理机理引擎（full 可选）
+  "mineru>=1.0,<3", "pyscipopt>=5.2,<7", "fmpy>=0.3.20,<1",
+  "pandapower>=2.14,<4", "pysd>=3.14,<4", "simpy>=4.1,<5",
 ]
 dev = ["pytest>=8", "pytest-asyncio>=0.24", "testcontainers>=4.8", "ruff>=0.8", "mypy>=1.13", "reportlab>=4.2", "syrupy>=4.8", "respx>=0.21"]
 ```

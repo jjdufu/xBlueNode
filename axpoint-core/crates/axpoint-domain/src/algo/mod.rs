@@ -138,6 +138,14 @@ pub fn execute_algorithm_on_graph(
             betweenness_centrality(graph, bc_params)
         }
         GraphAlgo::Kcore => kcore_decomposition(graph),
+        GraphAlgo::LeidenMultiplex
+        | GraphAlgo::TemporalMotif
+        | GraphAlgo::MaxFlowMinCut
+        | GraphAlgo::HypergraphCentrality
+        | GraphAlgo::NestedSbm
+        | GraphAlgo::WeightedBetweennessApprox => {
+            Err(AppError::Unsupported("SIDECAR_GRAPH_ALGO_REQUIRED"))
+        }
     }
 }
 

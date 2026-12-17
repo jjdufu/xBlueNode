@@ -287,6 +287,24 @@
   - `GET /.well-known/oauth-authorization-server`、`POST /api/auth/mcp-oauth/authorize` 与 `POST /api/auth/mcp-oauth/token`：标准 RFC 8414 元数据与 `S256` PKCE 单次授权码换发 `MCP_CALL` 作用域令牌；
   - `POST /api/xblueview/dashboards/{id}/copilot {prompt, focused_widget_id?}`、`GET /api/xblueview/dashboards/{id}/snapshots` 与 `POST /api/xblueview/dashboards/{id}/snapshots/{snapshot_id}/restore`：焦点感知单组件增量改看板（强制过 `sql_guard`）与一键快照回退。
 
+### Phase 7 逆向决策优化、因果发现归因与科学图谱建模增量契约（Step 47～50）
+
+> 注：以下 Core 端点契约在 L28 先行锁定 DTO / 迁移 / 前端类型，具体 Axum 路由于 Step 49～50 实现 PR 中挂载并同步登记至 `A4` §1～§11。
+
+- 科学图谱、六路 PPR 召回与 H3 / Datalog（`AxQuery` / `AxAnalytics` / `xBlueStudio`，Step 49～50）：
+  - `POST /api/analytics/axql/compile` / `POST /api/analytics/axql/run`：`AxqlCompilePlan` 新增 `execution_backend: "DUCKDB_CTE" | "DUCKPGQ_CSR"`，变长路径与 `ANY SHORTEST` 优先下推 `DuckPGQ` CSR 内存图并在缺失扩展时确定性回退递归 CTE；
+  - `POST /api/chat/query`：支持可选 `as_of` 回溯 `hg_edges` 双时态有效期（`valid_from / valid_to / invalidated_by`），升级为包含纯 Rust `ppr_multihop` 的六路超图融合召回；
+  - `POST /api/xblue/graph/algorithms/{algo}`：扩充 `LEIDEN_MULTIPLEX`、`TEMPORAL_MOTIF`、`MAX_FLOW_MIN_CUT`、`HYPERGRAPH_CENTRALITY`、`NESTED_SBM`、`WEIGHTED_BETWEENNESS_APPROX` 与四后端路由 `GraphAlgoBackend`（`PETGRAPH_MEMORY | DUCKDB_PUSHDOWN | DUCKPGQ_CSR | SIDECAR_SCIENCE`）；
+  - `POST /api/xblue/geo/h3-rollup`（`DATA_READ` → `200 H3RollupResponse`）：基于纯 Rust `h3o` 按 H3 分辨率聚合受行级动态视野治理的节点数量与指标并输出 `GeoJSON FeatureCollection`；
+  - `POST /api/xblue/subgraphs/{slug}/datalog-eval`（`DATA_READ` → `200 DatalogEvalResponse`）：纯 Safe Rust 分层 Semi-Naive Datalog 固定点递归推理（股权穿透与环形互保闭环）；
+  - `POST /api/xblue/er/run`、`GET /api/xblue/er/runs/{id}/candidates`、`POST /api/xblue/er/candidates/{id}/decide`（`STUDIO_EDIT`，写 `ER_CANDIDATE_DECIDE` 审计）及 `POST /api/xblue/subgraphs/{slug}/ontology/{export,import}`（导入落入 `PROPOSED` 草稿并写 `ONTOLOGY_IMPORT` 审计）。
+- 共形层级预测、逆向约束优化、因果归因与物理协同仿真（`AxAnalytics` / `AxSim` / `AxFlow`，Step 47～50）：
+  - `POST /api/analytics/forecast/run`（`DATA_READ`，写 `FORECAST_RUN` 审计）：调用 Sidecar `/forecast/run` 执行多序列统计预测与 `MINT_SHRINK` 层级协调，强制校验 `LIGHTGBM_CONFORMAL` 下的 `embargo_steps >= horizon_steps`；
+  - `POST /api/axsim/sandboxes/{id}/optimize` / `GET /api/axsim/sandboxes/{id}/optimizations`（`SIM_RUN` / `DATA_READ`，写 `SIM_OPTIMIZE_RUN` 审计）：`AxSim` 第三模态 `OPTIMIZE`，求解最优 `AxSimAction[]` 提案并由纯 Rust `AxSim` 前向内核二次独立复核 `verified_by_forward_kernel`，落入 `PROPOSED` 候选场景；`UncertaintyConfig` 扩充 `sampler_kind: "PSEUDO_RANDOM" | "SOBOL_QMC"`（默认 `SOBOL_QMC`）；
+  - `POST /api/axsim/causal/discover`（`STUDIO_EDIT`）、`POST /api/axsim/causal/rca`（`SIM_RUN`）与 `POST /api/axsim/causal/influence`（`SIM_RUN`，写 `CAUSAL_RUN` 审计）：滞后时序因果发现（落入 `PROPOSED` 模型草稿）、反事实异常根因定位与影响图 MEU 决策；
+  - `POST /api/axsim/fmu/models`、`POST /api/axsim/sandboxes/{id}/fmu-run`（`SIM_RUN`，写 `FMU_SIM_RUN` 审计）：FMI 2.0/3.0 物理模型注册与协同仿真步进，以及受扩展包启停门禁约束的行业物理算子；
+  - `AxFlow` 算子清单扩充 `OPTIMIZE_SOLVE`、`CAUSAL_RCA`、`ENTITY_RESOLVE`、`FORECAST_SERIES` 与 `FMU_CO_SIM` 五类持久化科学计算算子。
+
 ---
 
 ## 2. AxParser Sidecar（`axpoint-parser`，端口 `8001`，仅内部网络）
@@ -329,3 +347,22 @@
 
 - `POST /scoring/evaluate {tenant_id, model_key, input_lake_table, output_lake_table, regime_output_lake_table?, spec_json, artifact_relpath?}`：执行向量化横截面规则评分卡、状态边界裕度（`boundary_margin`）分类与已确认排序树推理并写回 `DuckLake`，返回 `SidecarScoreEvaluateResponse {scored_rows, regime_code?, boundary_margin?, snapshot_id, schema, regime_schema}`。
 - `POST /scoring/train {tenant_id, model_key, source_table, time_col, entity_col, group_col?, feature_cols, label_col, horizon_steps, embargo_steps, train_end_step, validation_windows, deterministic_seed?}`：强制 `embargo_steps >= horizon_steps` 截断尾部未结算样本，执行多时间窗口样本外核验的截面排序树训练并序列化模型文件，返回 `SidecarScoreTrainResponse {artifact_relpath, purged_train_rows, embargo_dropped_rows, metrics_json}`。
+
+### Phase 7 科学计算、概率实体对齐、因果推理、逆向优化与物理孪生内部接口（Step 47～48）
+
+> 全部接口统一校验 `X-AxPoint-Internal-Token` 与 `X-AxPoint-Tenant`，可选重型引擎未安装时返回结构化 `501 / 422 ENGINE_NOT_INSTALLED`，超时返回 `504 UPSTREAM_TIMEOUT`。
+
+- 高保真 PDF 双轨解析扩展（Step 47）：
+  - `POST /parse`、`POST /parse/unified`、`POST /parse/preview` 支持可选表单参数或 `options.parser_engine ∈ {AUTO, PYMUPDF, MINERU, DOCLING}`；`POST /scoring/evaluate` 支持可选 `conformal_alpha ∈ (0.01, 0.5)` 返回共形区间上下界与实测覆盖率 `empirical_coverage`。
+- 概率实体解析与标准本体互操作（Step 47）：
+  - `POST /er/link {tenant_id, mode, left_lake_table, right_lake_table?, id_column, blocking_rules, comparisons, match_probability_threshold?, random_seed?, timeout_sec?}`：直连租户只读 DuckDB 2.0 执行 `Splink` Fellegi-Sunter 无监督 EM 估计与匹配聚类，返回 `ErLinkResponse {mode, candidate_count, cluster_count, candidates, summary_json, duration_ms}`。
+  - `POST /ontology/export {tenant_id, format, schema_doc}` 与 `POST /ontology/import {tenant_id, format, content}`：基于 `LinkML` 实现 `SchemaDoc ↔ LINKML_YAML | OWL_TURTLE | SHACL | JSON_SCHEMA` 确定性双向互转（导入返回 `PROPOSED` 态草案及 `unmapped_constructs` 诊断）。
+- 共形层级预测与高阶图算法服务（Step 47）：
+  - `POST /forecast/run {tenant_id, dataset_name, time_col, entity_col, value_col, model_kind, reconciliation, horizon_steps, embargo_steps, conformal_alpha?, hierarchy_edges?, random_seed?, output_dataset?}`：执行 `StatsForecast` 多序列预测、`HierarchicalForecast` MinT 层级一致协调与 `MAPIE` 共形区间校准（`LIGHTGBM_CONFORMAL` 强制校验 `embargo_steps >= horizon_steps`）。
+  - `POST /graph/science/run {tenant_id, algo, nodes, edges, params?, random_seed?, timeout_sec?}`：在 Core 剥离 PII 与执行边级动态视野剪枝后的纯拓扑数据上运行 `LEIDEN_MULTIPLEX`、`MAX_FLOW_MIN_CUT`、`WEIGHTED_BETWEENNESS_APPROX`（`igraph + leidenalg`）、`TEMPORAL_MOTIF`（`Raphtory`）、`HYPERGRAPH_CENTRALITY`（`HyperNetX`）与 `NESTED_SBM`（可选 `graph-tool`）。
+- 时序因果发现、反事实根因归因与影响图决策（Step 48）：
+  - `POST /causal/discover`（`Tigramite PCMCI+ / LPCMCI` 输出滞后因果边与 `PropagationRule` 提案）、`POST /causal/rca`（`DoWhy-GCM` 异常与分布漂移反事实归因）、`POST /causal/influence-diagram`（`pyAgrum` 贝叶斯影响图 MEU 序贯决策）。
+- 全谱系逆向约束优化求解器（Step 48）：
+  - `POST /optimize/solve {tenant_id, solver_kind, variables, objective, constraints, time_limit_sec?, num_workers?, random_seed?}`：分发至 `ORTOOLS_CPSAT`、`ORTOOLS_VRP`、`HIGHS_MIP`、`SCIP_MINLP` 或 `CASADI_NMPC`，输出 `OptimizeSolveResponse {status, objective_value?, optimality_gap?, proposed_actions, binding_constraints, shadow_prices, diagnostics_json, duration_ms}`。
+- 多物理场 FMI 协同仿真与扩展物理引擎（Step 48）：
+  - `POST /twin/fmu/simulate`（基于 `FMPy` 校验受控租户目录下 SHA-256 一致的 `.fmu` 归档，防路径穿越与超限步数执行 FMI 2.0/3.0 步进仿真）与 `POST /twin/industry/run`（强校验 `X-AxPoint-Pack-Enabled` 扩展包门禁，未启用返回 `403 PACK_DISABLED`，按需运行 `PANDAPOWER_AC_PF`、`PANDAPOWER_DC_OPF`、`PYSD_ODE` 或 `SIMPY_DES`）。

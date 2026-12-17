@@ -322,11 +322,62 @@ where
         store_for_replay,
         analytics_for_replay,
     )));
+    register_phase7_contract_stubs(&mut reg);
     reg
 }
 
-/// Builds a lightweight [`OperatorRegistry`] exposing all 12 operator metadata & JSON Schemas
-/// (`9` Step 07 + `AGENT_TASK` + `TABULAR_SCORE` + `PANEL_REPLAY`) for static validation and `GET /api/axflow/operators`.
+fn phase7_stub_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": true
+    })
+}
+
+fn register_phase7_contract_stubs(reg: &mut OperatorRegistry) {
+    let entries: [SchemaOnlyEntry; 5] = [
+        (
+            FlowOperator::OptimizeSolve,
+            "处方级约束优化",
+            "L28 契约占位算子：调用运筹求解器在红线约束下反求最优干预（Step 50 落地）",
+            phase7_stub_schema,
+        ),
+        (
+            FlowOperator::CausalRca,
+            "反事实根因归因",
+            "L28 契约占位算子：基于因果图执行结构方程反事实归因（Step 50 落地）",
+            phase7_stub_schema,
+        ),
+        (
+            FlowOperator::EntityResolve,
+            "概率实体消歧",
+            "L28 契约占位算子：基于 Fellegi-Sunter 贝叶斯证据链识别重复实体（Step 50 落地）",
+            phase7_stub_schema,
+        ),
+        (
+            FlowOperator::ForecastSeries,
+            "分层时序预测",
+            "L28 契约占位算子：执行共形置信区间与分层一致性时间序列预测（Step 50 落地）",
+            phase7_stub_schema,
+        ),
+        (
+            FlowOperator::FmuCoSim,
+            "FMI 物理联合仿真",
+            "L28 契约占位算子：执行受控 FMI 2.0/3.0 物理模型联合仿真（Step 50 落地）",
+            phase7_stub_schema,
+        ),
+    ];
+    for (kind, display_name, description, schema_fn) in entries {
+        reg.register(Arc::new(SchemaOnlyOperator {
+            kind,
+            display_name,
+            description,
+            schema_fn,
+        }));
+    }
+}
+
+/// Builds a lightweight [`OperatorRegistry`] exposing all 17 operator metadata & JSON Schemas
+/// (`9` Step 07 + `AGENT_TASK` + `TABULAR_SCORE` + `PANEL_REPLAY` + `5` Phase 7 stubs) for static validation and `GET /api/axflow/operators`.
 #[must_use]
 pub fn step09_schema_only_registry() -> OperatorRegistry {
     let mut reg = step07_schema_only_registry();
@@ -348,11 +399,11 @@ pub fn step09_schema_only_registry() -> OperatorRegistry {
         description: panel_replay::DESCRIPTION,
         schema_fn: panel_replay::config_schema,
     }));
+    register_phase7_contract_stubs(&mut reg);
     reg
 }
 
-/// Returns the canonical 12 [`OperatorSpecDto`] descriptors (including `AGENT_TASK`, `TABULAR_SCORE`,
-/// and `PANEL_REPLAY`) for `GET /api/axflow/operators`.
+/// Returns all canonical [`OperatorSpecDto`] descriptors (`FlowOperator::ALL`) for `GET /api/axflow/operators`.
 #[must_use]
 pub fn default_operator_specs() -> Vec<OperatorSpecDto> {
     step09_schema_only_registry().specs()

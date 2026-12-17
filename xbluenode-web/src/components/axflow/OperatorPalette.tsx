@@ -103,6 +103,36 @@ export const OPERATOR_I18N: Readonly<
     descZh: "对多实体时序面板执行受约束分槽轨迹回放",
     descEn: "Execute constrained multi-slot trajectory replay over temporal panels",
   },
+  OPTIMIZE_SOLVE: {
+    zh: "处方级约束优化",
+    en: "Prescriptive Optimize",
+    descZh: "调用运筹求解器在红线约束下反求最优干预组合并经前向内核复核",
+    descEn: "Solve optimal interventions under redline constraints with forward verification",
+  },
+  CAUSAL_RCA: {
+    zh: "反事实根因归因",
+    en: "Causal RCA",
+    descZh: "基于因果图执行结构方程反事实归因并排序上游核心致因节点",
+    descEn: "Run counterfactual causal root-cause attribution over domain DAG",
+  },
+  ENTITY_RESOLVE: {
+    zh: "概率实体消歧",
+    en: "Entity Resolution",
+    descZh: "基于 Fellegi-Sunter 贝叶斯证据链识别跨源重复实体并生成待审候选",
+    descEn: "Identify cross-source duplicate entities via probabilistic Bayes linkage",
+  },
+  FORECAST_SERIES: {
+    zh: "分层时序预测",
+    en: "Hierarchical Forecast",
+    descZh: "执行带保形置信区间的统计与分层一致性时间序列预测",
+    descEn: "Run statistical and reconciled hierarchical forecasting with conformal intervals",
+  },
+  FMU_CO_SIM: {
+    zh: "FMI 物理联合仿真",
+    en: "FMI Co-Simulation",
+    descZh: "加载受控 FMI 2.0/3.0 物理机理模型并回写仿真轨迹至图谱节点",
+    descEn: "Execute controlled FMI 2.0/3.0 physical model co-simulation",
+  },
 };
 
 export function resolveOperatorTitle(
@@ -177,6 +207,16 @@ export function renderOperatorIcon(
     case "TABULAR_SCORE":
       return <Calculator className={className} />;
     case "PANEL_REPLAY":
+      return <GitBranch className={className} />;
+    case "OPTIMIZE_SOLVE":
+      return <Calculator className={className} />;
+    case "CAUSAL_RCA":
+      return <GitBranch className={className} />;
+    case "ENTITY_RESOLVE":
+      return <Network className={className} />;
+    case "FORECAST_SERIES":
+      return <Calculator className={className} />;
+    case "FMU_CO_SIM":
       return <GitBranch className={className} />;
   }
 }

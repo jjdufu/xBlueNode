@@ -17,7 +17,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::enums::{DeadlineWindowStatus, SimEventTriggerKind, SimThresholdOp};
+use crate::enums::{
+    CausalRunKind, DeadlineWindowStatus, FmiVersion, InterventionMode, MonteCarloSamplerKind,
+    OptimizeSolverKind, OptimizeStatus, PhysicsEngineKind, SimEventTriggerKind, SimThresholdOp,
+};
 use crate::geo_ops::{GeoShapeDto, SpatialFilterSpec};
 use crate::graph::{GeoPoint, TraversalDirection};
 use crate::topology::{AxSandboxRecord, AxSimAction};
@@ -98,7 +101,7 @@ impl SandboxStatus {
     }
 }
 
-/// Simulation execution mode (`STEADY` vs `STEPPED`).
+/// Simulation execution mode (`STEADY`, `STEPPED`, or prescriptive `OPTIMIZE`).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -110,6 +113,9 @@ pub enum SimMode {
     /// Solve step-by-step propagation across `t = 0..=horizon_steps` with lag support.
     #[serde(rename = "STEPPED")]
     Stepped,
+    /// Prescriptive inverse optimization solving optimal `AxSimAction` proposals under redline constraints (`04-STEP50` §50.0).
+    #[serde(rename = "OPTIMIZE")]
+    Optimize,
 }
 
 impl SimMode {
@@ -119,6 +125,7 @@ impl SimMode {
         match self {
             Self::Steady => "STEADY",
             Self::Stepped => "STEPPED",
+            Self::Optimize => "OPTIMIZE",
         }
     }
 }
@@ -258,9 +265,12 @@ pub struct UncertaintyConfig {
     /// Coefficient of variation `σ` applied multiplicatively as `max(0, 1 + N(0, cv))`.
     #[serde(default = "default_uncertainty_cv")]
     pub coefficient_cv: f64,
-    /// Deterministic PRNG seed for `ChaCha8Rng`.
+    /// Deterministic PRNG seed for `ChaCha8Rng` or Sobol QMC scramble seed.
     #[serde(default = "default_uncertainty_seed")]
     pub seed: u64,
+    /// Sampling strategy (`SOBOL_QMC` low-discrepancy default vs `PSEUDO_RANDOM`; `04-STEP50` §50.0).
+    #[serde(default)]
+    pub sampler_kind: MonteCarloSamplerKind,
 }
 
 impl Default for UncertaintyConfig {
@@ -269,6 +279,7 @@ impl Default for UncertaintyConfig {
             samples: default_uncertainty_samples(),
             coefficient_cv: default_uncertainty_cv(),
             seed: default_uncertainty_seed(),
+            sampler_kind: MonteCarloSamplerKind::SobolQmc,
         }
     }
 }
@@ -1190,4 +1201,599 @@ const fn default_link_weight() -> f64 {
 
 const fn default_true() -> bool {
     true
+}
+
+const fn default_optimize_time_limit_sec() -> u32 {
+    30
+}
+
+const fn default_optimize_workers() -> u32 {
+    2
+}
+
+const fn default_science_seed() -> u64 {
+    42
+}
+
+const fn default_sensitivity_top_k() -> usize {
+    10
+}
+
+/// Global Morris / Saltelli-Sobol variance sensitivity ranking for a single causal edge (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EdgeSensitivityRank {
+    /// Relationship type name.
+    pub link_type: String,
+    /// Source node UUID.
+    pub src_node_id: Uuid,
+    /// Destination node UUID.
+    pub dst_node_id: Uuid,
+    /// Source metric key on the propagation rule.
+    pub src_metric: String,
+    /// Destination metric key on the propagation rule.
+    pub dst_metric: String,
+    /// Morris elementary effect mean absolute magnitude (`mu*`).
+    pub morris_mu_star: f64,
+    /// Morris elementary effect standard deviation (`sigma`).
+    pub morris_sigma: f64,
+    /// First-order Saltelli-Sobol sensitivity index (`S1`).
+    pub sobol_s1: f64,
+    /// Total-effect Saltelli-Sobol sensitivity index (`ST`).
+    pub sobol_st: f64,
+}
+
+/// Request payload for Sobol/Morris global sensitivity analysis on an `AxSim` sandbox (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SensitivityAnalysisRequest {
+    /// Target node UUID whose output variance is decomposed.
+    pub target_node_id: Uuid,
+    /// Target metric key monitored on `target_node_id`.
+    pub target_metric: String,
+    /// Interventions evaluated during sensitivity screening.
+    #[serde(default)]
+    pub actions: Vec<AxSimAction>,
+    /// Solver parameters (including uncertainty sample budget and `sampler_kind`).
+    #[serde(default)]
+    pub params: SimParams,
+    /// Maximum number of top sensitive causal edges to return (`1..=50`, default `10`).
+    #[serde(default = "default_sensitivity_top_k")]
+    pub top_k: usize,
+}
+
+/// Response payload for Sobol/Morris global sensitivity analysis (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SensitivityAnalysisResponse {
+    /// Target node UUID.
+    pub target_node_id: Uuid,
+    /// Target metric key.
+    pub target_metric: String,
+    /// Sampling strategy used (`SOBOL_QMC` or `PSEUDO_RANDOM`).
+    pub sampler_kind: MonteCarloSamplerKind,
+    /// Baseline mean simulated value across draws.
+    pub mean_value: f64,
+    /// Simulated 10th percentile.
+    pub p10: f64,
+    /// Simulated 50th percentile (median).
+    pub p50: f64,
+    /// Simulated 90th percentile.
+    pub p90: f64,
+    /// Top-K dominant causal edges ranked by `sobol_st` descending.
+    pub rankings: Vec<EdgeSensitivityRank>,
+}
+
+/// Objective optimization sense (`MINIMIZE` vs `MAXIMIZE`, `02-STEP48` §48.0).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum OptimizeDirection {
+    /// Minimize the objective expression.
+    #[default]
+    #[serde(rename = "MINIMIZE")]
+    Minimize,
+    /// Maximize the objective expression.
+    #[serde(rename = "MAXIMIZE")]
+    Maximize,
+}
+
+/// Tunable decision variable domain for prescriptive `AxSim` optimization (`02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OptimizeVariableDomain {
+    /// Target controllable node UUID.
+    pub target_node_id: Uuid,
+    /// Target controllable metric key.
+    pub metric_key: String,
+    /// Intervention perturbation mode (`RATIO`, `ADD`, or `ABSOLUTE`).
+    #[serde(default = "default_ratio_mode")]
+    pub mode: InterventionMode,
+    /// Lower bound of the tunable variable.
+    pub min_value: f64,
+    /// Upper bound of the tunable variable.
+    pub max_value: f64,
+    /// Optional discrete step increment (enforces integer grid when set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_size: Option<f64>,
+    /// Optional explicit discrete choice set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discrete_values: Vec<f64>,
+    /// Optional discrete application step (`0` default).
+    #[serde(default)]
+    pub at_step: u32,
+}
+
+const fn default_ratio_mode() -> InterventionMode {
+    InterventionMode::Ratio
+}
+
+/// Objective function target for prescriptive `AxSim` optimization (`02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OptimizeObjectiveSpec {
+    /// Optional single target node UUID (aggregates across `target_type_name` when `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_node_id: Option<Uuid>,
+    /// Optional target node type name selector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_type_name: Option<String>,
+    /// Metric key optimized by the solver.
+    pub metric_key: String,
+    /// Optimization direction (`MINIMIZE` or `MAXIMIZE`).
+    #[serde(default)]
+    pub direction: OptimizeDirection,
+}
+
+/// Request payload for `POST /api/axsim/sandboxes/{id}/optimize` and Sidecar `POST /optimize/solve` (`02-STEP48` & `04-STEP50`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OptimizeSolveRequest {
+    /// Human-readable optimization task name.
+    pub name: String,
+    /// Optimization solver backend (`ORTOOLS_CPSAT`, `ORTOOLS_VRP`, `HIGHS_MIP`, `SCIP_MINLP`, `CASADI_NMPC`).
+    #[serde(default)]
+    pub solver_kind: OptimizeSolverKind,
+    /// Objective function specification.
+    pub objective: OptimizeObjectiveSpec,
+    /// Controllable action variable domains.
+    #[serde(default)]
+    pub variables: Vec<OptimizeVariableDomain>,
+    /// Hard/soft redline goal constraints enforced during solving.
+    #[serde(default)]
+    pub constraints: Vec<SimGoalConstraint>,
+    /// Optional solver-specific structured payload (e.g. VRP distance matrix, NMPC horizon dynamics).
+    #[serde(default)]
+    pub solver_payload: serde_json::Value,
+    /// Solver time limit in seconds (`1..=60`, default `30`).
+    #[serde(default = "default_optimize_time_limit_sec")]
+    pub time_limit_sec: u32,
+    /// Maximum solver worker threads (`1..=4`, default `2`).
+    #[serde(default = "default_optimize_workers")]
+    pub num_workers: u32,
+    /// Deterministic solver seed (default `42`).
+    #[serde(default = "default_science_seed")]
+    pub random_seed: u64,
+}
+
+/// Response payload from prescriptive optimization with mandatory Rust forward-kernel verification (`04-STEP50` §50.1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptimizeSolveResponse {
+    /// Persisted `ax_sim_optimizations.id`, when stored by Core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimization_id: Option<Uuid>,
+    /// Linked `PROPOSED` scenario UUID instantiated from `proposed_actions`, if feasible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_scenario_id: Option<Uuid>,
+    /// Solver termination status (`OPTIMAL`, `FEASIBLE`, `INFEASIBLE`, `TIMEOUT`, `FAILED`).
+    pub status: OptimizeStatus,
+    /// Achieved objective value when feasible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objective_value: Option<f64>,
+    /// Relative MIP/optimality gap when reported by the solver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimality_gap: Option<f64>,
+    /// Proposed optimal `AxSimAction` interventions (always empty when `INFEASIBLE`).
+    #[serde(default)]
+    pub proposed_actions: Vec<AxSimAction>,
+    /// Active constraints binding at the optimum (or minimal infeasible subset on `INFEASIBLE`).
+    #[serde(default)]
+    pub binding_constraints: Vec<String>,
+    /// Dual shadow prices keyed by constraint ID when applicable (LP/MIP/NLP).
+    #[serde(default)]
+    pub shadow_prices: BTreeMap<String, f64>,
+    /// `true` only after pure Rust `axpoint-domain::sim` independently verified zero residual redline breaches (`04-STEP50` §50.1).
+    #[serde(default)]
+    pub verified_by_forward_kernel: bool,
+    /// Any residual redline breaches detected by the independent forward-kernel re-check.
+    #[serde(default)]
+    pub residual_breaches: Vec<DeadlineDiagnostic>,
+    /// Additional solver diagnostics JSON.
+    #[serde(default)]
+    pub diagnostics_json: serde_json::Value,
+    /// Wall-clock solver duration in milliseconds.
+    pub duration_ms: i32,
+}
+
+/// Persisted `ax_sim_optimizations` row (`01-STEP47` §47.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimOptimizationRecord {
+    /// Optimization task UUID.
+    pub id: Uuid,
+    /// Parent sandbox UUID.
+    pub sandbox_id: Uuid,
+    /// Human-readable task name.
+    pub name: String,
+    /// Solver backend used.
+    pub solver_kind: OptimizeSolverKind,
+    /// Execution status.
+    pub status: OptimizeStatus,
+    /// Serialized optimization specification JSON.
+    pub spec_json: serde_json::Value,
+    /// Proposed actions JSON array.
+    pub proposed_actions: Vec<AxSimAction>,
+    /// Objective value, if feasible.
+    pub objective_value: Option<f64>,
+    /// Optimality gap, if applicable.
+    pub optimality_gap: Option<f64>,
+    /// Diagnostics and forward-verification metadata JSON.
+    pub diagnostics_json: serde_json::Value,
+    /// Linked `ax_sim_scenarios.id`, if created.
+    pub linked_scenario_id: Option<Uuid>,
+    /// Duration in milliseconds.
+    pub duration_ms: i32,
+    /// Creator user UUID.
+    pub created_by: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Completion timestamp.
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+/// Request payload for `POST /api/axsim/causal/discover` and Sidecar `POST /causal/discover` (`02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CausalDiscoverRequest {
+    /// Target subgraph slug (`"main"` default).
+    #[serde(default = "default_main_subgraph")]
+    pub subgraph_slug: String,
+    /// Source `DuckLake` panel dataset name.
+    pub lake_table: String,
+    /// Monotonically increasing time step column name.
+    pub time_col: String,
+    /// Ordered numeric metric columns analyzed for lagged causal links.
+    pub variable_cols: Vec<String>,
+    /// Discovery method (`DISCOVERY_PCMCI` or `DISCOVERY_LPCMCI`).
+    #[serde(default)]
+    pub run_kind: CausalRunKind,
+    /// Conditional independence test (`PARCORR` or `GPDC`, default `"PARCORR"`).
+    #[serde(default = "default_ci_test")]
+    pub ci_test: String,
+    /// Minimum lag steps (`>= 0`, default `1`).
+    #[serde(default = "default_tau_min")]
+    pub tau_min: u32,
+    /// Maximum lag steps (`1..=24`, default `4`).
+    #[serde(default = "default_tau_max")]
+    pub tau_max: u32,
+    /// Benjamini-Hochberg FDR significance threshold (default `0.05`).
+    #[serde(default = "default_fdr_alpha")]
+    pub fdr_alpha: f64,
+    /// Deterministic seed (default `42`).
+    #[serde(default = "default_science_seed")]
+    pub random_seed: u64,
+}
+
+fn default_main_subgraph() -> String {
+    String::from("main")
+}
+
+fn default_ci_test() -> String {
+    String::from("PARCORR")
+}
+
+const fn default_tau_min() -> u32 {
+    1
+}
+
+const fn default_tau_max() -> u32 {
+    4
+}
+
+const fn default_fdr_alpha() -> f64 {
+    0.05
+}
+
+/// Discovered lagged causal edge mapped 1:1 to a `PROPOSED` `PropagationRule` draft (`02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CausalDiscoveredEdge {
+    /// Source variable / metric key.
+    pub src_metric: String,
+    /// Destination variable / metric key.
+    pub dst_metric: String,
+    /// Estimated causal lag in discrete steps.
+    pub lag_steps: u32,
+    /// Estimated partial correlation / linear propagation coefficient.
+    pub coefficient: f64,
+    /// FDR-adjusted p-value.
+    pub p_value: f64,
+    /// Always `"PROPOSED"` to enforce draft isolation.
+    pub maturity: String,
+}
+
+/// Response payload from lagged temporal causal discovery (`02-STEP48` & `04-STEP50`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CausalDiscoverResponse {
+    /// Persisted `ax_causal_runs.id`, when saved by Core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<Uuid>,
+    /// Created `PROPOSED` `xBlueStudio` schema draft UUID, when drafted by Core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_draft_id: Option<Uuid>,
+    /// Number of valid observations analyzed.
+    pub sample_count: usize,
+    /// Discovered statistically significant lagged causal edges.
+    pub edges: Vec<CausalDiscoveredEdge>,
+    /// Execution duration in milliseconds.
+    pub duration_ms: i32,
+}
+
+/// Directed causal DAG edge supplied to `DoWhy-GCM` root-cause attribution (`02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CausalDagEdge {
+    /// Source node/variable key.
+    pub src: String,
+    /// Destination node/variable key.
+    pub dst: String,
+}
+
+/// Request payload for `POST /api/axsim/causal/rca` and Sidecar `POST /causal/rca` (`02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CausalRcaRequest {
+    /// Subgraph slug (`"main"` default).
+    #[serde(default = "default_main_subgraph")]
+    pub subgraph_slug: String,
+    /// Attribution kind (`RCA_ANOMALY` or `RCA_DISTRIBUTION_SHIFT`).
+    #[serde(default = "default_rca_kind")]
+    pub run_kind: CausalRunKind,
+    /// Directed causal graph edges from `xBlueStudio`.
+    pub dag_edges: Vec<CausalDagEdge>,
+    /// Target anomalous metric/node key.
+    pub target_node: String,
+    /// Baseline observations (array of variable maps) or `DuckLake` table reference.
+    #[serde(default)]
+    pub baseline_rows: Vec<BTreeMap<String, f64>>,
+    /// Anomaly observation(s) or shifted comparison window rows.
+    #[serde(default)]
+    pub anomaly_rows: Vec<BTreeMap<String, f64>>,
+    /// Optional `DuckLake` table name when reading baseline/anomaly windows directly from lake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lake_table: Option<String>,
+    /// Deterministic bootstrap seed (default `42`).
+    #[serde(default = "default_science_seed")]
+    pub random_seed: u64,
+}
+
+const fn default_rca_kind() -> CausalRunKind {
+    CausalRunKind::RcaAnomaly
+}
+
+/// Single upstream node attribution score returned by counterfactual `DoWhy-GCM` RCA (`02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CausalRcaNodeAttribution {
+    /// Upstream causal node/variable key.
+    pub node: String,
+    /// Attribution contribution score (higher magnitude = stronger root cause).
+    pub contribution: f64,
+    /// Optional lower confidence bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_low: Option<f64>,
+    /// Optional upper confidence bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_high: Option<f64>,
+    /// Normalized share of total absolute attribution (`[0.0, 1.0]`).
+    pub share: f64,
+}
+
+/// Response payload from counterfactual root-cause attribution (`02-STEP48` & `04-STEP50`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CausalRcaResponse {
+    /// Persisted `ax_causal_runs.id`, when saved by Core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<Uuid>,
+    /// Target anomalous node key.
+    pub target_node: String,
+    /// Ranked node attributions sorted by `|contribution|` descending.
+    pub attributions: Vec<CausalRcaNodeAttribution>,
+    /// Execution duration in milliseconds.
+    pub duration_ms: i32,
+}
+
+/// Request payload for `POST /api/axsim/causal/influence` and Sidecar `POST /causal/influence-diagram` (`02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InfluenceDiagramRequest {
+    /// Subgraph slug (`"main"` default).
+    #[serde(default = "default_main_subgraph")]
+    pub subgraph_slug: String,
+    /// Declarative `pyAgrum` chance nodes (with CPTs), decision nodes, utility tables, and arcs.
+    pub diagram_spec: serde_json::Value,
+    /// Optional observed evidence map (`{ variable: state }`).
+    #[serde(default)]
+    pub evidence: BTreeMap<String, String>,
+}
+
+/// Optimal decision rule entry derived from a Bayesian influence diagram (`02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InfluenceDecisionPolicy {
+    /// Decision node identifier.
+    pub decision_node: String,
+    /// Recommended optimal action state.
+    pub recommended_state: String,
+    /// Expected utility achieved by selecting `recommended_state`.
+    pub expected_utility: f64,
+    /// Expected utilities across all candidate states.
+    #[serde(default)]
+    pub state_utilities: BTreeMap<String, f64>,
+}
+
+/// Response payload from `pyAgrum` influence diagram MEU inference (`02-STEP48` & `04-STEP50`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InfluenceDiagramResponse {
+    /// Persisted `ax_causal_runs.id`, when saved by Core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<Uuid>,
+    /// Maximum expected utility (MEU) scalar.
+    pub max_expected_utility: f64,
+    /// Optimal decision policies per decision node.
+    pub policies: Vec<InfluenceDecisionPolicy>,
+    /// Execution duration in milliseconds.
+    pub duration_ms: i32,
+}
+
+/// Persisted `ax_causal_runs` record (`01-STEP47` §47.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CausalRunRecord {
+    /// Run UUID.
+    pub id: Uuid,
+    /// Subgraph slug.
+    pub subgraph_slug: String,
+    /// Causal task kind.
+    pub run_kind: CausalRunKind,
+    /// Execution status (`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`).
+    pub status: String,
+    /// Input specification JSON.
+    pub spec_json: serde_json::Value,
+    /// Result payload JSON.
+    pub result_json: serde_json::Value,
+    /// Optional created `PROPOSED` schema draft UUID.
+    pub proposed_draft_id: Option<Uuid>,
+    /// Duration in milliseconds.
+    pub duration_ms: i32,
+    /// Creator user UUID.
+    pub created_by: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Persisted `ax_sim_fmu_models` FMI 2.0/3.0 physical model asset (`02-STEP48` §48.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FmuModelRecord {
+    /// Model asset UUID.
+    pub id: Uuid,
+    /// Owning subgraph slug.
+    pub subgraph_slug: String,
+    /// Unique model slug within `(tenant_id, subgraph_slug)`.
+    pub slug: String,
+    /// Human-readable display title.
+    pub display_name: String,
+    /// FMI specification version (`2.0` or `3.0`).
+    pub fmi_version: FmiVersion,
+    /// Controlled tenant-relative `.fmu` archive path under `AXPOINT_DATA_ROOT`.
+    pub storage_rel_path: String,
+    /// Expected SHA-256 hex digest verified before extraction.
+    pub sha256_hex: String,
+    /// Declared FMI input variable descriptors JSON array.
+    pub input_vars_json: serde_json::Value,
+    /// Declared FMI output variable descriptors JSON array.
+    pub output_vars_json: serde_json::Value,
+    /// Creator user UUID.
+    pub created_by: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Request payload to register an FMI `.fmu` physical model asset (`04-STEP50` §50.0).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterFmuModelRequest {
+    /// Subgraph slug (`"main"` default).
+    #[serde(default = "default_main_subgraph")]
+    pub subgraph_slug: String,
+    /// Unique model slug.
+    pub slug: String,
+    /// Human-readable display title.
+    pub display_name: String,
+    /// FMI specification version (`2.0` or `3.0`).
+    #[serde(default)]
+    pub fmi_version: FmiVersion,
+    /// Controlled tenant-relative path to uploaded `.fmu` file.
+    pub storage_rel_path: String,
+    /// SHA-256 hex digest of the `.fmu` file.
+    pub sha256_hex: String,
+    /// Input variable descriptors JSON array.
+    #[serde(default)]
+    pub input_vars_json: serde_json::Value,
+    /// Output variable descriptors JSON array.
+    #[serde(default)]
+    pub output_vars_json: serde_json::Value,
+}
+
+/// Request payload for `POST /api/axsim/sandboxes/{id}/fmu-run` and Sidecar `POST /twin/fmu/simulate` (`02-STEP48` & `04-STEP50`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FmuSimulateRequest {
+    /// Registered `.fmu` model slug or relative storage path.
+    pub model_slug: String,
+    /// Controlled tenant-relative `.fmu` storage path (populated by Core for Sidecar calls).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_rel_path: Option<String>,
+    /// Expected SHA-256 hex digest verified before extraction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256_hex: Option<String>,
+    /// Simulation start time (seconds).
+    #[serde(default)]
+    pub start_time: f64,
+    /// Simulation stop time (seconds, `> start_time`).
+    pub stop_time: f64,
+    /// Fixed communication step size (seconds; total steps capped at `<= 10_000`).
+    pub step_size: f64,
+    /// Initial parameter overrides (`{ var_name: value }`).
+    #[serde(default)]
+    pub start_values: BTreeMap<String, f64>,
+    /// Time-indexed input trajectories (`{ var_name: [v0, v1, ...] }`).
+    #[serde(default)]
+    pub input_series: BTreeMap<String, Vec<f64>>,
+    /// Requested output variable names.
+    #[serde(default)]
+    pub output_vars: Vec<String>,
+}
+
+/// Response payload from FMI 2.0/3.0 co-simulation (`02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FmuSimulateResponse {
+    /// FMI version detected in modelDescription.xml.
+    pub fmi_version: FmiVersion,
+    /// Simulation timestamps.
+    pub timestamps: Vec<f64>,
+    /// Output trajectories keyed by variable name.
+    pub outputs: BTreeMap<String, Vec<f64>>,
+    /// Wall-clock duration in milliseconds.
+    pub duration_ms: i32,
+}
+
+/// Request payload for tenant-gated industry physics simulation (`POST /twin/industry/run`, `02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndustryPhysicsRequest {
+    /// Extension pack identifier required to authorize this engine (e.g. `"power_grid"`, `"semi_supply"`).
+    pub pack_id: String,
+    /// Industry physics engine kind (`PANDAPOWER_AC_PF`, `PANDAPOWER_DC_OPF`, `PYSD_ODE`, `SIMPY_DES`).
+    pub engine_kind: PhysicsEngineKind,
+    /// Engine-specific structured model payload.
+    pub spec_json: serde_json::Value,
+    /// Deterministic seed (default `42`).
+    #[serde(default = "default_science_seed")]
+    pub random_seed: u64,
+}
+
+/// Response payload from tenant-gated industry physics simulation (`02-STEP48` §48.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndustryPhysicsResponse {
+    /// Engine executed.
+    pub engine_kind: PhysicsEngineKind,
+    /// Whether the physical solver converged cleanly.
+    pub converged: bool,
+    /// Structured simulation output metrics/trajectories/violations JSON.
+    pub result_json: serde_json::Value,
+    /// Wall-clock duration in milliseconds.
+    pub duration_ms: i32,
 }

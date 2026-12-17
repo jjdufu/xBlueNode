@@ -214,6 +214,8 @@ pub enum RecallChannel {
     Context,
     /// Multi-hop (`RELATES`) graph path reasoning recall.
     MultiHop,
+    /// Personalized `PageRank` (`HippoRAG 2`) multi-hop hypergraph recall (`03-STEP49` §49.0).
+    PprMultihop,
 }
 
 /// A single paragraph candidate returned by one retrieval channel.
@@ -354,6 +356,9 @@ pub struct ChatQueryRequest {
     /// Optional explicit session retrieval and analytical scope (`06-STEP20` §20.2.1).
     #[serde(default)]
     pub scope: Option<ChatQueryScope>,
+    /// Optional bitemporal timestamp for historical `hg_edges` knowledge recall (`03-STEP49` §49.0).
+    #[serde(default)]
+    pub as_of: Option<DateTime<Utc>>,
 }
 
 /// Chat / RAG / Hybrid query response with five-way provenance and structured NL2SQL results (`05-STEP04` §04.8).

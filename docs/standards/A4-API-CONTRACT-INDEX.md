@@ -210,14 +210,21 @@
 | 方法与路径 | Step | 定义 |
 | :--- | :--- | :--- |
 | `GET /health` | 00 | 公开（容器健康检查） |
-| `POST /parse`、`POST /parse/unified`、`POST /parse/unified_by_path`、`POST /parse/preview` | 01 / 基线增量 | [02](../../plans/completed/v1-foundation-step00-14/02-STEP01-AXPARSER-FILE-PARSING.md) §01.2、[API_CONTRACT.md](../API_CONTRACT.md) §2 |
+| `POST /parse`、`POST /parse/unified`、`POST /parse/unified_by_path`、`POST /parse/preview` | 01 / 47 | [02](../../plans/completed/v1-foundation-step00-14/02-STEP01-AXPARSER-FILE-PARSING.md) §01.2、[01-STEP47](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/01-STEP47-PARSER-SPLINK-ER-LINKML-AND-FORECAST.md) §47.0、[API_CONTRACT.md](../API_CONTRACT.md) §2 |
 | `GET /connectors/types`、`POST /connectors/test`、`POST /connectors/discover`、`POST /connectors/preview`、`POST /connectors/sync` | 02 | [03](../../plans/completed/v1-foundation-step00-14/03-STEP02-AXHUB-CONNECTORS-AND-SYNC.md) §02.3.4 |
 | `POST /lake/commit_staging`、`POST /lake/maintenance`、`POST /lake/preview`、`POST /lake/decompose_preview`、`GET /lake/snapshots`、`GET /reference/catalog`、`POST /reference/install` | 02 / 41 | 同上、[01-STEP41](../../plans/completed/v6-federated-runtime-and-app-factory-step41-46/federated-and-runtime/01-STEP41-TRUE-LOG-CDC-DURABLE-STREAMS-AND-WIDE-TABLE-DECOMPOSE.md) §41.2 |
 | `POST /lake/materialize` | 04 | [05](../../plans/completed/v1-foundation-step00-14/05-STEP04-AXANALYTICS-OLAP-AND-NL2SQL.md) §04.7 |
 | `POST /render/chart` | 12 | [10](../../plans/completed/v1-foundation-step00-14/10-STEP11-12-XBLUEVIEW-TWIN-DASHBOARD-EXPORT.md) §12.3 |
 | `POST /export/{format}` | 12 | §12.4 |
 | `POST /pii/analyze`、`POST /pii/anonymize` | 13 | [11](../../plans/completed/v1-foundation-step00-14/11-STEP13-AXGUARD-SECURITY-GOVERNANCE.md) §13.8.1 |
-| `POST /scoring/evaluate`、`POST /scoring/train` | 37 | [02-STEP37](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.0、§37.1 |
+| `POST /scoring/evaluate`、`POST /scoring/train` | 37 / 47 | [02-STEP37](../../plans/completed/v5-temporal-decision-and-extension-packs-step36-40/core-primitives/02-STEP37-TABULAR-SCORING-AND-EMBARGO-RANKER.md) §37.0、§37.1；[01-STEP47](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/01-STEP47-PARSER-SPLINK-ER-LINKML-AND-FORECAST.md) §47.0 |
+| `POST /er/link` | 47 | [01-STEP47](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/01-STEP47-PARSER-SPLINK-ER-LINKML-AND-FORECAST.md) §47.0、§47.2 |
+| `POST /ontology/export`、`POST /ontology/import` | 47 | [01-STEP47](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/01-STEP47-PARSER-SPLINK-ER-LINKML-AND-FORECAST.md) §47.0 |
+| `POST /forecast/run` | 47 | [01-STEP47](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/01-STEP47-PARSER-SPLINK-ER-LINKML-AND-FORECAST.md) §47.0、§47.2 |
+| `POST /graph/science/run` | 47 / 49 | [01-STEP47](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/01-STEP47-PARSER-SPLINK-ER-LINKML-AND-FORECAST.md) §47.0、[03-STEP49](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/graph-science-and-workbench/03-STEP49-DUCKPGQ-HIPPORAG-PPR-AND-GRAPH-ROUTER.md) §49.1 |
+| `POST /causal/discover`、`POST /causal/rca`、`POST /causal/influence-diagram` | 48 | [02-STEP48](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/02-STEP48-CAUSAL-DISCOVERY-OPTIMIZATION-AND-PHYSICS-TWIN.md) §48.0、§48.2 |
+| `POST /optimize/solve` | 48 | [02-STEP48](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/02-STEP48-CAUSAL-DISCOVERY-OPTIMIZATION-AND-PHYSICS-TWIN.md) §48.0、§48.2 |
+| `POST /twin/fmu/simulate`、`POST /twin/industry/run` | 48 | [02-STEP48](../../plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/engines-and-solvers/02-STEP48-CAUSAL-DISCOVERY-OPTIMIZATION-AND-PHYSICS-TWIN.md) §48.0、§48.2 |
 
 Core 调用 Sidecar 时附加请求头 `X-AxPoint-Internal-Token`、`X-AxPoint-Tenant`、`X-AxPoint-Timezone`、`traceparent`（A1 §6 第 5 条）。
 

@@ -3,9 +3,12 @@ import type { ColumnMeta, Dataset, PaginatedList } from "./axhub";
 import { requestBlob, requestJson } from "./client.ts";
 import type {
   AggFn,
+  AxqlExecutionBackend,
   ConnectorType,
   DataType,
   DesignMaturity,
+  ForecastModelKind,
+  ForecastReconciliation,
   GroundingMode,
   PiiCategory,
   RollupGrain,
@@ -917,6 +920,7 @@ export interface AxqlCompilePlan {
   referenced_views?: string[];
   federated_live_sources?: string[];
   returns_graph?: boolean;
+  execution_backend?: AxqlExecutionBackend;
 }
 
 export interface AxqlGraphNode {
@@ -941,4 +945,82 @@ export interface AxqlGraphPayload {
 export interface AxqlQueryResponse extends QueryResult {
   plan: AxqlCompilePlan;
   graph?: AxqlGraphPayload;
+}
+
+// ============================================================================
+// Phase 7 (Step 47~52): Logical Form Plan & Conformal Hierarchical Forecasting
+// ============================================================================
+
+export type LogicalFormStepKind =
+  | "RETRIEVE_DOCS"
+  | "GRAPH_TRAVERSE"
+  | "METRIC_AGG"
+  | "SIM_QUERY";
+
+export interface LogicalFormStep {
+  step_id: string;
+  kind: LogicalFormStepKind;
+  args?: Record<string, unknown>;
+}
+
+export interface LogicalFormPlan {
+  steps: LogicalFormStep[];
+  synthesis_template?: string | null;
+}
+
+export interface ForecastHierarchyEdge {
+  parent_id: string;
+  child_id: string;
+}
+
+export interface ForecastRunRequest {
+  dataset_name: string;
+  time_col: string;
+  entity_col: string;
+  value_col: string;
+  model_kind?: ForecastModelKind;
+  reconciliation?: ForecastReconciliation;
+  horizon_steps: number;
+  embargo_steps?: number;
+  conformal_alpha?: number | null;
+  hierarchy_edges?: ForecastHierarchyEdge[];
+  season_length?: number | null;
+  output_dataset?: string | null;
+  random_seed?: number;
+}
+
+export interface ForecastPoint {
+  entity_id: string;
+  step: string;
+  y_hat: number;
+  pred_lower?: number | null;
+  pred_upper?: number | null;
+}
+
+export interface ForecastRunResponse {
+  run_id?: string | null;
+  model_kind: ForecastModelKind;
+  reconciliation: ForecastReconciliation;
+  empirical_coverage?: number | null;
+  max_reconciliation_error: number;
+  points: ForecastPoint[];
+  metrics_json: Record<string, unknown>;
+  output_dataset?: string | null;
+  duration_ms: number;
+}
+
+export interface ForecastRunRecord {
+  id: string;
+  dataset_name: string;
+  model_kind: ForecastModelKind;
+  reconciliation: ForecastReconciliation;
+  horizon_steps: number;
+  embargo_steps: number;
+  conformal_alpha?: number | null;
+  status: string;
+  spec_json: Record<string, unknown>;
+  metrics_json: Record<string, unknown>;
+  output_dataset?: string | null;
+  created_by?: string | null;
+  created_at: string;
 }

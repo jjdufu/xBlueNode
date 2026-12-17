@@ -17,14 +17,15 @@ use crate::agent::{
 use crate::analytics::{
     AnalyticsPrincipal, AskFeedbackKind, AskTurnRecord, AxqlCompilePlan, AxqlQueryRequest,
     AxqlQueryResponse, CreateDataApiRequest, CreateMetricRequest, CreateSavedQueryRequest,
-    DataApiCallLog, DataApiEndpoint, FewShotTurn, GroundingEvalRunRecord, MaterializeRequest,
-    MetricDef, MetricQuery, MetricQueryResult, NewAskTurnInput, NewDataApiCallInput,
-    NewGroundingEvalRunInput, NewQueryHistoryEntry, NewScoreModelInput, NewTransformDraftInput,
-    PivotResult, PivotSpec, PromoteScoreModelResponse, QueryHistoryEntry, QueryHistoryListQuery,
-    QueryRequest, QueryResult, SavedQuery, SchemaRecallBundle, ScoreModelListQuery,
-    ScoreModelRecord, SidecarScoreEvaluateRequest, SidecarScoreEvaluateResponse,
-    SidecarScoreTrainRequest, SidecarScoreTrainResponse, TransformDraft, TransformPreview,
-    UpdateDataApiRequest, UpdateMetricRequest, UpdateSavedQueryRequest,
+    DataApiCallLog, DataApiEndpoint, FewShotTurn, ForecastRunRecord, ForecastRunRequest,
+    ForecastRunResponse, GroundingEvalRunRecord, MaterializeRequest, MetricDef, MetricQuery,
+    MetricQueryResult, NewAskTurnInput, NewDataApiCallInput, NewGroundingEvalRunInput,
+    NewQueryHistoryEntry, NewScoreModelInput, NewTransformDraftInput, PivotResult, PivotSpec,
+    PromoteScoreModelResponse, QueryHistoryEntry, QueryHistoryListQuery, QueryRequest, QueryResult,
+    SavedQuery, SchemaRecallBundle, ScoreModelListQuery, ScoreModelRecord,
+    SidecarScoreEvaluateRequest, SidecarScoreEvaluateResponse, SidecarScoreTrainRequest,
+    SidecarScoreTrainResponse, TransformDraft, TransformPreview, UpdateDataApiRequest,
+    UpdateMetricRequest, UpdateSavedQueryRequest,
 };
 use crate::axhub::{
     CatalogSearchHit, ColumnMeta, CommitStagingRequest, Connection, ConnectionStatus,
@@ -69,8 +70,9 @@ use crate::graph::{
     BulkNodesResponse, EntityCandidatesResponse, EntityLink, LinkListQuery, LinkRecord,
     MetricCatalogEntry, MetricSeriesPoint, NeighborQuery, NodeDocumentsResponse, NodeListQuery,
     NodeListResponse, NodeMetricSeriesQuery, NodeSearchQuery, NodeSearchResponse, PatchNodeRequest,
-    PathQuery, PathResponse, ResolveEntitiesRequest, ResolveEntitiesResponse, SubgraphQuery,
-    SubgraphResponse, UpsertLinkRequest, WindowQuery, WindowQueryResponse, WriteLinkMetricsRequest,
+    PathQuery, PathResponse, ResolveEntitiesRequest, ResolveEntitiesResponse,
+    SidecarGraphScienceRequest, SidecarGraphScienceResponse, SubgraphQuery, SubgraphResponse,
+    UpsertLinkRequest, WindowQuery, WindowQueryResponse, WriteLinkMetricsRequest,
     WriteLinkMetricsResponse, WriteMetricsRequest, WriteMetricsResponse,
 };
 use crate::guard::{
@@ -114,21 +116,28 @@ use crate::rules::{
     UpdateRuleRequest,
 };
 use crate::sim::{
-    Checkpoint, CreateDecisionRequest, CreateOverlayLinkRequest, CreateOverlayNodeRequest,
-    CreateScenarioRequest, CreateSimReplayRequest, DecisionRecord, ImpactListQuery, ImpactRow,
+    CausalDiscoverRequest, CausalDiscoverResponse, CausalRcaRequest, CausalRcaResponse,
+    CausalRunRecord, Checkpoint, CreateDecisionRequest, CreateOverlayLinkRequest,
+    CreateOverlayNodeRequest, CreateScenarioRequest, CreateSimReplayRequest, DecisionRecord,
+    FmuModelRecord, FmuSimulateRequest, FmuSimulateResponse, ImpactListQuery, ImpactRow,
+    IndustryPhysicsRequest, IndustryPhysicsResponse, InfluenceDiagramRequest,
+    InfluenceDiagramResponse, OptimizeSolveRequest, OptimizeSolveResponse,
     PanelReplayExecutionOutput, PanelReplaySpec, PatchOverlayLinkRequest, PatchOverlayNodeRequest,
-    RefreshBaseResponse, SandboxGraphLink, SandboxGraphNode, SandboxGraphResponse, SandboxScope,
-    ScenarioRecord, ScopePreflightSlice, SimGraph, SimReplayRecord, SimReplaySeriesResponse,
-    SimResult,
+    RefreshBaseResponse, RegisterFmuModelRequest, SandboxGraphLink, SandboxGraphNode,
+    SandboxGraphResponse, SandboxScope, ScenarioRecord, ScopePreflightSlice, SimGraph,
+    SimOptimizationRecord, SimReplayRecord, SimReplaySeriesResponse, SimResult,
 };
 use crate::studio::{
-    CertifySubgraphRequest, CreateDraftRequest, CreateSubgraphRequest, DocEntityGroup, DraftStatus,
-    InvokeObjectActionRequest, InvokeObjectActionResponse, MappingRecord, MappingRunRecord,
-    MergePreview, MergePreviewRequest, MergeSubgraphRequest, NodeTypeSpec, PublishDraftRequest,
-    PublishDraftResponse, PublishedObjectActionDescriptor, PublishedSchemaResponse,
-    RuntimeCertReport, SaveSchemaDirectRequest, SchemaDiff, SchemaDraft, SchemaVersionDetail,
-    SchemaVersionSummary, SubgraphConsumptionResponse, SubgraphInfo, TriggerMappingRunRequest,
-    TriggerMappingRunResponse, UpdateDraftRequest, UpdateSubgraphRequest, ValidationContext,
+    CertifySubgraphRequest, CreateDraftRequest, CreateSubgraphRequest, DecideErCandidateRequest,
+    DocEntityGroup, DraftStatus, ErCandidateRecord, ErRunRecord, InvokeObjectActionRequest,
+    InvokeObjectActionResponse, MappingRecord, MappingRunRecord, MergePreview, MergePreviewRequest,
+    MergeSubgraphRequest, NodeTypeSpec, OntologyExportRequest, OntologyExportResponse,
+    OntologyImportRequest, OntologyImportResponse, PublishDraftRequest, PublishDraftResponse,
+    PublishedObjectActionDescriptor, PublishedSchemaResponse, RuntimeCertReport,
+    SaveSchemaDirectRequest, SchemaDiff, SchemaDraft, SchemaVersionDetail, SchemaVersionSummary,
+    SidecarErLinkRequest, SidecarErLinkResponse, SubgraphConsumptionResponse, SubgraphInfo,
+    TriggerMappingRunRequest, TriggerMappingRunResponse, UpdateDraftRequest, UpdateSubgraphRequest,
+    ValidationContext,
 };
 use crate::topology::{
     AxFlowDef, AxFlowRunResult, AxSandboxRecord, AxSimAction, AxSimResult, AxSimSnapshot, BlueNode,
@@ -1012,6 +1021,106 @@ pub trait SidecarPort: Send + Sync {
     ) -> impl Future<Output = Result<DecomposePreviewResponse, AppError>> + Send {
         std::future::ready(Err(AppError::Unsupported("DECOMPOSE_PREVIEW_UNSUPPORTED")))
     }
+
+    /// Invokes `POST /er/link` on the Sidecar for Fellegi-Sunter probabilistic entity resolution (`01-STEP47` §47.0).
+    fn run_er_link(
+        &self,
+        _tenant_id: &str,
+        _req: &SidecarErLinkRequest,
+    ) -> impl Future<Output = Result<SidecarErLinkResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("ER_LINK_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /ontology/export` on the Sidecar for `LinkML` / `OWL` / `JSON Schema` / `SHACL` export (`01-STEP47` §47.0).
+    fn export_ontology(
+        &self,
+        _tenant_id: &str,
+        _req: &OntologyExportRequest,
+    ) -> impl Future<Output = Result<OntologyExportResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("ONTOLOGY_EXPORT_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /ontology/import` on the Sidecar to parse `LinkML` / `OWL` into a `PROPOSED` `SchemaDoc` (`01-STEP47` §47.0).
+    fn import_ontology(
+        &self,
+        _tenant_id: &str,
+        _req: &OntologyImportRequest,
+    ) -> impl Future<Output = Result<OntologyImportResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("ONTOLOGY_IMPORT_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /forecast/run` on the Sidecar for statistical/conformal/hierarchical time-series forecasting (`01-STEP47` §47.0).
+    fn run_forecast(
+        &self,
+        _tenant_id: &str,
+        _req: &ForecastRunRequest,
+    ) -> impl Future<Output = Result<ForecastRunResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("FORECAST_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /graph/science/run` on the Sidecar for `igraph`/`leidenalg`/`Raphtory`/`HyperNetX` algorithms (`01-STEP47` §47.0).
+    fn run_science_graph_algo(
+        &self,
+        _tenant_id: &str,
+        _req: &SidecarGraphScienceRequest,
+    ) -> impl Future<Output = Result<SidecarGraphScienceResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("GRAPH_SCIENCE_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /causal/discover` on the Sidecar for `Tigramite` PCMCI+/LPCMCI temporal causal discovery (`02-STEP48` §48.0).
+    fn run_causal_discover(
+        &self,
+        _tenant_id: &str,
+        _req: &CausalDiscoverRequest,
+    ) -> impl Future<Output = Result<CausalDiscoverResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("CAUSAL_DISCOVER_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /causal/rca` on the Sidecar for `DoWhy-GCM` counterfactual root-cause attribution (`02-STEP48` §48.0).
+    fn run_causal_rca(
+        &self,
+        _tenant_id: &str,
+        _req: &CausalRcaRequest,
+    ) -> impl Future<Output = Result<CausalRcaResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("CAUSAL_RCA_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /causal/influence-diagram` on the Sidecar for `pyAgrum` MEU Bayesian decision analysis (`02-STEP48` §48.0).
+    fn run_causal_influence(
+        &self,
+        _tenant_id: &str,
+        _req: &InfluenceDiagramRequest,
+    ) -> impl Future<Output = Result<InfluenceDiagramResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("CAUSAL_INFLUENCE_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /optimize/solve` on the Sidecar for `OR-Tools`/`HiGHS`/`SCIP`/`CasADi` prescriptive optimization (`02-STEP48` §48.0).
+    fn run_optimize_solve(
+        &self,
+        _tenant_id: &str,
+        _req: &OptimizeSolveRequest,
+    ) -> impl Future<Output = Result<OptimizeSolveResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("OPTIMIZE_SOLVE_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /twin/fmu/simulate` on the Sidecar for `FMPy` FMI 2.0/3.0 co-simulation (`02-STEP48` §48.0).
+    fn run_fmu_simulate(
+        &self,
+        _tenant_id: &str,
+        _req: &FmuSimulateRequest,
+    ) -> impl Future<Output = Result<FmuSimulateResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("FMU_SIMULATE_UNSUPPORTED")))
+    }
+
+    /// Invokes `POST /twin/industry/run` on the Sidecar for tenant-gated industry physics (`pandapower`/`PySD`/`SimPy`, `02-STEP48` §48.0).
+    fn run_industry_physics(
+        &self,
+        _tenant_id: &str,
+        _enabled_pack: &str,
+        _req: &IndustryPhysicsRequest,
+    ) -> impl Future<Output = Result<IndustryPhysicsResponse, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("INDUSTRY_PHYSICS_UNSUPPORTED")))
+    }
 }
 
 /// Persistence port for `AxGraph` business nodes, links, hybrid search, and entity links (Step 03).
@@ -1563,6 +1672,24 @@ pub trait AnalyticsRepository: Send + Sync {
     ) -> impl Future<Output = Result<Option<PromoteScoreModelResponse>, AppError>> + Send {
         std::future::ready(Err(AppError::Unsupported("SCORE_MODEL_UNSUPPORTED")))
     }
+
+    /// Persists a completed `an_forecast_runs` record (`04-STEP50` §50.0).
+    fn save_forecast_run(
+        &self,
+        _tenant_id: &str,
+        _record: &ForecastRunRecord,
+    ) -> impl Future<Output = Result<ForecastRunRecord, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("FORECAST_STORE_UNSUPPORTED")))
+    }
+
+    /// Lists recent `an_forecast_runs` records in `tenant_id` (`04-STEP50` §50.0).
+    fn list_forecast_runs(
+        &self,
+        _tenant_id: &str,
+        _limit: u32,
+    ) -> impl Future<Output = Result<Vec<ForecastRunRecord>, AppError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
 }
 
 /// Domain query execution port exposed by `AxAnalytics` to `AxFlow` (Step 07), `AxAgent` (Step 09), and `xBlueView` (Step 11) (`05-STEP04` §04.9).
@@ -1969,6 +2096,37 @@ pub trait StudioRepository: Send + Sync {
         _limit: u32,
     ) -> impl Future<Output = Result<Vec<HarnessRunRecord>, AppError>> + Send {
         std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Persists a probabilistic ER run and its candidate pairs (`xb_er_runs` + `xb_er_candidates`, `04-STEP50` §50.0).
+    fn create_er_run(
+        &self,
+        _tenant_id: &str,
+        _run: &ErRunRecord,
+        _candidates: &[ErCandidateRecord],
+    ) -> impl Future<Output = Result<ErRunRecord, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("ER_STORE_UNSUPPORTED")))
+    }
+
+    /// Lists candidate pairs for an `xb_er_runs` execution (`04-STEP50` §50.0).
+    fn list_er_candidates(
+        &self,
+        _tenant_id: &str,
+        _run_id: Uuid,
+        _limit: u32,
+    ) -> impl Future<Output = Result<Vec<ErCandidateRecord>, AppError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Applies an audited human decision (`MERGED` or `REJECTED`) to an ER candidate (`04-STEP50` §50.0).
+    fn decide_er_candidate(
+        &self,
+        _tenant_id: &str,
+        _candidate_id: Uuid,
+        _actor_user_id: Option<Uuid>,
+        _req: DecideErCandidateRequest,
+    ) -> impl Future<Output = Result<Option<ErCandidateRecord>, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("ER_STORE_UNSUPPORTED")))
     }
 }
 
@@ -3420,6 +3578,73 @@ pub trait SimRepository: Send + Sync {
         _replay_id: Uuid,
     ) -> impl Future<Output = Result<bool, AppError>> + Send {
         std::future::ready(Ok(false))
+    }
+
+    /// Persists a prescriptive optimization task in `ax_sim_optimizations` (`04-STEP50` §50.1).
+    fn save_sim_optimization(
+        &self,
+        _tenant_id: &str,
+        _record: &SimOptimizationRecord,
+    ) -> impl Future<Output = Result<SimOptimizationRecord, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("SIM_OPTIMIZATION_UNSUPPORTED")))
+    }
+
+    /// Lists prescriptive optimization runs for a sandbox (`04-STEP50` §50.1).
+    fn list_sim_optimizations(
+        &self,
+        _tenant_id: &str,
+        _sandbox_id: Uuid,
+        _limit: u32,
+    ) -> impl Future<Output = Result<Vec<SimOptimizationRecord>, AppError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Persists a causal discovery, RCA, or influence-diagram run in `ax_causal_runs` (`04-STEP50` §50.1).
+    fn save_causal_run(
+        &self,
+        _tenant_id: &str,
+        _record: &CausalRunRecord,
+    ) -> impl Future<Output = Result<CausalRunRecord, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("CAUSAL_STORE_UNSUPPORTED")))
+    }
+
+    /// Lists causal runs for a subgraph (`04-STEP50` §50.1).
+    fn list_causal_runs(
+        &self,
+        _tenant_id: &str,
+        _subgraph_slug: &str,
+        _limit: u32,
+    ) -> impl Future<Output = Result<Vec<CausalRunRecord>, AppError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Registers an FMI 2.0/3.0 physical model asset in `ax_sim_fmu_models` (`04-STEP50` §50.0).
+    fn register_fmu_model(
+        &self,
+        _tenant_id: &str,
+        _actor_user_id: Option<Uuid>,
+        _req: RegisterFmuModelRequest,
+    ) -> impl Future<Output = Result<FmuModelRecord, AppError>> + Send {
+        std::future::ready(Err(AppError::Unsupported("FMU_STORE_UNSUPPORTED")))
+    }
+
+    /// Lists registered FMI models for a subgraph (`04-STEP50` §50.0).
+    fn list_fmu_models(
+        &self,
+        _tenant_id: &str,
+        _subgraph_slug: &str,
+    ) -> impl Future<Output = Result<Vec<FmuModelRecord>, AppError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Loads a single FMI model by `(tenant_id, subgraph_slug, slug)` (`04-STEP50` §50.0).
+    fn get_fmu_model(
+        &self,
+        _tenant_id: &str,
+        _subgraph_slug: &str,
+        _slug: &str,
+    ) -> impl Future<Output = Result<Option<FmuModelRecord>, AppError>> + Send {
+        std::future::ready(Ok(None))
     }
 }
 

@@ -48,7 +48,7 @@ Rust Crate 全集（`axpoint-core/crates/`）：`axpoint-domain`、`axpoint-llm`
 | AxOps | `/api/axops/*` | `routes/axops.rs` | `lib/api/axops.ts` | Step 00（任务查询）/ Step 14（完整） |
 | 指标 | `/metrics`（只监听 `AXPOINT_METRICS_ADDR`） | `telemetry.rs` | — | Step 00 |
 
-Sidecar（`axpoint-parser`，端口 `8001`，只在内部网络暴露）：`/health`、`/parse`、`/parse/unified`、`/connectors/*`、`/lake/*`、`/export/*`、`/render/chart`、`/pii/*`。全量接口见 [A4](./A4-API-CONTRACT-INDEX.md)。
+Sidecar（`axpoint-parser`，端口 `8001`，只在内部网络暴露）：`/health`、`/parse`、`/parse/unified`、`/connectors/*`、`/lake/*`、`/export/*`、`/render/chart`、`/pii/*`、`/scoring/*`、`/er/*`、`/ontology/*`、`/forecast/*`、`/graph/science/*`、`/causal/*`、`/optimize/*`、`/twin/*`。全量接口见 [A4](./A4-API-CONTRACT-INDEX.md)。
 
 路由书写规则：
 
@@ -98,11 +98,11 @@ Rust 中定义在 `axpoint-domain/src/enums.rs`（`#[serde(rename_all = "SCREAMI
 | `RetentionTarget` | `METRIC_SERIES` `METRIC_ROLLUP_MINUTE` `AUDIT` `EXPORT_FILE` `FLOW_STEP_LOG` `JOB` `OUTBOX` `LAKE_SNAPSHOT` `MESSAGE` `QUERY_HISTORY` `CONVERSATION` `IM_EVENT_DEDUP` | `ax_retention_policies.target` |
 | `Cardinality` | `ONE_TO_ONE` `ONE_TO_MANY` `MANY_TO_ONE` `MANY_TO_MANY`（界面显示 `1:1` `1:N` `N:1` `N:M`） | `xb_edge_types.cardinality` |
 | `SubgraphMergeStrategy` | `REUSE_MAIN` `EXTEND_PROPS` `BRIDGE_LINK` | 子图对齐融合（Step 05） |
-| `GraphAlgo` | `DEGREE` `PAGERANK` `CONNECTED_COMPONENTS` `STRONGLY_CONNECTED` `WEAKLY_CONNECTED` `LABEL_PROPAGATION` `LOUVAIN` `BETWEENNESS_CENTRALITY` `KCORE` | `xb_graph_algo_results.algo` |
+| `GraphAlgo` | `DEGREE` `PAGERANK` `CONNECTED_COMPONENTS` `STRONGLY_CONNECTED` `WEAKLY_CONNECTED` `LABEL_PROPAGATION` `LOUVAIN` `BETWEENNESS_CENTRALITY` `KCORE` `LEIDEN_MULTIPLEX` `TEMPORAL_MOTIF` `MAX_FLOW_MIN_CUT` `HYPERGRAPH_CENTRALITY` `NESTED_SBM` `WEIGHTED_BETWEENNESS_APPROX` | `xb_graph_algo_results.algo` |
 | `AggFn` | `SUM` `AVG` `COUNT` `COUNT_DISTINCT` `MIN` `MAX` `MEDIAN` `LAST` | 聚合规则、透视 |
 | `MetricSourceTag` | `SYNC` `AGGREGATION` `DERIVED` `ACTION` `MANUAL` `ALGORITHM` | `xb_metric_series.source_tag` |
 | `RollupGrain` | `MINUTE` `HOUR` `DAY` `MONTH` | `xb_metric_rollups.grain` |
-| `FlowOperator` | `SOURCE_INGEST` `SQL_TRANSFORM` `LLM_EXTRACT` `XBLUE_MAP` `AGG_TRIGGER` `CAUSAL_SIM` `HUMAN_APPROVAL` `ACTION_EMIT` `HTTP_CALL` `AGENT_TASK` `TABULAR_SCORE` `PANEL_REPLAY` | `ax_flows.nodes[].kind` |
+| `FlowOperator` | `SOURCE_INGEST` `SQL_TRANSFORM` `LLM_EXTRACT` `XBLUE_MAP` `AGG_TRIGGER` `CAUSAL_SIM` `HUMAN_APPROVAL` `ACTION_EMIT` `HTTP_CALL` `AGENT_TASK` `TABULAR_SCORE` `PANEL_REPLAY` `OPTIMIZE_SOLVE` `CAUSAL_RCA` `ENTITY_RESOLVE` `FORECAST_SERIES` `FMU_CO_SIM` | `ax_flows.nodes[].kind` |
 | `TriggerType` | `MANUAL` `CRON` `OUTBOX_EVENT` `WEBHOOK` `API` `MCP` `RULE` `SIM_APPLY` | `ax_flows.trigger_cfg.type`、`ax_flow_runs.trigger_source` |
 | `RunStatus` | `PENDING` `RUNNING` `WAITING_APPROVAL` `SUCCEEDED` `FAILED` `CANCELED` | `ax_flow_runs.status` |
 | `StepStatus` | `PENDING` `RUNNING` `WAITING_APPROVAL` `SUCCEEDED` `FAILED` `SKIPPED` | `ax_flow_step_logs.status` |
@@ -118,7 +118,7 @@ Rust 中定义在 `axpoint-domain/src/enums.rs`（`#[serde(rename_all = "SCREAMI
 | `Sensitivity` | `PUBLIC` `INTERNAL` `CONFIDENTIAL` `SECRET` | 资源 `sensitivity`、用户 `clearance` |
 | `Permission` | `DATA_READ` `DATA_SYNC` `DATA_ADMIN` `STUDIO_EDIT` `STUDIO_PUBLISH` `FLOW_EDIT` `FLOW_RUN` `FLOW_PUBLISH` `APPROVAL_DECIDE` `RULE_EDIT` `ALERT_ACK` `AGENT_EDIT` `AGENT_RUN` `SIM_RUN` `SIM_APPLY` `VIEW_EDIT` `VIEW_SHARE` `EXPORT_DATA` `PII_RAW_READ` `GUARD_ADMIN` `OPS_ADMIN` | `sec_roles.permissions` |
 | `BuiltinRole` | `ADMIN`（全部权限）`ANALYST` `OPERATOR` `VIEWER` | `sec_roles.name` |
-| `AuditAction` | `LOGIN` `LOGOUT` `TOKEN_ISSUE` `TOKEN_REVOKE` `QUERY_SQL` `ASK_DATA` `RAG_ASK` `DATA_SYNC` `FILE_UPLOAD` `SCHEMA_PUBLISH` `FLOW_RUN` `APPROVAL_DECIDE` `MCP_CALL` `AGENT_CHAT` `SIM_APPLY` `EXPORT_FILE` `SHARE_CREATE` `SHARE_ACCESS` `POLICY_CHANGE` `BACKUP_RUN` `TEMPLATE_INSTALL` `BUILDER_MCP_MUTATE` `TRIAL_TEMPLATE_CLONE` `STUDIO_SNAPSHOT_RESTORE` `IM_ACCOUNT_BIND` `CHART_PUBLISH` `OBJECT_ACTION_INVOKE` `TRIAL_TICK_CERTIFY` `HARNESS_VERIFY_RUN` `PACK_STATE_CHANGE` `SCORE_MODEL_PROMOTE` `SIM_REPLAY_RUN` `PACK_EXPORT` `PACK_IMPORT` `REGISTRY_PUBLISH` `REGISTRY_SUBSCRIBE` `REGISTRY_REVOKE` `VIEW_COPILOT_PATCH` `MCP_OAUTH_GRANT` `ACTION_SYNC_RETRY` | `sec_audit_logs.action` |
+| `AuditAction` | `LOGIN` `LOGOUT` `TOKEN_ISSUE` `TOKEN_REVOKE` `QUERY_SQL` `ASK_DATA` `RAG_ASK` `DATA_SYNC` `FILE_UPLOAD` `SCHEMA_PUBLISH` `FLOW_RUN` `APPROVAL_DECIDE` `MCP_CALL` `AGENT_CHAT` `SIM_APPLY` `EXPORT_FILE` `SHARE_CREATE` `SHARE_ACCESS` `POLICY_CHANGE` `BACKUP_RUN` `TEMPLATE_INSTALL` `BUILDER_MCP_MUTATE` `TRIAL_TEMPLATE_CLONE` `STUDIO_SNAPSHOT_RESTORE` `IM_ACCOUNT_BIND` `CHART_PUBLISH` `OBJECT_ACTION_INVOKE` `TRIAL_TICK_CERTIFY` `HARNESS_VERIFY_RUN` `PACK_STATE_CHANGE` `SCORE_MODEL_PROMOTE` `SIM_REPLAY_RUN` `PACK_EXPORT` `PACK_IMPORT` `REGISTRY_PUBLISH` `REGISTRY_SUBSCRIBE` `REGISTRY_REVOKE` `VIEW_COPILOT_PATCH` `MCP_OAUTH_GRANT` `ACTION_SYNC_RETRY` `SIM_OPTIMIZE_RUN` `CAUSAL_RUN` `ER_CANDIDATE_DECIDE` `ONTOLOGY_IMPORT` `FORECAST_RUN` `FMU_SIM_RUN` | `sec_audit_logs.action` |
 | `StructuredOutputMode` | `NONE` `JSON_OBJECT` `JSON_SCHEMA` | `ax_llm_providers.structured_mode`（Step 15） |
 | `GroundingMode` | `SEMANTIC_METRIC` `DOMAIN_OBJECT` `GUARDED_SQL` `GROUNDED_DOC` `ABSTAINED` `CLARIFICATION` | `an_ask_turns.grounding_mode`（Step 16） |
 | `TokenProfile` | `GENERAL` `BUILDER` | `sec_api_tokens.token_profile`（Step 17） |
@@ -140,7 +140,7 @@ Rust 中定义在 `axpoint-domain/src/enums.rs`（`#[serde(rename_all = "SCREAMI
 | `SimThresholdOp` | `LT` `LTE` `GT` `GTE` | `SimEventSpec.op`、`SimGoalConstraint.op`（Step 28） |
 | `GeoPredicateOp` | `BBOX` `GEO_WITHIN_POLYGON` `GEO_DWITHIN_METERS` | `GET /api/xblue/nodes`、`SpatialFilterSpec.op`（Step 28） |
 | `DeadlineWindowStatus` | `SATISFIED` `ACTIONABLE_WINDOW` `IMMEDIATE_BREACH_UNAVOIDABLE_BY_LAG` | `DeadlineDiagnostic.status`、`DeadlineReport.status`（Step 28） |
-| `GraphAlgoBackend` | `PETGRAPH_MEMORY` `DUCKDB_PUSHDOWN` | `AlgoRunResponse.backend`（Step 29） |
+| `GraphAlgoBackend` | `PETGRAPH_MEMORY` `DUCKDB_PUSHDOWN` `DUCKPGQ_CSR` `SIDECAR_SCIENCE` | `AlgoRunResponse.backend`（Step 29 / Step 49） |
 | `HarnessRunStatus` | `PASS` `GAP_DETECTED` `FAILED` | `xb_harness_runs.status`（Step 29） |
 | `HarnessGapKind` | `MISSING_METRIC` `UNMAPPED_JOIN_EDGE` `EMPTY_DEV_DATA` `GROUNDING_MISMATCH` `VALUE_OUT_OF_TOLERANCE` `EXECUTION_ERROR` | `HarnessGapDiagnostic.gap_kind`（Step 29） |
 | `ReplayOriginMode` | `SINGLE_ORIGIN` `ALL_ORIGINS` | `PanelReplaySpec.origin_mode`（Step 36） |
@@ -152,6 +152,19 @@ Rust 中定义在 `axpoint-domain/src/enums.rs`（`#[serde(rename_all = "SCREAMI
 | `SharedAssetKind` | `APP_PACK` `LIVE_AGENT` `KNOWLEDGE_BASE` | `ax_shared_listings.asset_kind`（Step 44） |
 | `SharedVisibility` | `TENANT` `PLATFORM` | `ax_shared_listings.visibility`（Step 44） |
 | `SharedReviewStatus` | `PENDING_REVIEW` `APPROVED` `SUSPENDED` `UNLISTED` | `ax_shared_listings.review_status`（Step 44） |
+| `ParserEngine` | `AUTO` `PYMUPDF` `MINERU` `DOCLING` | `POST /parse`、`POST /parse/unified` PDF 双轨策略路由（Step 47） |
+| `ErMode` | `DEDUPE` `LINK` | `xb_er_runs.mode`（Step 47 / Step 50） |
+| `ErDecision` | `PENDING` `MERGED` `BRIDGED` `REJECTED` | `xb_er_candidates.decision`（Step 47 / Step 50） |
+| `OntologyExportFormat` | `LINKML_YAML` `OWL_TURTLE` `SHACL` `JSON_SCHEMA` | `POST /ontology/{export,import}` 标准模型互操作格式（Step 47 / Step 50） |
+| `ForecastModelKind` | `AUTO_ARIMA` `AUTO_ETS` `AUTO_THETA` `SEASONAL_NAIVE` `LIGHTGBM_CONFORMAL` | `an_forecast_runs.model_kind`（Step 47 / Step 50） |
+| `ForecastReconciliation` | `NONE` `BOTTOM_UP` `TOP_DOWN` `MINT_SHRINK` | `an_forecast_runs.reconciliation`（Step 47 / Step 50） |
+| `OptimizeSolverKind` | `ORTOOLS_CPSAT` `ORTOOLS_VRP` `HIGHS_MIP` `SCIP_MINLP` `CASADI_NMPC` | `ax_sim_optimizations.solver_kind`（Step 48 / Step 50） |
+| `OptimizeStatus` | `PENDING` `RUNNING` `OPTIMAL` `FEASIBLE` `INFEASIBLE` `TIMEOUT` `FAILED` | `ax_sim_optimizations.status`（Step 48 / Step 50） |
+| `CausalRunKind` | `DISCOVERY_PCMCI` `DISCOVERY_LPCMCI` `RCA_ANOMALY` `RCA_DISTRIBUTION_SHIFT` `INFLUENCE_MEU` | `ax_causal_runs.run_kind`（Step 48 / Step 50） |
+| `MonteCarloSamplerKind` | `PSEUDO_RANDOM` `SOBOL_QMC` | `UncertaintyConfig.sampler_kind`（Step 50） |
+| `PhysicsEngineKind` | `PANDAPOWER_AC_PF` `PANDAPOWER_DC_OPF` `PYSD_ODE` `SIMPY_DES` | `POST /twin/industry/run` 扩展物理引擎类型（Step 48 / Step 50） |
+| `FmiVersion` | `2.0` `3.0` | `ax_sim_fmu_models.fmi_version`（Step 48 / Step 50） |
+| `AxqlExecutionBackend` | `DUCKDB_CTE` `DUCKPGQ_CSR` | `AxqlCompilePlan.execution_backend`（Step 49） |
 
 ---
 
@@ -174,7 +187,7 @@ Rust 侧 `axpoint-domain::AppError` 枚举与 HTTP 状态码映射：
 | `Conflict(code)` | 409 | `NAME_TAKEN` `VERSION_CONFLICT` `SCHEMA_BREAKING_CHANGE` `IDEMPOTENCY_REPLAY` `SEMANTIC_STATE_CONFLICT` |
 | `PayloadTooLarge(code)` | 413 | `UPLOAD_TOO_LARGE` `ARCHIVE_BOMB` |
 | `Unsupported(code)` | 415 | `UNSUPPORTED_FORMAT` `UNSUPPORTED_EARLY_OFFICE_FORMAT` |
-| `Unprocessable(code, msg)` / `UnprocessableDetails(code, msg, details)` | 422 | `PARSE_FAILED` `XML_UNSAFE` `PII_POLICY_VIOLATION` `STRUCTURED_OUTPUT_INVALID` `VIEW_PREFLIGHT_BLOCKED` `ACTION_PRECONDITION_FAILED` `INVALID_STATE_TRANSITION` `CDC_SLOT_UNAVAILABLE` `MYSQL_BINLOG_ROW_REQUIRED`（携带结构化 `details`） |
+| `Unprocessable(code, msg)` / `UnprocessableDetails(code, msg, details)` | 422 | `PARSE_FAILED` `XML_UNSAFE` `PII_POLICY_VIOLATION` `STRUCTURED_OUTPUT_INVALID` `VIEW_PREFLIGHT_BLOCKED` `ACTION_PRECONDITION_FAILED` `INVALID_STATE_TRANSITION` `CDC_SLOT_UNAVAILABLE` `MYSQL_BINLOG_ROW_REQUIRED` `ENGINE_NOT_INSTALLED`（携带结构化 `details`；Sidecar 可选重引擎缺失返回 `501 / 422 ENGINE_NOT_INSTALLED`） |
 | `RateLimited` | 429 | `RATE_LIMITED` |
 | `Config(msg)` / `Database(msg)` | 500 | `INTERNAL` |
 | `Llm(msg)` / `Parser(msg)` / `Upstream(msg)` | 502 | `UPSTREAM_LLM` `UPSTREAM_PARSER` `UPSTREAM_CONNECTOR` |
@@ -190,7 +203,7 @@ Step 00 把仓库中 `AppError` 的五个变体（`Config`、`Database`、`Llm`�
 2. `tenant_id` 格式：`^[a-z0-9_-]{1,64}$`。仓库默认租户为 `default`。
 3. 每个数据库事务开头执行 `SELECT set_config('app.tenant_id', $1, true)`；应用连接使用角色 `axpoint_app`（非超级用户、非表属主），PostgreSQL 行级安全据此隔离租户。
 4. 开发与门禁环境使用静态令牌 `AXPOINT_DEV_TOKEN`，映射为 `{tenant_id: default, username: dev, roles: [ADMIN]}`；`AXPOINT_ENV=production` 时启动拒绝加载静态令牌。
-5. Core 调用 Sidecar 的请求头：`X-AxPoint-Internal-Token`（内部令牌）、`X-AxPoint-Tenant`（当前主体的 `tenant_id`）、`X-AxPoint-Timezone`（`sec_tenants.timezone`）、`traceparent`（W3C 追踪上下文）。Sidecar 只信任携带正确内部令牌的请求中的租户与时区请求头。
+5. Core 调用 Sidecar 的请求头：`X-AxPoint-Internal-Token`（内部令牌）、`X-AxPoint-Tenant`（当前主体的 `tenant_id`）、`X-AxPoint-Timezone`（`sec_tenants.timezone`）、`X-AxPoint-Enabled-Pack` / `X-AxPoint-Pack-Enabled`（租户受控扩展包鉴权标记）、`traceparent`（W3C 追踪上下文）。Sidecar 只信任携带正确内部令牌的请求中的租户、扩展包与时区请求头。
 
 ---
 

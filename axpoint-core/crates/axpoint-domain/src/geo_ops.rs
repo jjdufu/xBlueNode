@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::AppError;
-use crate::enums::GeoPredicateOp;
+use crate::enums::{AggFn, GeoPredicateOp};
 use crate::graph::GeoPoint;
 
 /// Mean spherical Earth radius in meters (IUGG WGS-84 mean radius) for `GEO_DWITHIN_METERS`.
@@ -78,6 +78,69 @@ pub struct ConvexHullResponse {
     /// Outer bounding box `[min_lng, min_lat, max_lng, max_lat]` of the hull, if non-empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bbox: Option<[f64; 4]>,
+}
+
+const fn default_h3_resolution() -> u8 {
+    7
+}
+
+/// Request payload for `POST /api/xblue/geo/h3-rollup` (`04-STEP50` §50.0).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct H3RollupRequest {
+    /// Optional subgraph slug (`"main"` default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subgraph: Option<String>,
+    /// Optional node `type_name` filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
+    /// H3 hexagonal resolution (`0..=15`, typically `7` or `9`; default `7`).
+    #[serde(default = "default_h3_resolution")]
+    pub resolution: u8,
+    /// Optional numeric node metric key to aggregate per hexagon cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metric: Option<String>,
+    /// Aggregation function over `metric` (`SUM`, `AVG`, `MIN`, `MAX`, `COUNT`; default `AVG`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agg: Option<AggFn>,
+    /// Optional WGS-84 bounding box `[min_lng, min_lat, max_lng, max_lat]` prefilter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<[f64; 4]>,
+    /// Optional H3 cell index hex string to restrict aggregation to its `k_ring_radius` neighborhood.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k_ring_center: Option<String>,
+    /// Optional H3 K-Ring neighborhood radius (`0..=8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k_ring_radius: Option<u32>,
+}
+
+/// Aggregated statistics for a single H3 hexagonal cell (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct H3CellBucket {
+    /// Canonical lowercase hex H3 cell index (e.g. `"8731aa2b6ffffff"`).
+    pub h3_index: String,
+    /// Signed 64-bit integer representation matching PostgreSQL `BIGINT` (`xb_nodes.h3_res*`).
+    pub h3_i64: i64,
+    /// Visible node count falling inside this hexagonal cell.
+    pub node_count: usize,
+    /// Optional aggregated metric value across nodes in this cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metric_value: Option<f64>,
+    /// Closed WGS-84 polygon ring `[[lng, lat], ...]` of the cell boundary.
+    pub boundary: Vec<[f64; 2]>,
+}
+
+/// Response payload for `POST /api/xblue/geo/h3-rollup` (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct H3RollupResponse {
+    /// Effective H3 resolution aggregated.
+    pub resolution: u8,
+    /// Total visible geo-located nodes aggregated (conserved across buckets).
+    pub total_nodes: usize,
+    /// Per-cell rollup buckets.
+    pub buckets: Vec<H3CellBucket>,
+    /// `GeoJSON` `FeatureCollection` ready for direct `MapLibre` polygon heatmap rendering.
+    pub geojson: serde_json::Value,
 }
 
 /// Validates a [`GeoPoint`] against finite WGS-84 bounds (`lng ∈ [-180, 180]`, `lat ∈ [-90, 90]`).
