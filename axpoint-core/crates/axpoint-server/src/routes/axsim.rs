@@ -8,8 +8,8 @@ use axpoint_domain::agent::{SimRunToolInput, SimRunToolOutput};
 use axpoint_domain::analytics::{AnalyticsPrincipal, QueryRequest};
 use axpoint_domain::axhub::{CreateDatasetRequest, PaginatedList, SchemaPolicy};
 use axpoint_domain::enums::{
-    AuditAction, Environment, InterventionMode, OutboxTopic, Permission, SourceKind, SyncMode,
-    TokenKind, TriggerType,
+    AuditAction, CausalRunKind, DesignMaturity, Environment, InterventionMode, OptimizeStatus,
+    OutboxTopic, Permission, SourceKind, SyncMode, TokenKind, TriggerType,
 };
 use axpoint_domain::flow::{ApprovalSourceKind, ApprovalStatus, StartRunParams};
 use axpoint_domain::graph::NodeSearchQuery;
@@ -17,23 +17,30 @@ use axpoint_domain::guard::PolicyContext;
 use axpoint_domain::platform::{AuditRecord, BoxFuture, OutboxEvent, OutboxSubscriber};
 use axpoint_domain::ports::{
     AnalyticsQueryPort as _, CredentialStore as _, DatasetRepository as _, FlowRepository,
-    GraphStorePort, SimExecutionPort, SimRepository, SimVisibilityPort as _,
+    GraphStorePort, SidecarPort as _, SimExecutionPort, SimRepository, SimVisibilityPort as _,
+    StudioRepository as _,
 };
 use axpoint_domain::sim::replay::{
     PanelEntityBar, PanelReplayExecutionOutput, PanelReplaySpec, PanelStepSlice,
     ReplaySlotSnapshot, ReplayStepPoint, execute_replay_sequential,
 };
+use axpoint_domain::sim::uncertainty::solve_indexed_with_events;
 use axpoint_domain::sim::{
-    CheckpointsResponse, CompareKpiCell, CompareKpiRow, CompareNodeCell, CompareNodeRow,
-    CompareScenarioColumn, CompareScenariosQuery, CompareScenariosResponse, CreateDecisionRequest,
-    CreateOverlayLinkRequest, CreateOverlayNodeRequest, CreateScenarioRequest,
-    CreateSimReplayRequest, DecisionRecord, DecisionStatus, ImpactListQuery, ImpactRow,
-    PatchOverlayLinkRequest, PatchOverlayNodeRequest, RefreshBaseResponse, SandboxGraphLink,
-    SandboxGraphNode, SandboxGraphResponse, SandboxScope, ScenarioRecord, ScenarioStatus,
-    ScopePreflightReport, ScopePreflightRequest, SimAskIntent, SimAskRequest, SimAskResponse,
-    SimEventSpec, SimGoalConstraint, SimGraph, SimParams, SimReplayRecord, SimReplaySeriesResponse,
-    evaluate_scope_preflight,
+    CausalDiscoverRequest, CausalDiscoverResponse, CausalRcaRequest, CausalRcaResponse,
+    CausalRunRecord, CheckpointsResponse, CompareKpiCell, CompareKpiRow, CompareNodeCell,
+    CompareNodeRow, CompareScenarioColumn, CompareScenariosQuery, CompareScenariosResponse,
+    CreateDecisionRequest, CreateOverlayLinkRequest, CreateOverlayNodeRequest,
+    CreateScenarioRequest, CreateSimReplayRequest, DeadlineDiagnostic, DecisionRecord,
+    DecisionStatus, FmuModelRecord, FmuSimulateRequest, FmuSimulateResponse, ImpactListQuery,
+    ImpactRow, IndexedSimGraph, InfluenceDiagramRequest, InfluenceDiagramResponse,
+    OptimizeSolveRequest, OptimizeSolveResponse, PatchOverlayLinkRequest, PatchOverlayNodeRequest,
+    RefreshBaseResponse, RegisterFmuModelRequest, SandboxGraphLink, SandboxGraphNode,
+    SandboxGraphResponse, SandboxScope, ScenarioRecord, ScenarioStatus, ScopePreflightReport,
+    ScopePreflightRequest, SimAskIntent, SimAskRequest, SimAskResponse, SimEventSpec,
+    SimGoalConstraint, SimGraph, SimMode, SimOptimizationRecord, SimParams, SimReplayRecord,
+    SimReplaySeriesResponse, evaluate_scope_preflight,
 };
+use axpoint_domain::studio::{CreateDraftRequest, DraftSource, EdgeTypeSpec, SubgraphQueryParam};
 use axpoint_domain::topology::{
     AxSandboxRecord, AxSimAction, AxSimImpactRow, AxSimResult, CreateAxSandboxRequest,
     SimulateAxSandboxRequest,
@@ -133,6 +140,25 @@ pub(crate) fn router() -> Router<AppState> {
             get(get_replay_handler).delete(delete_replay_handler),
         )
         .route("/axsim/replays/{id}/series", get(get_replay_series_handler))
+        .route(
+            "/axsim/sandboxes/{id}/optimize",
+            post(optimize_sandbox_handler),
+        )
+        .route(
+            "/axsim/sandboxes/{id}/optimizations",
+            get(list_optimizations_handler),
+        )
+        .route("/axsim/causal/discover", post(causal_discover_handler))
+        .route("/axsim/causal/rca", post(causal_rca_handler))
+        .route("/axsim/causal/influence", post(causal_influence_handler))
+        .route(
+            "/axsim/fmu/models",
+            get(list_fmu_models_handler).post(register_fmu_model_handler),
+        )
+        .route(
+            "/axsim/sandboxes/{id}/fmu-run",
+            post(run_fmu_sandbox_handler),
+        )
 }
 
 #[derive(Debug, Serialize)]
@@ -2635,4 +2661,578 @@ async fn get_replay_series_handler(
     }
 
     Ok(Json(decode_series_from_summary(id, &rec.summary_json)))
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct LimitQueryParam {
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+async fn optimize_sandbox_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiPath(sandbox_id): ApiPath<Uuid>,
+    ApiJson(req): ApiJson<OptimizeSolveRequest>,
+) -> Result<Json<OptimizeSolveResponse>, HttpError> {
+    principal.require(Permission::SimRun)?;
+    if req.name.trim().is_empty() {
+        return Err(HttpError(AppError::bad(
+            "INVALID_ARGUMENT",
+            "optimization name must not be empty",
+        )));
+    }
+
+    let Some(_sb) = state
+        .store
+        .get_sandbox(&principal.tenant_id, sandbox_id)
+        .await?
+    else {
+        return Err(HttpError(AppError::NotFound("SANDBOX_NOT_FOUND")));
+    };
+    let policy_ctx = build_sim_policy_ctx(&state, &principal, Some(&headers)).await?;
+    let (graph, _vis) =
+        load_governed_sim_graph(&state.store, &principal.tenant_id, sandbox_id, &policy_ctx)
+            .await?;
+    let indexed = IndexedSimGraph::from_sim_graph(&graph)?;
+
+    let mut resp = state
+        .sidecar
+        .run_optimize_solve(&principal.tenant_id, &req)
+        .await?;
+    let forward_out = verify_optimization_forward_kernel(&indexed, &req, &mut resp)?;
+
+    let overlay_hash = state
+        .store
+        .compute_overlay_hash(&principal.tenant_id, sandbox_id)
+        .await?;
+    let linked_scenario_id = instantiate_proposed_optimization_scenario(
+        &state.store,
+        &principal,
+        sandbox_id,
+        &overlay_hash,
+        &req,
+        &resp,
+        forward_out.as_ref(),
+    )
+    .await?;
+    resp.linked_scenario_id = linked_scenario_id;
+
+    let opt_id = Uuid::new_v4();
+    let spec_json = serde_json::to_value(&req).map_err(|err| {
+        HttpError(AppError::bad(
+            "INVALID_ARGUMENT",
+            format!("serialize optimization request: {err}"),
+        ))
+    })?;
+    let now = chrono::Utc::now();
+    let actor_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    let saved = state
+        .store
+        .save_sim_optimization(
+            &principal.tenant_id,
+            &SimOptimizationRecord {
+                id: opt_id,
+                sandbox_id,
+                name: req.name.clone(),
+                solver_kind: req.solver_kind,
+                status: resp.status,
+                spec_json,
+                proposed_actions: resp.proposed_actions.clone(),
+                objective_value: resp.objective_value,
+                optimality_gap: resp.optimality_gap,
+                diagnostics_json: resp.diagnostics_json.clone(),
+                linked_scenario_id,
+                duration_ms: resp.duration_ms,
+                created_by: actor_id,
+                created_at: now,
+                completed_at: Some(now),
+            },
+        )
+        .await?;
+    resp.optimization_id = Some(saved.id);
+
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: actor_id,
+        username: principal.username.clone(),
+        action: AuditAction::SimOptimizeRun,
+        resource_ref: format!("sandbox:{sandbox_id}:optimization:{}", saved.id),
+        status_code: 200,
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
+        trace_id: crate::telemetry::current_trace_id(),
+        detail_json: serde_json::json!({
+            "solver_kind": req.solver_kind,
+            "status": resp.status,
+            "verified_by_forward_kernel": resp.verified_by_forward_kernel,
+            "residual_breaches": resp.residual_breaches.len(),
+            "linked_scenario_id": linked_scenario_id,
+        }),
+        created_at: now,
+    });
+
+    Ok(Json(resp))
+}
+
+fn verify_optimization_forward_kernel(
+    indexed: &IndexedSimGraph,
+    req: &OptimizeSolveRequest,
+    resp: &mut OptimizeSolveResponse,
+) -> Result<Option<axpoint_domain::sim::SimResult>, AppError> {
+    let feasible = matches!(
+        resp.status,
+        OptimizeStatus::Optimal | OptimizeStatus::Feasible
+    );
+    if !feasible || resp.proposed_actions.is_empty() {
+        resp.verified_by_forward_kernel = false;
+        resp.residual_breaches.clear();
+        return Ok(None);
+    }
+
+    let mut verify_params = SimParams::default();
+    if req.constraints.is_empty() && !resp.proposed_actions.iter().any(|a| a.at_step > 0) {
+        verify_params.mode = SimMode::Steady;
+    } else {
+        verify_params.mode = SimMode::Stepped;
+    }
+    let forward = solve_indexed_with_events(
+        indexed,
+        &resp.proposed_actions,
+        &verify_params,
+        &[],
+        &req.constraints,
+    )?;
+    let breaches: Vec<DeadlineDiagnostic> = forward
+        .deadline_report
+        .as_ref()
+        .map_or_default(|rep| rep.items.iter().filter(|d| d.breached).cloned().collect());
+    resp.verified_by_forward_kernel = breaches.is_empty();
+    resp.residual_breaches = breaches;
+    if let Some(obj) = resp.diagnostics_json.as_object_mut() {
+        obj.insert(
+            String::from("verified_by_forward_kernel"),
+            serde_json::Value::Bool(resp.verified_by_forward_kernel),
+        );
+        obj.insert(
+            String::from("residual_breaches_count"),
+            serde_json::Value::from(resp.residual_breaches.len()),
+        );
+    }
+    Ok(Some(forward))
+}
+
+async fn instantiate_proposed_optimization_scenario(
+    store: &PgStore,
+    principal: &AuthPrincipal,
+    sandbox_id: Uuid,
+    overlay_hash: &str,
+    req: &OptimizeSolveRequest,
+    resp: &OptimizeSolveResponse,
+    forward_out: Option<&axpoint_domain::sim::SimResult>,
+) -> Result<Option<Uuid>, AppError> {
+    let Some(result) = forward_out else {
+        return Ok(None);
+    };
+    let mut params = SimParams::default();
+    if !req.constraints.is_empty() || resp.proposed_actions.iter().any(|a| a.at_step > 0) {
+        params.mode = SimMode::Stepped;
+    }
+    let actor_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    let created = store
+        .create_scenario_record(
+            &principal.tenant_id,
+            sandbox_id,
+            actor_id,
+            overlay_hash,
+            CreateScenarioRequest {
+                name: format!("PROPOSED: {}", req.name),
+                description: format!("Proposed optimization scenario ({})", req.solver_kind),
+                actions: resp.proposed_actions.clone(),
+                params,
+                scheduled_events: Vec::new(),
+                goal_constraints: req.constraints.clone(),
+            },
+        )
+        .await?;
+    let _saved = store
+        .save_scenario_success(&principal.tenant_id, created.id, overlay_hash, result)
+        .await?;
+    Ok(Some(created.id))
+}
+
+async fn list_optimizations_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(sandbox_id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<LimitQueryParam>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let items = state
+        .store
+        .list_sim_optimizations(&principal.tenant_id, sandbox_id, limit)
+        .await?;
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+async fn causal_discover_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiJson(req): ApiJson<CausalDiscoverRequest>,
+) -> Result<Json<CausalDiscoverResponse>, HttpError> {
+    principal.require(Permission::StudioEdit)?;
+    let slug = {
+        let trimmed = req.subgraph_slug.trim();
+        if trimmed.is_empty() { "main" } else { trimmed }
+    };
+    let mut resp = state
+        .sidecar
+        .run_causal_discover(&principal.tenant_id, &req)
+        .await?;
+
+    let actor_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    let published = state
+        .store
+        .get_published_schema(&principal.tenant_id, slug)
+        .await?;
+    let proposed_doc = build_proposed_causal_draft_doc(&published.doc, &resp.edges);
+    let draft = state
+        .store
+        .create_draft(
+            &principal.tenant_id,
+            slug,
+            actor_id,
+            CreateDraftRequest {
+                subgraph_slug: Some(String::from(slug)),
+                title: format!("PROPOSED Causal Discovery ({})", req.lake_table),
+                schema_doc: published.doc,
+                base_version: Some(published.version),
+                source: Some(DraftSource::Ai),
+                ai_context: Some(serde_json::json!({
+                    "origin": "CAUSAL_DISCOVERY",
+                    "lake_table": req.lake_table,
+                    "discovered_edges": resp.edges.len(),
+                })),
+            },
+        )
+        .await?;
+    let (_snap, _patched) = state
+        .store
+        .apply_copilot_patch_with_snapshot(&principal.tenant_id, draft.id, actor_id, proposed_doc)
+        .await?;
+    resp.proposed_draft_id = Some(draft.id);
+
+    let spec_json = serde_json::to_value(&req).map_err(|err| {
+        HttpError(AppError::bad(
+            "INVALID_ARGUMENT",
+            format!("serialize causal discover req: {err}"),
+        ))
+    })?;
+    let result_json = serde_json::to_value(&resp).map_err(|err| {
+        HttpError(AppError::Database(format!(
+            "serialize causal discover resp: {err}"
+        )))
+    })?;
+    let saved_run = state
+        .store
+        .save_causal_run(
+            &principal.tenant_id,
+            &CausalRunRecord {
+                id: Uuid::new_v4(),
+                subgraph_slug: String::from(slug),
+                run_kind: req.run_kind,
+                status: String::from("SUCCEEDED"),
+                spec_json,
+                result_json,
+                proposed_draft_id: Some(draft.id),
+                duration_ms: resp.duration_ms,
+                created_by: actor_id,
+                created_at: chrono::Utc::now(),
+            },
+        )
+        .await?;
+    resp.run_id = Some(saved_run.id);
+
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: actor_id,
+        username: principal.username.clone(),
+        action: AuditAction::CausalRun,
+        resource_ref: format!("subgraph:{slug}:causal_run:{}", saved_run.id),
+        status_code: 200,
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
+        trace_id: crate::telemetry::current_trace_id(),
+        detail_json: serde_json::json!({
+            "run_kind": req.run_kind,
+            "proposed_draft_id": draft.id,
+            "edges": resp.edges.len(),
+        }),
+        created_at: chrono::Utc::now(),
+    });
+
+    Ok(Json(resp))
+}
+
+fn build_proposed_causal_draft_doc(
+    base_doc: &axpoint_domain::studio::SchemaDoc,
+    edges: &[axpoint_domain::sim::CausalDiscoveredEdge],
+) -> axpoint_domain::studio::SchemaDoc {
+    let mut proposed_doc = base_doc.clone();
+    let default_node = proposed_doc
+        .node_types
+        .first()
+        .map_or_else(|| String::from("Entity"), |n| n.name.clone());
+    for (idx, edge) in edges.iter().enumerate() {
+        let edge_name = format!(
+            "PROPOSED_CAUSAL_{}_{}_{}",
+            idx + 1,
+            edge.src_metric.to_ascii_uppercase(),
+            edge.dst_metric.to_ascii_uppercase()
+        );
+        if !proposed_doc
+            .edge_types
+            .iter()
+            .any(|existing| existing.name == edge_name)
+        {
+            proposed_doc.edge_types.push(EdgeTypeSpec {
+                id: Some(Uuid::new_v4()),
+                name: edge_name,
+                description: format!(
+                    "Causal: {} -> {} (lag={}, p={:.4})",
+                    edge.src_metric, edge.dst_metric, edge.lag_steps, edge.p_value
+                ),
+                src_type_name: default_node.clone(),
+                dst_type_name: default_node.clone(),
+                impact_weight: edge.coefficient.clamp(-1.0, 1.0),
+                maturity: DesignMaturity::Proposed,
+                ..EdgeTypeSpec::default()
+            });
+        }
+    }
+    proposed_doc
+}
+
+async fn causal_rca_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiJson(req): ApiJson<CausalRcaRequest>,
+) -> Result<Json<CausalRcaResponse>, HttpError> {
+    principal.require(Permission::SimRun)?;
+    let slug = {
+        let trimmed = req.subgraph_slug.trim();
+        if trimmed.is_empty() { "main" } else { trimmed }
+    };
+    let mut resp = state
+        .sidecar
+        .run_causal_rca(&principal.tenant_id, &req)
+        .await?;
+    let actor_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    let spec_json = serde_json::to_value(&req).map_err(|err| {
+        HttpError(AppError::bad(
+            "INVALID_ARGUMENT",
+            format!("serialize causal RCA req: {err}"),
+        ))
+    })?;
+    let result_json = serde_json::to_value(&resp).map_err(|err| {
+        HttpError(AppError::Database(format!(
+            "serialize causal RCA resp: {err}"
+        )))
+    })?;
+    let saved = state
+        .store
+        .save_causal_run(
+            &principal.tenant_id,
+            &CausalRunRecord {
+                id: Uuid::new_v4(),
+                subgraph_slug: String::from(slug),
+                run_kind: req.run_kind,
+                status: String::from("SUCCEEDED"),
+                spec_json,
+                result_json,
+                proposed_draft_id: None,
+                duration_ms: resp.duration_ms,
+                created_by: actor_id,
+                created_at: chrono::Utc::now(),
+            },
+        )
+        .await?;
+    resp.run_id = Some(saved.id);
+
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: actor_id,
+        username: principal.username.clone(),
+        action: AuditAction::CausalRun,
+        resource_ref: format!("subgraph:{slug}:causal_run:{}", saved.id),
+        status_code: 200,
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
+        trace_id: crate::telemetry::current_trace_id(),
+        detail_json: serde_json::json!({
+            "run_kind": req.run_kind,
+            "target_node": req.target_node,
+        }),
+        created_at: chrono::Utc::now(),
+    });
+
+    Ok(Json(resp))
+}
+
+async fn causal_influence_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiJson(req): ApiJson<InfluenceDiagramRequest>,
+) -> Result<Json<InfluenceDiagramResponse>, HttpError> {
+    principal.require(Permission::SimRun)?;
+    let slug = {
+        let trimmed = req.subgraph_slug.trim();
+        if trimmed.is_empty() { "main" } else { trimmed }
+    };
+    let mut resp = state
+        .sidecar
+        .run_causal_influence(&principal.tenant_id, &req)
+        .await?;
+    let actor_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    let spec_json = serde_json::to_value(&req).map_err(|err| {
+        HttpError(AppError::bad(
+            "INVALID_ARGUMENT",
+            format!("serialize influence req: {err}"),
+        ))
+    })?;
+    let result_json = serde_json::to_value(&resp).map_err(|err| {
+        HttpError(AppError::Database(format!(
+            "serialize influence resp: {err}"
+        )))
+    })?;
+    let saved = state
+        .store
+        .save_causal_run(
+            &principal.tenant_id,
+            &CausalRunRecord {
+                id: Uuid::new_v4(),
+                subgraph_slug: String::from(slug),
+                run_kind: CausalRunKind::InfluenceMeu,
+                status: String::from("SUCCEEDED"),
+                spec_json,
+                result_json,
+                proposed_draft_id: None,
+                duration_ms: resp.duration_ms,
+                created_by: actor_id,
+                created_at: chrono::Utc::now(),
+            },
+        )
+        .await?;
+    resp.run_id = Some(saved.id);
+
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: actor_id,
+        username: principal.username.clone(),
+        action: AuditAction::CausalRun,
+        resource_ref: format!("subgraph:{slug}:causal_run:{}", saved.id),
+        status_code: 200,
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
+        trace_id: crate::telemetry::current_trace_id(),
+        detail_json: serde_json::json!({
+            "run_kind": CausalRunKind::InfluenceMeu,
+            "max_expected_utility": resp.max_expected_utility,
+        }),
+        created_at: chrono::Utc::now(),
+    });
+
+    Ok(Json(resp))
+}
+
+async fn register_fmu_model_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiJson(req): ApiJson<RegisterFmuModelRequest>,
+) -> Result<(axum::http::StatusCode, Json<FmuModelRecord>), HttpError> {
+    principal.require(Permission::SimRun)?;
+    let actor_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    let saved = state
+        .store
+        .register_fmu_model(&principal.tenant_id, actor_id, req)
+        .await?;
+    Ok((axum::http::StatusCode::CREATED, Json(saved)))
+}
+
+async fn list_fmu_models_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiQuery(sub): ApiQuery<SubgraphQueryParam>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let items = state
+        .store
+        .list_fmu_models(&principal.tenant_id, sub.slug_or_main())
+        .await?;
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+async fn run_fmu_sandbox_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiPath(sandbox_id): ApiPath<Uuid>,
+    ApiQuery(sub): ApiQuery<SubgraphQueryParam>,
+    ApiJson(mut req): ApiJson<FmuSimulateRequest>,
+) -> Result<Json<FmuSimulateResponse>, HttpError> {
+    principal.require(Permission::SimRun)?;
+    if !req.start_time.is_finite()
+        || !req.stop_time.is_finite()
+        || !req.step_size.is_finite()
+        || req.step_size <= 0.0
+        || req.stop_time <= req.start_time
+        || ((req.stop_time - req.start_time) / req.step_size) > 10_000.0
+    {
+        return Err(HttpError(AppError::bad(
+            "INVALID_ARGUMENT",
+            "FMU run requires finite stop_time > start_time, step_size > 0, and steps <= 10000",
+        )));
+    }
+    let Some(_sb) = state
+        .store
+        .get_sandbox(&principal.tenant_id, sandbox_id)
+        .await?
+    else {
+        return Err(HttpError(AppError::NotFound("SANDBOX_NOT_FOUND")));
+    };
+    let Some(model) = state
+        .store
+        .get_fmu_model(&principal.tenant_id, sub.slug_or_main(), &req.model_slug)
+        .await?
+    else {
+        return Err(HttpError(AppError::NotFound("FMU_MODEL_NOT_FOUND")));
+    };
+
+    req.storage_rel_path = Some(model.storage_rel_path);
+    req.sha256_hex = Some(model.sha256_hex);
+    let resp = state
+        .sidecar
+        .run_fmu_simulate(&principal.tenant_id, &req)
+        .await?;
+
+    let actor_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: actor_id,
+        username: principal.username.clone(),
+        action: AuditAction::FmuSimRun,
+        resource_ref: format!("sandbox:{sandbox_id}:fmu:{}", model.slug),
+        status_code: 200,
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
+        trace_id: crate::telemetry::current_trace_id(),
+        detail_json: serde_json::json!({
+            "model_slug": model.slug,
+            "fmi_version": resp.fmi_version,
+            "steps": resp.timestamps.len(),
+        }),
+        created_at: chrono::Utc::now(),
+    });
+
+    Ok(Json(resp))
 }

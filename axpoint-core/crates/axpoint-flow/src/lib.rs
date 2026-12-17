@@ -30,11 +30,13 @@ pub use notify::{
     is_loopback_url,
 };
 pub use operators::{
-    ActionEmitOperator, AgentTaskOperator, AggTriggerOperator, CausalSimOperator, HttpCallOperator,
-    HumanApprovalOperator, LlmExtractOperator, PanelReplayOperator, SourceIngestOperator,
-    SqlTransformOperator, Step07OperatorDeps, Step09OperatorDeps, Step10OperatorDeps,
-    TabularScoreOperator, XblueMapOperator, build_step07_operator_registry,
-    build_step09_operator_registry, build_step10_operator_registry, default_operator_specs,
+    ActionEmitOperator, AgentTaskOperator, AggTriggerOperator, CausalRcaOperator,
+    CausalSimOperator, EntityResolveOperator, FmuCoSimOperator, ForecastSeriesOperator,
+    HttpCallOperator, HumanApprovalOperator, LlmExtractOperator, OptimizeSolveOperator,
+    PanelReplayOperator, SourceIngestOperator, SqlTransformOperator, Step07OperatorDeps,
+    Step09OperatorDeps, Step10OperatorDeps, Step50OperatorDeps, TabularScoreOperator,
+    XblueMapOperator, build_step07_operator_registry, build_step09_operator_registry,
+    build_step10_operator_registry, build_step50_operator_registry, default_operator_specs,
     step07_schema_only_registry, step09_schema_only_registry,
 };
 pub use rules::{

@@ -21,13 +21,14 @@ use axpoint_domain::builder::{
     DevSubgraphResetResponse, DevSubgraphRunRequest, DevSubgraphRunResponse,
 };
 use axpoint_domain::enums::{
-    AuditAction, CopilotActionMode, DataType, EndpointKind, Environment, GeoPredicateOp, GraphAlgo,
-    JobKind, OutputShape, Permission,
+    AuditAction, CopilotActionMode, DataType, EndpointKind, Environment, ErDecision,
+    GeoPredicateOp, GraphAlgo, JobKind, OntologyExportFormat, OutputShape, Permission,
 };
 use axpoint_domain::expr::{
     EvalEnv, EvaluateExprRequest, EvaluateExprResponse, ValidateExprRequest, ValidateExprResponse,
     eval as eval_expr, parse as parse_expr, validate_for_node_type,
 };
+use axpoint_domain::geo_ops::{H3RollupRequest, H3RollupResponse, build_h3_rollup};
 use axpoint_domain::graph::{
     AlgoResultsQuery, AlgoResultsResponse, AlgoRunRequest, AlgoRunResponse, BulkNodesRequest,
     BulkNodesResponse, EntityCandidatesResponse, EntityLink, LinkListQuery, LinkRecord,
@@ -41,31 +42,35 @@ use axpoint_domain::platform::{AuditRecord, NewJob};
 use axpoint_domain::ports::{
     AgentRepository as _, AnalyticsRepository as _, DatasetRepository as _, GraphQueryPort as _,
     GraphStorePort as _, JobQueuePort as _, MetricStorePort as _, OnboardingAndPackagingPort as _,
-    StudioExecutionPort as _, StudioRepository as _,
+    SidecarPort as _, StudioExecutionPort as _, StudioRepository as _,
 };
 use axpoint_domain::rollup::{
     AcceptNodeCandidateRequest, AcceptNodeCandidateResponse, GraphAggregateJobPayload,
     KnowledgeNodeCandidatesResponse, KnowledgeSyncJobPayload, LinkMetricExplainResponse,
     MetricExplainResponse, RecomputeAggregateRequest, RecomputeAggregateResponse,
 };
+use axpoint_domain::rules::datalog::evaluate_datalog;
 use axpoint_domain::studio::{
     AblationRunRecord, AblationVerifyRequest, AiDraftRequest, CertifySubgraphRequest,
     ColumnProfileStats, ColumnRoleTag, ConfirmProposalsRequest, CreateDraftRequest,
-    CreateSubgraphRequest, DatasetProfileSummary, DomainObjectItemQuery, DomainObjectListQuery,
+    CreateSubgraphRequest, DatalogEvalRequest, DatalogEvalResponse, DatasetProfileSummary,
+    DecideErCandidateRequest, DomainObjectItemQuery, DomainObjectListQuery,
     DomainObjectListResponse, DomainObjectRecord, DraftSnapshotListResponse, DraftSource,
-    DraftStatus, ImpactScanRequest, InvokeObjectActionRequest, InvokeObjectActionResponse,
-    IssueSeverity, MappingPreviewResponse, MappingRecord, MappingRunsResponse, MergePreview,
-    MergePreviewRequest, MergeSubgraphRequest, NodeLineageGraph, NodeTypeSpec,
-    ObjectCatalogResponse, ObjectFieldSig, ObjectTypeCatalogItem, PackageSubgraphAgentRequest,
-    PackageSubgraphAgentResponse, PackagedEndpointItem, ProfilingBundle, PropertyKind,
-    PublishDraftRequest, PublishDraftResponse, PublishedSchemaResponse, RuntimeCertReport,
-    SaveSchemaDirectRequest, SchemaDiff, SchemaDoc, SchemaDraft, SchemaImpactReport,
-    SchemaVersionDetail, SchemaVersionSummary, SpecDocCompileInput, SpecMappingSyncMeta,
-    StudioCopilotRequest, StudioCopilotResponse, SubgraphConsumptionResponse, SubgraphInfo,
-    SubgraphQueryParam, TrialCloneTemplateRequest, TrialCloneTemplateResponse,
-    TriggerMappingRunRequest, TriggerMappingRunResponse, UpdateDraftRequest, UpdateSubgraphRequest,
-    ValidateSchemaResponse, build_node_lineage, build_packaged_endpoint_slug,
-    compile_subgraph_spec_doc, validate_with_metrics,
+    DraftStatus, ErCandidateRecord, ErRunRecord, ErRunRequest, ImpactScanRequest,
+    InvokeObjectActionRequest, InvokeObjectActionResponse, IssueSeverity, MappingPreviewResponse,
+    MappingRecord, MappingRunsResponse, MergePreview, MergePreviewRequest, MergeSubgraphRequest,
+    NodeLineageGraph, NodeTypeSpec, ObjectCatalogResponse, ObjectFieldSig, ObjectTypeCatalogItem,
+    OntologyExportRequest, OntologyExportResponse, OntologyImportRequest, OntologyImportResponse,
+    PackageSubgraphAgentRequest, PackageSubgraphAgentResponse, PackagedEndpointItem,
+    ProfilingBundle, PropertyKind, PublishDraftRequest, PublishDraftResponse,
+    PublishedSchemaResponse, RuntimeCertReport, SaveSchemaDirectRequest, SchemaDiff, SchemaDoc,
+    SchemaDraft, SchemaImpactReport, SchemaVersionDetail, SchemaVersionSummary,
+    SidecarErLinkRequest, SpecDocCompileInput, SpecMappingSyncMeta, StudioCopilotRequest,
+    StudioCopilotResponse, SubgraphConsumptionResponse, SubgraphInfo, SubgraphQueryParam,
+    TrialCloneTemplateRequest, TrialCloneTemplateResponse, TriggerMappingRunRequest,
+    TriggerMappingRunResponse, UpdateDraftRequest, UpdateSubgraphRequest, ValidateSchemaResponse,
+    build_node_lineage, build_packaged_endpoint_slug, compile_subgraph_spec_doc,
+    validate_with_metrics,
 };
 use axpoint_domain::topology::{BlueNode, UpsertBlueNodeRequest};
 use axpoint_llm::{
@@ -324,6 +329,28 @@ fn runtime_graph_router() -> Router<AppState> {
             post(reject_entity_link_handler),
         )
         .route("/xblue/geo/convex-hull", post(compute_convex_hull_handler))
+        .route("/xblue/geo/h3-rollup", post(h3_rollup_handler))
+        .route(
+            "/xblue/subgraphs/{slug}/datalog-eval",
+            post(datalog_eval_handler),
+        )
+        .route("/xblue/er/run", post(er_run_handler))
+        .route(
+            "/xblue/er/runs/{id}/candidates",
+            get(list_er_candidates_handler),
+        )
+        .route(
+            "/xblue/er/candidates/{id}/decide",
+            post(decide_er_candidate_handler),
+        )
+        .route(
+            "/xblue/subgraphs/{slug}/ontology/export",
+            post(export_ontology_handler),
+        )
+        .route(
+            "/xblue/subgraphs/{slug}/ontology/import",
+            post(import_ontology_handler),
+        )
 }
 
 fn actor_uuid(principal: &AuthPrincipal) -> Option<Uuid> {
@@ -3786,6 +3813,410 @@ async fn list_harness_runs_handler(
         .list_harness_runs(&principal.tenant_id, clean_slug, 20)
         .await?;
     Ok(Json(serde_json::json!({ "items": items })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ErCandidatesQuery {
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OntologyExportHttpReq {
+    #[serde(default)]
+    format: Option<OntologyExportFormat>,
+    #[serde(default)]
+    schema_doc: Option<SchemaDoc>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OntologyImportHttpReq {
+    #[serde(default)]
+    format: Option<OntologyExportFormat>,
+    content: String,
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+async fn h3_rollup_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiJson(req): ApiJson<H3RollupRequest>,
+) -> Result<Json<H3RollupResponse>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let target_slug = req
+        .subgraph
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
+    let client_ip = crate::routes::auth::extract_client_ip(&headers);
+    if target_slug != "main" {
+        let _res = axpoint_server::policy::authorize_resource_for_store(
+            &state.store,
+            &state.cedar,
+            &principal,
+            Permission::DataRead,
+            axpoint_domain::guard::GrantResourceKind::Subgraph,
+            target_slug,
+            &client_ip,
+        )
+        .await?;
+    }
+    if let Some(tname) = req
+        .type_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _res = axpoint_server::policy::authorize_resource_for_store(
+            &state.store,
+            &state.cedar,
+            &principal,
+            Permission::DataRead,
+            axpoint_domain::guard::GrantResourceKind::NodeType,
+            tname,
+            &client_ip,
+        )
+        .await?;
+    }
+
+    let policy = axpoint_server::policy::build_policy_context_for_subgraph(
+        &state.store,
+        &state.cedar,
+        &principal,
+        target_slug,
+        false,
+        &client_ip,
+    )
+    .await?;
+    let empty_policies = BTreeMap::new();
+    let row_policies = if policy.bypass_row_policies {
+        &empty_policies
+    } else {
+        &policy.node_types
+    };
+    let samples = state
+        .store
+        .query_h3_rollup_nodes(&principal.tenant_id, &req, row_policies)
+        .await?;
+    let resp = build_h3_rollup(&req, &samples)?;
+    Ok(Json(resp))
+}
+
+async fn datalog_eval_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiPath(slug): ApiPath<String>,
+    ApiJson(mut req): ApiJson<DatalogEvalRequest>,
+) -> Result<Json<DatalogEvalResponse>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let clean_slug = {
+        let trimmed = slug.trim();
+        if trimmed.is_empty() { "main" } else { trimmed }
+    };
+    let client_ip = crate::routes::auth::extract_client_ip(&headers);
+    if clean_slug != "main" {
+        let _res = axpoint_server::policy::authorize_resource_for_store(
+            &state.store,
+            &state.cedar,
+            &principal,
+            Permission::DataRead,
+            axpoint_domain::guard::GrantResourceKind::Subgraph,
+            clean_slug,
+            &client_ip,
+        )
+        .await?;
+    }
+    let policy = axpoint_server::policy::build_policy_context_for_subgraph(
+        &state.store,
+        &state.cedar,
+        &principal,
+        clean_slug,
+        false,
+        &client_ip,
+    )
+    .await?;
+    let empty_policies = BTreeMap::new();
+    let row_policies = if policy.bypass_row_policies {
+        &empty_policies
+    } else {
+        &policy.node_types
+    };
+
+    let mut merged_facts = state
+        .store
+        .load_subgraph_datalog_facts(&principal.tenant_id, clean_slug, row_policies)
+        .await?;
+    for (pred, tuples) in std::mem::take(&mut req.base_facts) {
+        merged_facts.entry(pred).or_default().extend(tuples);
+    }
+    req.subgraph_slug = String::from(clean_slug);
+    req.base_facts = merged_facts;
+
+    let resp = evaluate_datalog(&req)?;
+    Ok(Json(resp))
+}
+
+async fn er_run_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiQuery(sub): ApiQuery<SubgraphQueryParam>,
+    ApiJson(req): ApiJson<ErRunRequest>,
+) -> Result<Json<ErRunRecord>, HttpError> {
+    principal.require(Permission::StudioEdit)?;
+    let subgraph_slug = String::from(sub.slug_or_main());
+    let mut lake_tables = Vec::with_capacity(req.source_datasets.len());
+    for ds_name in &req.source_datasets {
+        if let Some(ds) = state
+            .store
+            .get_dataset_by_name(&principal.tenant_id, ds_name)
+            .await?
+        {
+            lake_tables.push(ds.lake_table);
+        } else {
+            lake_tables.push(ds_name.clone());
+        }
+    }
+
+    let sidecar_req = SidecarErLinkRequest {
+        tenant_id: principal.tenant_id.clone(),
+        mode: req.mode,
+        lake_tables,
+        inline_records: Vec::new(),
+        unique_id_column: String::from("id"),
+        blocking_rules: req.blocking_rules.clone(),
+        comparisons: req.comparisons.clone(),
+        match_threshold: req.review_threshold,
+        auto_merge_threshold: req.auto_merge_threshold,
+        max_candidates: req.max_candidates,
+        random_seed: req.random_seed,
+    };
+    let sidecar_resp = state
+        .sidecar
+        .run_er_link(&principal.tenant_id, &sidecar_req)
+        .await?;
+
+    let run_id = Uuid::new_v4();
+    let cand_records: Vec<ErCandidateRecord> = sidecar_resp
+        .candidates
+        .iter()
+        .map(|c| ErCandidateRecord {
+            id: Uuid::new_v4(),
+            run_id,
+            left_source: c.left_source.clone(),
+            left_key: c.left_key.clone(),
+            right_source: c.right_source.clone(),
+            right_key: c.right_key.clone(),
+            match_probability: c.match_probability.clamp(0.0, 1.0),
+            match_weight: c.match_weight,
+            cluster_id: c.cluster_id.clone(),
+            bayes_breakdown: c.bayes_breakdown.clone(),
+            decision: ErDecision::Pending,
+            decided_by: None,
+            decided_at: None,
+        })
+        .collect();
+    let cand_count = i32::try_from(cand_records.len()).unwrap_or(i32::MAX);
+    let spec_json = serde_json::to_value(&req).map_err(|err| {
+        HttpError(AppError::bad(
+            "INVALID_ARGUMENT",
+            format!("serialize ER request: {err}"),
+        ))
+    })?;
+    let summary_json = serde_json::json!({
+        "pairs_evaluated": sidecar_resp.pairs_evaluated,
+        "candidates": cand_records.len(),
+        "model_params": sidecar_resp.model_params_json,
+        "duration_ms": sidecar_resp.duration_ms,
+    });
+
+    let saved = state
+        .store
+        .create_er_run(
+            &principal.tenant_id,
+            &ErRunRecord {
+                id: run_id,
+                subgraph_slug,
+                mode: req.mode,
+                status: String::from("SUCCEEDED"),
+                spec_json,
+                summary_json,
+                candidate_count: cand_count,
+                created_by: actor_uuid(&principal),
+                created_at: Utc::now(),
+            },
+            &cand_records,
+        )
+        .await?;
+    Ok(Json(saved))
+}
+
+async fn list_er_candidates_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(run_id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<ErCandidatesQuery>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let items = state
+        .store
+        .list_er_candidates(&principal.tenant_id, run_id, limit)
+        .await?;
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+async fn decide_er_candidate_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(candidate_id): ApiPath<Uuid>,
+    ApiJson(req): ApiJson<DecideErCandidateRequest>,
+) -> Result<Json<ErCandidateRecord>, HttpError> {
+    principal.require(Permission::StudioEdit)?;
+    let updated = state
+        .store
+        .decide_er_candidate(
+            &principal.tenant_id,
+            candidate_id,
+            actor_uuid(&principal),
+            req,
+        )
+        .await?
+        .ok_or(AppError::NotFound("ER_CANDIDATE_NOT_FOUND"))?;
+    Ok(Json(updated))
+}
+
+async fn export_ontology_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiPath(slug): ApiPath<String>,
+    ApiJson(body): ApiJson<OntologyExportHttpReq>,
+) -> Result<Json<OntologyExportResponse>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let clean_slug = {
+        let trimmed = slug.trim();
+        if trimmed.is_empty() { "main" } else { trimmed }
+    };
+    authorize_subgraph_read(&state, &headers, &principal, clean_slug).await?;
+    let schema_doc = if let Some(doc) = body.schema_doc {
+        doc
+    } else {
+        state
+            .store
+            .get_published_schema(&principal.tenant_id, clean_slug)
+            .await?
+            .doc
+    };
+    let req = OntologyExportRequest {
+        subgraph_slug: String::from(clean_slug),
+        format: body.format.unwrap_or_default(),
+        schema_doc,
+    };
+    let resp = state
+        .sidecar
+        .export_ontology(&principal.tenant_id, &req)
+        .await?;
+    Ok(Json(resp))
+}
+
+async fn import_ontology_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiPath(slug): ApiPath<String>,
+    ApiJson(body): ApiJson<OntologyImportHttpReq>,
+) -> Result<Json<OntologyImportResponse>, HttpError> {
+    principal.require(Permission::StudioEdit)?;
+    let clean_slug = {
+        let trimmed = slug.trim();
+        if trimmed.is_empty() { "main" } else { trimmed }
+    };
+    let format = body.format.unwrap_or_default();
+    let req = OntologyImportRequest {
+        subgraph_slug: String::from(clean_slug),
+        format,
+        content: body.content,
+        summary: body.summary.clone(),
+    };
+    let mut resp = state
+        .sidecar
+        .import_ontology(&principal.tenant_id, &req)
+        .await?;
+
+    let val_ctx = state
+        .store
+        .load_validation_context(&principal.tenant_id, clean_slug)
+        .await?;
+    let summary = validate_with_metrics(&resp.schema_doc, &val_ctx);
+    for issue in &summary.issues {
+        if issue.severity == IssueSeverity::Error {
+            resp.warnings
+                .push(format!("VALIDATION_ERROR: {}", issue.message));
+        }
+    }
+
+    let actor_id = actor_uuid(&principal);
+    let published = state
+        .store
+        .get_published_schema(&principal.tenant_id, clean_slug)
+        .await?;
+    let draft = state
+        .store
+        .create_draft(
+            &principal.tenant_id,
+            clean_slug,
+            actor_id,
+            CreateDraftRequest {
+                subgraph_slug: Some(String::from(clean_slug)),
+                title: body
+                    .summary
+                    .unwrap_or_else(|| format!("PROPOSED Ontology Import ({format})")),
+                schema_doc: published.doc,
+                base_version: Some(published.version),
+                source: Some(DraftSource::Manual),
+                ai_context: Some(serde_json::json!({
+                    "origin": "ONTOLOGY_IMPORT",
+                    "format": format.as_str(),
+                })),
+            },
+        )
+        .await?;
+    let (_snap, _updated) = state
+        .store
+        .apply_copilot_patch_with_snapshot(
+            &principal.tenant_id,
+            draft.id,
+            actor_id,
+            resp.schema_doc.clone(),
+        )
+        .await?;
+    resp.draft_id = Some(draft.id);
+
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: actor_id,
+        username: principal.username.clone(),
+        action: AuditAction::OntologyImport,
+        resource_ref: format!("subgraph:{clean_slug}:draft:{}", draft.id),
+        status_code: 200,
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
+        trace_id: current_trace_id(),
+        detail_json: serde_json::json!({
+            "format": format.as_str(),
+            "draft_id": draft.id,
+            "node_types": resp.schema_doc.node_types.len(),
+            "edge_types": resp.schema_doc.edge_types.len(),
+        }),
+        created_at: Utc::now(),
+    });
+
+    Ok(Json(resp))
 }
 
 #[cfg(test)]

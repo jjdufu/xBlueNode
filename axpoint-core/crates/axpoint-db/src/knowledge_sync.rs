@@ -63,8 +63,8 @@ pub async fn execute_knowledge_sync_impl<E: TextEmbedderPort>(
 
     if let Some(del_id) = payload.deleted_node_id {
         let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
-        docs_deleted =
-            docs_deleted.saturating_add(delete_node_dossier_tx(&mut tx, tenant_id, del_id).await?);
+        docs_deleted = docs_deleted
+            .saturating_add(delete_node_dossier_tx(&mut tx, tenant_id, del_id, None).await?);
         tx.commit().await.map_err(|err| {
             AppError::Database(format!("commit knowledge_sync delete tx failed: {err}"))
         })?;
@@ -75,8 +75,8 @@ pub async fn execute_knowledge_sync_impl<E: TextEmbedderPort>(
         let Some(bundle) = load_node_dossier_inputs(store, tenant_id, nid, &sync_types).await?
         else {
             let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
-            docs_deleted =
-                docs_deleted.saturating_add(delete_node_dossier_tx(&mut tx, tenant_id, nid).await?);
+            docs_deleted = docs_deleted
+                .saturating_add(delete_node_dossier_tx(&mut tx, tenant_id, nid, None).await?);
             tx.commit().await.map_err(|err| {
                 AppError::Database(format!("commit knowledge_sync stale cleanup failed: {err}"))
             })?;
@@ -96,8 +96,8 @@ pub async fn execute_knowledge_sync_impl<E: TextEmbedderPort>(
                     AppError::Database(format!("lock xb_nodes for knowledge_sync failed: {err}"))
                 })?
                 .is_some();
-        let cleaned = delete_node_dossier_tx(&mut tx, tenant_id, nid).await?;
         if !still_exists {
+            let cleaned = delete_node_dossier_tx(&mut tx, tenant_id, nid, None).await?;
             docs_deleted = docs_deleted.saturating_add(cleaned);
             tx.commit().await.map_err(|err| {
                 AppError::Database(format!(
@@ -106,7 +106,9 @@ pub async fn execute_knowledge_sync_impl<E: TextEmbedderPort>(
             })?;
             continue;
         }
-        persist_node_dossier_tx(&mut tx, tenant_id, &prepared).await?;
+        let superseder_id = Uuid::new_v4();
+        let _closed = delete_node_dossier_tx(&mut tx, tenant_id, nid, Some(superseder_id)).await?;
+        persist_node_dossier_with_id_tx(&mut tx, tenant_id, superseder_id, &prepared).await?;
         tx.commit().await.map_err(|err| {
             AppError::Database(format!("commit knowledge_sync upsert tx failed: {err}"))
         })?;
@@ -290,6 +292,7 @@ async fn load_related_doc_titles_tx(
            FROM xb_entity_links el
            JOIN hg_edges e ON e.tenant_id = el.tenant_id AND e.dst_id = el.entity_id
                           AND e.src_type = 'PARA' AND e.dst_type = 'ENTITY' AND e.rel_type = 'MENTIONS'
+                          AND e.valid_to IS NULL
            JOIN hg_paras p ON p.tenant_id = el.tenant_id AND p.id = e.src_id
            JOIN hg_docs d ON d.tenant_id = el.tenant_id AND d.id = p.doc_id
           WHERE el.tenant_id = $1
@@ -465,6 +468,7 @@ async fn delete_node_dossier_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
     node_id: Uuid,
+    superseded_by: Option<Uuid>,
 ) -> Result<usize, AppError> {
     let source_name = format!("xb_node:{node_id}");
     let doc_rows = sqlx::query("SELECT id FROM hg_docs WHERE tenant_id = $1 AND source_name = $2")
@@ -501,17 +505,38 @@ async fn delete_node_dossier_tx(
     .await
     .map_err(|err| AppError::Database(format!("delete dossier embeddings failed: {err}")))?;
 
-    sqlx::query(
-        "DELETE FROM hg_edges
-          WHERE tenant_id = $1
-            AND (src_id = ANY($2) OR dst_id = ANY($2) OR src_id = ANY($3) OR dst_id = ANY($3))",
-    )
-    .bind(tenant_id)
-    .bind(&doc_ids)
-    .bind(&para_ids)
-    .execute(&mut **tx)
-    .await
-    .map_err(|err| AppError::Database(format!("delete dossier hg_edges failed: {err}")))?;
+    if let Some(superseder_id) = superseded_by {
+        sqlx::query(
+            "UPDATE hg_edges
+                SET valid_to = NOW(),
+                    invalidated_by = $4,
+                    updated_at = NOW()
+              WHERE tenant_id = $1
+                AND valid_to IS NULL
+                AND (src_id = ANY($2) OR dst_id = ANY($2) OR src_id = ANY($3) OR dst_id = ANY($3))",
+        )
+        .bind(tenant_id)
+        .bind(&doc_ids)
+        .bind(&para_ids)
+        .bind(superseder_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|err| {
+            AppError::Database(format!("close superseded dossier hg_edges failed: {err}"))
+        })?;
+    } else {
+        sqlx::query(
+            "DELETE FROM hg_edges
+              WHERE tenant_id = $1
+                AND (src_id = ANY($2) OR dst_id = ANY($2) OR src_id = ANY($3) OR dst_id = ANY($3))",
+        )
+        .bind(tenant_id)
+        .bind(&doc_ids)
+        .bind(&para_ids)
+        .execute(&mut **tx)
+        .await
+        .map_err(|err| AppError::Database(format!("delete dossier hg_edges failed: {err}")))?;
+    }
 
     let del = sqlx::query("DELETE FROM hg_docs WHERE tenant_id = $1 AND id = ANY($2)")
         .bind(tenant_id)
@@ -523,17 +548,19 @@ async fn delete_node_dossier_tx(
     Ok(usize::try_from(del.rows_affected()).unwrap_or(0))
 }
 
-async fn persist_node_dossier_tx(
+async fn persist_node_dossier_with_id_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
+    doc_id: Uuid,
     prep: &PreparedDossier,
 ) -> Result<(), AppError> {
     let source_name = format!("xb_node:{}", prep.node.id);
     let doc_row = sqlx::query(
-        "INSERT INTO hg_docs (tenant_id, title, source_name, summary)
-         VALUES ($1, $2, $3, $4)
+        "INSERT INTO hg_docs (id, tenant_id, title, source_name, summary)
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING id",
     )
+    .bind(doc_id)
     .bind(tenant_id)
     .bind(&prep.title)
     .bind(&source_name)
@@ -796,6 +823,7 @@ async fn load_candidate_sample_docs_tx(
             AND e.src_type = 'PARA'
             AND e.dst_type = 'ENTITY'
             AND e.rel_type = 'MENTIONS'
+            AND e.valid_to IS NULL
             AND e.dst_id = ANY($2)
             AND d.source_name NOT LIKE 'xb_node:%'
           ORDER BY e.dst_id ASC, d.title ASC",

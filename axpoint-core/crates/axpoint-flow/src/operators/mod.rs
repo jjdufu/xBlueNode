@@ -3,10 +3,15 @@
 pub mod action_emit;
 pub mod agent_task;
 pub mod agg_trigger;
+pub mod causal_rca;
 pub mod causal_sim;
+pub mod entity_resolve;
+pub mod fmu_co_sim;
+pub mod forecast_series;
 pub mod http_call;
 pub mod human_approval;
 pub mod llm_extract;
+pub mod optimize_solve;
 pub mod panel_replay;
 pub mod source_ingest;
 pub mod sql_transform;
@@ -24,7 +29,7 @@ use axpoint_domain::platform::BoxFuture;
 use axpoint_domain::ports::{
     AgentTaskPort, AiPort, AnalyticsQueryPort, AnalyticsRepository, DatasetRepository,
     FlowCredentialUnsealPort, FlowRepository, FlowSqlMaterializePort, GraphStorePort, JobQueuePort,
-    LakeInternalQueryPort, MetricStorePort, OutboundUrlGuardPort, SimRepository,
+    LakeInternalQueryPort, MetricStorePort, OutboundUrlGuardPort, SidecarPort, SimRepository,
     StudioExecutionPort, StudioRepository, TopologyRepository,
 };
 use uuid::Uuid;
@@ -32,10 +37,15 @@ use uuid::Uuid;
 pub use action_emit::ActionEmitOperator;
 pub use agent_task::AgentTaskOperator;
 pub use agg_trigger::AggTriggerOperator;
+pub use causal_rca::CausalRcaOperator;
 pub use causal_sim::CausalSimOperator;
+pub use entity_resolve::EntityResolveOperator;
+pub use fmu_co_sim::FmuCoSimOperator;
+pub use forecast_series::ForecastSeriesOperator;
 pub use http_call::HttpCallOperator;
 pub use human_approval::HumanApprovalOperator;
 pub use llm_extract::LlmExtractOperator;
+pub use optimize_solve::OptimizeSolveOperator;
 pub use panel_replay::PanelReplayOperator;
 pub use source_ingest::SourceIngestOperator;
 pub use sql_transform::SqlTransformOperator;
@@ -322,48 +332,98 @@ where
         store_for_replay,
         analytics_for_replay,
     )));
-    register_phase7_contract_stubs(&mut reg);
+    register_phase7_schema_specs(&mut reg);
     reg
 }
 
-fn phase7_stub_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "additionalProperties": true
-    })
+/// Port dependency bundle passed to [`build_step50_operator_registry`].
+pub struct Step50OperatorDeps<R, Q, M, A, L, U, C, SC> {
+    /// Step 10 core + `AxSim` operator dependencies.
+    pub step10: Step10OperatorDeps<R, Q, M, A, L, U, C>,
+    /// Internal Sidecar client port for Step 50 scientific operators.
+    pub sidecar: Arc<SC>,
 }
 
-fn register_phase7_contract_stubs(reg: &mut OperatorRegistry) {
+/// Builds an [`OperatorRegistry`] populated with all 17 executable operators
+/// (`12` Step 10 + `5` Step 50 scientific & prescriptive operators: `OPTIMIZE_SOLVE`,
+/// `CAUSAL_RCA`, `ENTITY_RESOLVE`, `FORECAST_SERIES`, `FMU_CO_SIM`).
+#[must_use]
+pub fn build_step50_operator_registry<R, Q, M, A, L, U, C, SC>(
+    deps: Step50OperatorDeps<R, Q, M, A, L, U, C, SC>,
+) -> OperatorRegistry
+where
+    R: FlowRepository
+        + DatasetRepository
+        + AnalyticsRepository
+        + SimRepository
+        + JobQueuePort
+        + StudioRepository
+        + StudioExecutionPort
+        + TopologyRepository
+        + GraphStorePort
+        + MetricStorePort
+        + 'static,
+    Q: AnalyticsQueryPort + 'static,
+    M: FlowSqlMaterializePort + 'static,
+    A: AiPort + 'static,
+    L: LakeInternalQueryPort + 'static,
+    U: OutboundUrlGuardPort + 'static,
+    C: FlowCredentialUnsealPort + 'static,
+    SC: SidecarPort + 'static,
+{
+    let store_ref = Arc::clone(&deps.step10.step09.step07.store);
+    let mut reg = build_step10_operator_registry(deps.step10);
+    reg.register(Arc::new(OptimizeSolveOperator::new(
+        Arc::clone(&store_ref),
+        Arc::clone(&deps.sidecar),
+    )));
+    reg.register(Arc::new(CausalRcaOperator::new(
+        Arc::clone(&store_ref),
+        Arc::clone(&deps.sidecar),
+    )));
+    reg.register(Arc::new(EntityResolveOperator::new(
+        Arc::clone(&store_ref),
+        Arc::clone(&deps.sidecar),
+    )));
+    reg.register(Arc::new(ForecastSeriesOperator::new(
+        Arc::clone(&store_ref),
+        Arc::clone(&deps.sidecar),
+    )));
+    reg.register(Arc::new(FmuCoSimOperator::new(store_ref, deps.sidecar)));
+    reg
+}
+
+fn register_phase7_schema_specs(reg: &mut OperatorRegistry) {
     let entries: [SchemaOnlyEntry; 5] = [
         (
             FlowOperator::OptimizeSolve,
-            "处方级约束优化",
-            "L28 契约占位算子：调用运筹求解器在红线约束下反求最优干预（Step 50 落地）",
-            phase7_stub_schema,
+            optimize_solve::DISPLAY_NAME,
+            optimize_solve::DESCRIPTION,
+            optimize_solve::config_schema,
         ),
         (
             FlowOperator::CausalRca,
-            "反事实根因归因",
-            "L28 契约占位算子：基于因果图执行结构方程反事实归因（Step 50 落地）",
-            phase7_stub_schema,
+            causal_rca::DISPLAY_NAME,
+            causal_rca::DESCRIPTION,
+            causal_rca::config_schema,
         ),
         (
             FlowOperator::EntityResolve,
-            "概率实体消歧",
-            "L28 契约占位算子：基于 Fellegi-Sunter 贝叶斯证据链识别重复实体（Step 50 落地）",
-            phase7_stub_schema,
+            entity_resolve::DISPLAY_NAME,
+            entity_resolve::DESCRIPTION,
+            entity_resolve::config_schema,
         ),
         (
             FlowOperator::ForecastSeries,
-            "分层时序预测",
-            "L28 契约占位算子：执行共形置信区间与分层一致性时间序列预测（Step 50 落地）",
-            phase7_stub_schema,
+            forecast_series::DISPLAY_NAME,
+            forecast_series::DESCRIPTION,
+            forecast_series::config_schema,
         ),
         (
             FlowOperator::FmuCoSim,
-            "FMI 物理联合仿真",
-            "L28 契约占位算子：执行受控 FMI 2.0/3.0 物理模型联合仿真（Step 50 落地）",
-            phase7_stub_schema,
+            fmu_co_sim::DISPLAY_NAME,
+            fmu_co_sim::DESCRIPTION,
+            fmu_co_sim::config_schema,
         ),
     ];
     for (kind, display_name, description, schema_fn) in entries {
@@ -377,7 +437,7 @@ fn register_phase7_contract_stubs(reg: &mut OperatorRegistry) {
 }
 
 /// Builds a lightweight [`OperatorRegistry`] exposing all 17 operator metadata & JSON Schemas
-/// (`9` Step 07 + `AGENT_TASK` + `TABULAR_SCORE` + `PANEL_REPLAY` + `5` Phase 7 stubs) for static validation and `GET /api/axflow/operators`.
+/// (`9` Step 07 + `AGENT_TASK` + `TABULAR_SCORE` + `PANEL_REPLAY` + `5` Step 50 scientific operators) for static validation and `GET /api/axflow/operators`.
 #[must_use]
 pub fn step09_schema_only_registry() -> OperatorRegistry {
     let mut reg = step07_schema_only_registry();
@@ -399,7 +459,7 @@ pub fn step09_schema_only_registry() -> OperatorRegistry {
         description: panel_replay::DESCRIPTION,
         schema_fn: panel_replay::config_schema,
     }));
-    register_phase7_contract_stubs(&mut reg);
+    register_phase7_schema_specs(&mut reg);
     reg
 }
 

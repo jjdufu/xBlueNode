@@ -10,7 +10,7 @@ use axpoint_domain::expr::{
     BinaryOp, EvalEnv, Expr, ExprValue, UnaryOp, collect_references, eval as eval_expr,
     parse as parse_expr,
 };
-use axpoint_domain::geo_ops::{GeoShapeDto, validate_geo_shape};
+use axpoint_domain::geo_ops::{GeoShapeDto, geo_to_h3_i64, validate_geo_shape};
 use axpoint_domain::graph::GeoPoint;
 use axpoint_domain::platform::{NewJob, NewOutboxEvent};
 use axpoint_domain::ports::LakeInternalQueryPort;
@@ -645,6 +645,8 @@ type PreparedMappedColumns = (
 
 struct PreparedMappedBatch {
     cols: PreparedMappedColumns,
+    h3_res7: Vec<Option<i64>>,
+    h3_res9: Vec<Option<i64>>,
     dirty_keys: BTreeSet<String>,
     dirty_metric_names: BTreeSet<String>,
     accepted_by_key: BTreeMap<String, BTreeSet<String>>,
@@ -666,6 +668,8 @@ fn prepare_mapped_upsert_batch(
     let mut u_lngs = Vec::with_capacity(cap);
     let mut u_lats = Vec::with_capacity(cap);
     let mut u_shapes = Vec::with_capacity(cap);
+    let mut u_h3_res7 = Vec::with_capacity(cap);
+    let mut u_h3_res9 = Vec::with_capacity(cap);
     let mut dirty_keys = BTreeSet::new();
     let mut dirty_metric_names = BTreeSet::new();
     let mut accepted_by_key = BTreeMap::new();
@@ -692,12 +696,16 @@ fn prepare_mapped_upsert_batch(
         u_lngs.push(row.geo.map(|g| g.lng));
         u_lats.push(row.geo.map(|g| g.lat));
         u_shapes.push(row.geo_shape.clone());
+        u_h3_res7.push(row.geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 7).ok()));
+        u_h3_res9.push(row.geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 9).ok()));
     }
 
     Ok(PreparedMappedBatch {
         cols: (
             u_keys, u_titles, u_props, u_metrics, u_sources, u_lngs, u_lats, u_shapes,
         ),
+        h3_res7: u_h3_res7,
+        h3_res9: u_h3_res9,
         dirty_keys,
         dirty_metric_names,
         accepted_by_key,
@@ -730,14 +738,19 @@ async fn upsert_mapped_nodes_tx(
     let returned = sqlx::query(
         "INSERT INTO xb_nodes (
              tenant_id, subgraph_slug, type_name, node_key, title, properties, metrics,
-             field_sources, geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key
+             field_sources, geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key,
+             h3_res7, h3_res9
          )
          SELECT $1, $2, $3, u.node_key, u.title, u.properties, u.metrics,
-                u.field_sources, u.geo_lng, u.geo_lat, u.geo_shape, $4, u.node_key
+                u.field_sources, u.geo_lng, u.geo_lat, u.geo_shape, $4, u.node_key,
+                u.h3_res7, u.h3_res9
            FROM UNNEST(
                $5::text[], $6::text[], $7::jsonb[], $8::jsonb[], $9::jsonb[],
-               $10::float8[], $11::float8[], $12::jsonb[]
-           ) AS u(node_key, title, properties, metrics, field_sources, geo_lng, geo_lat, geo_shape)
+               $10::float8[], $11::float8[], $12::jsonb[], $13::bigint[], $14::bigint[]
+           ) AS u(
+               node_key, title, properties, metrics, field_sources,
+               geo_lng, geo_lat, geo_shape, h3_res7, h3_res9
+           )
          ON CONFLICT (tenant_id, subgraph_slug, type_name, node_key) DO UPDATE SET
              title = EXCLUDED.title,
              properties = EXCLUDED.properties,
@@ -746,6 +759,8 @@ async fn upsert_mapped_nodes_tx(
              geo_lng = COALESCE(EXCLUDED.geo_lng, xb_nodes.geo_lng),
              geo_lat = COALESCE(EXCLUDED.geo_lat, xb_nodes.geo_lat),
              geo_shape = COALESCE(EXCLUDED.geo_shape, xb_nodes.geo_shape),
+             h3_res7 = COALESCE(EXCLUDED.h3_res7, xb_nodes.h3_res7),
+             h3_res9 = COALESCE(EXCLUDED.h3_res9, xb_nodes.h3_res9),
              source_dataset_id = EXCLUDED.source_dataset_id,
              source_row_key = EXCLUDED.source_row_key,
              row_version = xb_nodes.row_version + 1,
@@ -764,6 +779,8 @@ async fn upsert_mapped_nodes_tx(
     .bind(&u_lngs)
     .bind(&u_lats)
     .bind(&u_shapes)
+    .bind(&prepared.h3_res7)
+    .bind(&prepared.h3_res9)
     .fetch_all(&mut **tx)
     .await
     .map_err(|err| AppError::Database(format!("batch upsert mapped xb_nodes failed: {err}")))?;
