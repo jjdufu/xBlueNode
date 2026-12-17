@@ -242,9 +242,19 @@ def run_probabilistic_er(
             duration_ms=max(0, int((time.perf_counter() - t0) * 1000)),
         )
 
-    # Ensure unique_id is stringified consistently for candidate key serialization
+    # Ensure unique_id and string-compared columns have consistent DuckDB VARCHAR types
+    # (prevents Binder Error: levenshtein(BIGINT, BIGINT) when numeric IDs are inferred as BIGINT).
     for df in input_frames:
         df[spec.unique_id_column] = df[spec.unique_id_column].astype(str)
+        for comp in spec.comparisons:
+            if comp.column not in df.columns:
+                continue
+            if comp.kind in {"JARO_WINKLER", "LEVENSHTEIN", "EXACT"}:
+                df[comp.column] = df[comp.column].map(
+                    lambda v: None if pd.isna(v) else str(v)
+                )
+            elif comp.kind == "NUMERIC_TOLERANCE":
+                df[comp.column] = pd.to_numeric(df[comp.column], errors="coerce")
 
     link_type = "link_only" if spec.mode == "LINK" else "dedupe_only"
     splink_comparisons = [_build_splink_comparison(c) for c in spec.comparisons]
