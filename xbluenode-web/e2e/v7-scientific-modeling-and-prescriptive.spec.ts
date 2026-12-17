@@ -186,9 +186,14 @@ function buildMinimalValidPdfBytes(
   return Buffer.from(out, "utf8");
 }
 
-function buildForecastPanelCsv(): string {
+function buildForecastPanelCsv(runSalt: string): string {
   const rows: string[] = ["ds,entity_id,y"];
   const startUtc = Date.UTC(2025, 0, 1);
+  let hash = 0;
+  for (let i = 0; i < runSalt.length; i += 1) {
+    hash = (hash * 31 + runSalt.charCodeAt(i)) % 9973;
+  }
+  const saltOffset = ((hash % 899) + 100) * 0.0001;
   const entities: ReadonlyArray<{
     readonly id: string;
     readonly base: number;
@@ -206,7 +211,13 @@ function buildForecastPanelCsv(): string {
       const seasonal = 6.5 * Math.sin((2 * Math.PI * day) / 7 + ent.phase);
       const harmonic = 2.0 * Math.cos((2 * Math.PI * day) / 14 + ent.phase);
       const deterministicRipple = ((day * 7 + Math.round(ent.base)) % 5) - 2;
-      const val = ent.base + ent.slope * day + seasonal + harmonic + deterministicRipple * 0.6;
+      const val =
+        ent.base +
+        ent.slope * day +
+        seasonal +
+        harmonic +
+        deterministicRipple * 0.6 +
+        (day === 0 ? saltOffset : 0);
       rows.push(`${ds},${ent.id},${val.toFixed(4)}`);
     }
   }
@@ -672,7 +683,7 @@ async function seedV7JourneyFixtures(
     await uploadCsvDatasetLive(
       request,
       `v7_fc_panel_${suffix}`,
-      buildForecastPanelCsv()
+      buildForecastPanelCsv(alnum)
     );
 
   // 5. Create temporary xBlueView Map Dashboard bound to our geo-located nodes for H3 rollup
