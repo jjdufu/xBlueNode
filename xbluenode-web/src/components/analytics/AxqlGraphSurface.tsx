@@ -15,9 +15,13 @@ import { cn } from "@/lib/utils";
 
 export interface AxqlGraphSurfaceProps {
   graph: AxqlGraphPayload | null | undefined;
+  highlightedNodeIds?: ReadonlySet<string>;
 }
 
-export function AxqlGraphSurface({ graph }: AxqlGraphSurfaceProps) {
+export function AxqlGraphSurface({
+  graph,
+  highlightedNodeIds,
+}: AxqlGraphSurfaceProps) {
   ensureG6ReactExtension();
 
   const { tx, fmtNum } = useI18n();
@@ -113,6 +117,7 @@ export function AxqlGraphSurface({ graph }: AxqlGraphSurfaceProps) {
             const item = nodeById.get(String(datum.id));
             if (!item) return <div />;
             const isSelected = focusedRef.current === item.id;
+            const isHighlighted = Boolean(highlightedNodeIds?.has(item.id));
             return (
               <div
                 onClick={(ev) => {
@@ -124,7 +129,7 @@ export function AxqlGraphSurface({ graph }: AxqlGraphSurfaceProps) {
                 style={{ width: "164px" }}
                 className={cn(
                   "rounded-md border bg-card px-2.5 py-1.5 text-xs shadow-2xs select-none cursor-pointer",
-                  isSelected
+                  isSelected || isHighlighted
                     ? "border-xblue ring-2 ring-xblue/30"
                     : "border-border hover:border-xblue/60"
                 )}
@@ -179,7 +184,7 @@ export function AxqlGraphSurface({ graph }: AxqlGraphSurfaceProps) {
         }
       });
     };
-  }, [isDark, links, nodeById, nodes]);
+  }, [highlightedNodeIds, isDark, links, nodeById, nodes]);
 
   return (
     <Card
@@ -228,7 +233,7 @@ export function AxqlGraphSurface({ graph }: AxqlGraphSurfaceProps) {
                 }
                 className={cn(
                   "rounded border px-2 py-0.5 font-mono-tech text-[10px] transition-colors cursor-pointer",
-                  focusedNodeId === n.id
+                  focusedNodeId === n.id || highlightedNodeIds?.has(n.id)
                     ? "border-xblue bg-xblue-soft text-xblue font-semibold"
                     : "border-border bg-background text-foreground/85 hover:border-xblue/50"
                 )}

@@ -2,14 +2,22 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as echarts from "echarts";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import { Hexagon, Loader2 } from "lucide-react";
 import { useI18n } from "@/i18n";
-import { xblueApi, type GeoShapeDto } from "@/lib/api/xblue";
+import type { AggFn } from "@/lib/api/enums";
+import {
+  xblueApi,
+  type GeoShapeDto,
+  type H3CellBucket,
+  type H3RollupResponse,
+} from "@/lib/api/xblue";
 import {
   xblueviewApi,
   type WidgetDataResponse,
   type WidgetRecord,
 } from "@/lib/api/xblueview";
 import { useTheme } from "@/lib/theme";
+import { Badge, Select } from "@/components/ui/primitives";
 import { buildColMap, parseNodesGeoData, readCellByName, type GeoNodePoint } from "./logic";
 import {
   parseThresholds,
@@ -253,6 +261,162 @@ function fallbackPlanarConvexHull(
   return ring;
 }
 
+const H3_RESOLUTIONS: readonly number[] = [5, 6, 7, 8, 9, 10];
+
+interface H3MapFeature {
+  type: "Feature";
+  id: string;
+  properties: {
+    h3_index: string;
+    node_count: number;
+    metric_value: number | null;
+    intensity: number;
+  };
+  geometry: {
+    type: "Polygon";
+    coordinates: Array<Array<[number, number]>>;
+  };
+}
+
+interface H3MapFeatureCollection {
+  type: "FeatureCollection";
+  features: H3MapFeature[];
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
+
+function parseRingPairs(raw: unknown): Array<[number, number]> | null {
+  if (!Array.isArray(raw)) return null;
+  const ring: Array<[number, number]> = [];
+  for (const pt of raw) {
+    if (
+      Array.isArray(pt) &&
+      pt.length >= 2 &&
+      typeof pt[0] === "number" &&
+      typeof pt[1] === "number" &&
+      Number.isFinite(pt[0]) &&
+      Number.isFinite(pt[1])
+    ) {
+      ring.push([pt[0], pt[1]]);
+    }
+  }
+  return ring.length >= 4 ? ring : null;
+}
+
+function buildH3FeatureCollection(
+  resp: H3RollupResponse
+): H3MapFeatureCollection {
+  const buckets = Array.isArray(resp.buckets) ? resp.buckets : [];
+  const rawFeatures =
+    isPlainRecord(resp.geojson) && Array.isArray(resp.geojson.features)
+      ? resp.geojson.features
+      : [];
+
+  const parsed: Array<{
+    h3_index: string;
+    node_count: number;
+    metric_value: number | null;
+    ring: Array<[number, number]>;
+  }> = [];
+
+  for (const feat of rawFeatures) {
+    if (!isPlainRecord(feat) || !isPlainRecord(feat.geometry)) continue;
+    if (feat.geometry.type !== "Polygon" || !Array.isArray(feat.geometry.coordinates)) {
+      continue;
+    }
+    const ring = parseRingPairs(feat.geometry.coordinates[0]);
+    if (!ring) continue;
+    const props = isPlainRecord(feat.properties) ? feat.properties : {};
+    const h3Idx =
+      typeof props.h3_index === "string"
+        ? props.h3_index
+        : typeof feat.id === "string"
+          ? feat.id
+          : `cell-${parsed.length}`;
+    const nodeCount =
+      typeof props.node_count === "number" && Number.isFinite(props.node_count)
+        ? props.node_count
+        : 0;
+    const metricVal =
+      typeof props.metric_value === "number" &&
+      Number.isFinite(props.metric_value)
+        ? props.metric_value
+        : null;
+    parsed.push({
+      h3_index: h3Idx,
+      node_count: nodeCount,
+      metric_value: metricVal,
+      ring,
+    });
+  }
+
+  if (parsed.length === 0 && buckets.length > 0) {
+    for (const b of buckets) {
+      const ring = parseRingPairs(b.boundary);
+      if (!ring) continue;
+      parsed.push({
+        h3_index: b.h3_index,
+        node_count: b.node_count,
+        metric_value:
+          typeof b.metric_value === "number" && Number.isFinite(b.metric_value)
+            ? b.metric_value
+            : null,
+        ring,
+      });
+    }
+  }
+
+  const scores = parsed.map((p) => p.metric_value ?? p.node_count);
+  const minScore = scores.length > 0 ? Math.min(...scores) : 0;
+  const maxScore = scores.length > 0 ? Math.max(...scores) : 1;
+  const span = maxScore > minScore ? maxScore - minScore : 1;
+
+  return {
+    type: "FeatureCollection",
+    features: parsed.map((item) => {
+      const rawScore = item.metric_value ?? item.node_count;
+      const intensity =
+        maxScore > minScore
+          ? Math.max(0.15, Math.min(1, (rawScore - minScore) / span))
+          : rawScore > 0
+            ? 0.75
+            : 0.2;
+      return {
+        type: "Feature",
+        id: item.h3_index,
+        properties: {
+          h3_index: item.h3_index,
+          node_count: item.node_count,
+          metric_value: item.metric_value,
+          intensity,
+        },
+        geometry: {
+          type: "Polygon",
+          coordinates: [item.ring],
+        },
+      };
+    }),
+  };
+}
+
+function parseAggFnOption(raw: string | undefined): AggFn | undefined {
+  if (!raw) return undefined;
+  const upper = raw.trim().toUpperCase();
+  const allowed: readonly AggFn[] = [
+    "SUM",
+    "AVG",
+    "COUNT",
+    "COUNT_DISTINCT",
+    "MIN",
+    "MAX",
+    "MEDIAN",
+    "LAST",
+  ];
+  return allowed.find((item) => item === upper);
+}
+
 export function MapWidget({
   widget,
   data,
@@ -274,6 +438,21 @@ export function MapWidget({
     Boolean(widget.options?.show_convex_hull)
   );
   const [hullShape, setHullShape] = useState<GeoShapeDto | null>(null);
+  const [showH3Heatmap, setShowH3Heatmap] = useState<boolean>(() =>
+    Boolean(widget.options?.show_h3_heatmap)
+  );
+  const [h3Resolution, setH3Resolution] = useState<number>(() => {
+    const raw = widget.options?.h3_resolution;
+    if (typeof raw === "number" && raw >= 5 && raw <= 10) {
+      return Math.round(raw);
+    }
+    return 7;
+  });
+  const [h3RollupData, setH3RollupData] = useState<H3RollupResponse | null>(
+    null
+  );
+  const [h3Loading, setH3Loading] = useState<boolean>(false);
+  const [h3Error, setH3Error] = useState<string | null>(null);
 
   const envTileUrl =
     import.meta.env.AXPOINT_MAP_TILE_URL || import.meta.env.VITE_MAP_TILE_URL;
@@ -302,6 +481,74 @@ export function MapWidget({
     () => extractTrajectoryLines(widget.options, data),
     [data, widget.options]
   );
+
+  const h3Subgraph = readString(widget.options, "subgraph");
+  const h3TypeName =
+    widget.data_source.kind === "NODES_GEO" &&
+    Array.isArray(widget.data_source.type_names) &&
+    widget.data_source.type_names.length === 1
+      ? widget.data_source.type_names[0]
+      : readString(widget.options, "type_name");
+  const h3Metric =
+    widget.data_source.kind === "NODES_GEO"
+      ? (widget.data_source.color_metric ?? undefined)
+      : readString(widget.options, "metric");
+  const h3Agg = parseAggFnOption(readString(widget.options, "agg"));
+
+  useEffect(() => {
+    if (!showH3Heatmap) {
+      setH3RollupData(null);
+      setH3Error(null);
+      setH3Loading(false);
+      return;
+    }
+    let cancelled = false;
+    setH3Loading(true);
+    setH3Error(null);
+    void (async () => {
+      try {
+        const res = await xblueApi.h3Rollup({
+          ...(h3Subgraph ? { subgraph: h3Subgraph } : {}),
+          ...(h3TypeName ? { type_name: h3TypeName } : {}),
+          resolution: h3Resolution,
+          ...(h3Metric ? { metric: h3Metric } : {}),
+          ...(h3Agg ? { agg: h3Agg } : {}),
+        });
+        if (!cancelled) {
+          setH3RollupData(res);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setH3Error(
+            err instanceof Error ? err.message : tx("热力汇总失败", "H3 rollup failed")
+          );
+          setH3RollupData(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setH3Loading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [h3Agg, h3Metric, h3Resolution, h3Subgraph, h3TypeName, showH3Heatmap, tx]);
+
+  const h3FeatureCollection = useMemo<H3MapFeatureCollection | null>(() => {
+    if (!showH3Heatmap || !h3RollupData) return null;
+    return buildH3FeatureCollection(h3RollupData);
+  }, [h3RollupData, showH3Heatmap]);
+
+  const topH3Buckets = useMemo<H3CellBucket[]>(() => {
+    if (!h3RollupData || !Array.isArray(h3RollupData.buckets)) return [];
+    return [...h3RollupData.buckets]
+      .sort(
+        (a, b) =>
+          (b.metric_value ?? b.node_count) - (a.metric_value ?? a.node_count)
+      )
+      .slice(0, 6);
+  }, [h3RollupData]);
 
   useEffect(() => {
     if (!showConvexHull || points.length < 3) {
@@ -402,6 +649,44 @@ export function MapWidget({
     const layers: maplibregl.LayerSpecification[] = [
       { id: "osm", type: "raster", source: "osm" },
     ];
+
+    if (h3FeatureCollection && h3FeatureCollection.features.length > 0) {
+      sources["xv-h3-heatmap"] = {
+        type: "geojson",
+        data: h3FeatureCollection,
+      };
+      layers.push(
+        {
+          id: "xv-h3-heatmap-fill",
+          type: "fill",
+          source: "xv-h3-heatmap",
+          paint: {
+            "fill-color": [
+              "interpolate",
+              ["linear"],
+              ["get", "intensity"],
+              0,
+              effectiveDark ? "#1e3a8a" : "#dbeafe",
+              0.5,
+              effectiveDark ? "#2563eb" : "#60a5fa",
+              1,
+              effectiveDark ? "#60a5fa" : "#1d4ed8",
+            ],
+            "fill-opacity": 0.45,
+          },
+        },
+        {
+          id: "xv-h3-heatmap-line",
+          type: "line",
+          source: "xv-h3-heatmap",
+          paint: {
+            "line-color": effectiveDark ? "#60a5fa" : "#2563eb",
+            "line-width": 1.25,
+            "line-opacity": 0.8,
+          },
+        }
+      );
+    }
 
     if (polygonOverlays.length > 0) {
       sources["xv-polygons"] = {
@@ -564,6 +849,7 @@ export function MapWidget({
   }, [
     effectiveDark,
     flyLines,
+    h3FeatureCollection,
     points,
     polygonOverlays,
     thresholds,
@@ -690,6 +976,22 @@ export function MapWidget({
           },
         },
       ];
+      if (h3FeatureCollection && h3FeatureCollection.features.length > 0) {
+        geoSeries.push({
+          type: "lines",
+          coordinateSystem: "geo",
+          polyline: true,
+          lineStyle: {
+            color: lineAccent,
+            width: 1.5,
+            opacity: 0.78,
+          },
+          data: h3FeatureCollection.features.map((feat) => ({
+            name: `${feat.properties.h3_index} (${feat.properties.node_count})`,
+            coords: feat.geometry.coordinates[0] ?? [],
+          })),
+        });
+      }
       if (polygonOverlays.length > 0) {
         geoSeries.push({
           type: "lines",
@@ -762,17 +1064,22 @@ export function MapWidget({
     }
 
     const polyCoords = polygonOverlays.flatMap((p) => p.ring);
+    const h3Coords = (h3FeatureCollection?.features ?? []).flatMap(
+      (f) => f.geometry.coordinates[0] ?? []
+    );
     const trajCoords = trajectoryLines.flatMap((t) => t.coords);
     const lngs = [
       ...points.map((p) => p.lng),
       ...flyLines.flatMap((lk) => [lk.srcLng, lk.dstLng]),
       ...polyCoords.map((c) => c[0]),
+      ...h3Coords.map((c) => c[0]),
       ...trajCoords.map((c) => c[0]),
     ];
     const lats = [
       ...points.map((p) => p.lat),
       ...flyLines.flatMap((lk) => [lk.srcLat, lk.dstLat]),
       ...polyCoords.map((c) => c[1]),
+      ...h3Coords.map((c) => c[1]),
       ...trajCoords.map((c) => c[1]),
     ];
     const rawMinLng = lngs.length > 0 ? Math.min(...lngs) : 100;
@@ -787,6 +1094,27 @@ export function MapWidget({
     const maxLat = Number((rawMaxLat + latSpan * 0.18).toFixed(2));
 
     const cartesianSeries: echarts.SeriesOption[] = [];
+    if (h3FeatureCollection && h3FeatureCollection.features.length > 0) {
+      for (const feat of h3FeatureCollection.features) {
+        const ring = feat.geometry.coordinates[0] ?? [];
+        const alpha = Math.max(0.14, Math.min(0.45, feat.properties.intensity * 0.45));
+        cartesianSeries.push({
+          type: "line",
+          name: `${feat.properties.h3_index} (${feat.properties.node_count})`,
+          data: ring,
+          showSymbol: false,
+          lineStyle: {
+            color: lineAccent,
+            width: 1.2,
+            opacity: 0.8,
+          },
+          areaStyle: {
+            color: lineAccent,
+            opacity: alpha,
+          },
+        });
+      }
+    }
     for (const poly of polygonOverlays) {
       cartesianSeries.push({
         type: "line",
@@ -919,6 +1247,7 @@ export function MapWidget({
     flyLines,
     fmtNum,
     geoJsonReady,
+    h3FeatureCollection,
     points,
     polygonOverlays,
     thresholds,
@@ -927,10 +1256,54 @@ export function MapWidget({
     useMaplibre,
   ]);
 
+  const maxBucketCount = useMemo(
+    () => Math.max(1, ...topH3Buckets.map((b) => b.node_count)),
+    [topH3Buckets]
+  );
+
   return (
     <div className="h-full relative" data-testid={`widget-map-${widget.id}`}>
-      {points.length >= 3 && (
-        <div className="absolute top-1.5 right-2 z-10">
+      <div className="absolute top-1.5 right-2 z-10 flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setShowH3Heatmap((prev) => !prev)}
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] cursor-pointer ${
+            showH3Heatmap
+              ? "border-xblue bg-xblue-soft text-xblue font-medium"
+              : "border-border bg-background/90 text-muted-foreground hover:text-foreground"
+          }`}
+          data-testid="map-h3-heatmap-toggle"
+        >
+          {h3Loading ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <Hexagon className="h-3 w-3" />
+          )}
+          {tx("六边形热力", "H3 Heatmap")}
+        </button>
+
+        {showH3Heatmap && (
+          <Select
+            value={String(h3Resolution)}
+            onChange={(e) => {
+              const next = Number.parseInt(e.target.value, 10);
+              if (Number.isFinite(next) && next >= 5 && next <= 10) {
+                setH3Resolution(next);
+              }
+            }}
+            className="h-6 w-20 px-1.5 text-[11px] font-mono-tech bg-background/95"
+            aria-label={tx("六边形分辨率", "H3 Resolution")}
+            data-testid="map-h3-resolution-select"
+          >
+            {H3_RESOLUTIONS.map((res) => (
+              <option key={res} value={String(res)}>
+                Res {res}
+              </option>
+            ))}
+          </Select>
+        )}
+
+        {points.length >= 3 && (
           <button
             type="button"
             onClick={() => setShowConvexHull((prev) => !prev)}
@@ -943,8 +1316,70 @@ export function MapWidget({
           >
             {tx("凸包", "Hull")}
           </button>
+        )}
+      </div>
+
+      {showH3Heatmap && (
+        <div
+          className="absolute left-2 bottom-2 z-10 max-w-[320px] rounded-md border border-border bg-card/95 backdrop-blur-xs px-2.5 py-1.5 text-[11px] shadow-sm space-y-1"
+          data-testid="map-h3-summary"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Hexagon className="h-3.5 w-3.5 text-xblue shrink-0" />
+            <span className="font-semibold text-foreground">
+              {tx("六边形热力汇总", "H3 Hex Summary")}
+            </span>
+            <Badge variant="outline" className="font-mono-tech">
+              Res {h3RollupData?.resolution ?? h3Resolution}
+            </Badge>
+            {h3RollupData && (
+              <>
+                <Badge variant="xblue" className="font-mono-tech">
+                  {tx("节点", "Nodes")} {fmtNum(h3RollupData.total_nodes, 0)}
+                </Badge>
+                <Badge variant="neutral" className="font-mono-tech">
+                  {tx("分桶", "Cells")} {fmtNum(h3RollupData.buckets.length, 0)}
+                </Badge>
+              </>
+            )}
+          </div>
+          {h3Error && (
+            <div className="text-[10px] text-red-600 dark:text-red-400">
+              {h3Error}
+            </div>
+          )}
+          {!h3Error && topH3Buckets.length > 0 && (
+            <div className="space-y-0.5">
+              {topH3Buckets.slice(0, 4).map((bucket) => {
+                const widthPct = Math.max(
+                  10,
+                  Math.round((bucket.node_count / maxBucketCount) * 100)
+                );
+                return (
+                  <div
+                    key={bucket.h3_index}
+                    className="flex items-center gap-1.5 text-[10px] font-mono-tech"
+                  >
+                    <span className="w-24 truncate text-muted-foreground">
+                      {bucket.h3_index}
+                    </span>
+                    <div className="flex-1 h-1.5 rounded-full bg-muted overflow-hidden">
+                      <div
+                        className="h-full bg-xblue rounded-full"
+                        style={{ width: `${widthPct}%` }}
+                      />
+                    </div>
+                    <span className="tabular-nums text-foreground">
+                      {fmtNum(bucket.node_count, 0)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
+
       {useMaplibre ? (
         <div
           ref={maplibreContainerRef}
@@ -956,7 +1391,8 @@ export function MapWidget({
       {points.length === 0 &&
         flyLines.length === 0 &&
         polygonOverlays.length === 0 &&
-        trajectoryLines.length === 0 && (
+        trajectoryLines.length === 0 &&
+        (!h3FeatureCollection || h3FeatureCollection.features.length === 0) && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-xs text-muted-foreground">
           {tx("暂无地理坐标节点", "No geo-located nodes")}
         </div>

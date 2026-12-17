@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
 import {
+  Cpu,
   Database,
   Eye,
   FileText,
@@ -10,6 +12,8 @@ import {
   Upload,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { translateV7StudioGraphEnum } from "@/i18n/v7StudioGraph";
+import type { ParserEngine } from "@/lib/api/enums";
 import {
   axhubApi,
   type UnifiedParsePreviewResponse,
@@ -42,6 +46,13 @@ function formatBytes(bytes: number): string {
 const CHUNKED_UPLOAD_THRESHOLD_BYTES = 16 * 1024 * 1024;
 const DEFAULT_UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024;
 const LARGE_PREVIEW_SLICE_BYTES = 2 * 1024 * 1024;
+
+const PARSER_ENGINE_OPTIONS: readonly ParserEngine[] = [
+  "AUTO",
+  "PYMUPDF",
+  "MINERU",
+  "DOCLING",
+];
 
 function isStructuredTableFilename(name: string): boolean {
   const lower = name.toLowerCase();
@@ -76,7 +87,7 @@ export function UploadDropzone({
   onCommitted,
   onSelectDatasetId,
 }: UploadDropzoneProps) {
-  const { tx, fmtNum, fmtTime } = useI18n();
+  const { locale, tx, fmtNum, fmtTime } = useI18n();
   const { can } = usePrincipal();
   const canSync = can("DATA_SYNC");
 
@@ -92,11 +103,15 @@ export function UploadDropzone({
   const [parseNestedJson, setParseNestedJson] = useState(true);
   const [jsonExplode, setJsonExplode] = useState(true);
   const [ocrEnabled, setOcrEnabled] = useState(false);
+  const [parserEngine, setParserEngine] = useState<ParserEngine>("AUTO");
   const [logFormat, setLogFormat] = useState("");
   const [customLogRegex, setCustomLogRegex] = useState("");
 
   const [uploads, setUploads] = useState<UploadRecord[]>([]);
   const [dedupFlags, setDedupFlags] = useState<Record<string, boolean>>({});
+  const [engineByUploadId, setEngineByUploadId] = useState<
+    Record<string, ParserEngine>
+  >({});
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] =
     useState<UploadProgressState | null>(null);
@@ -104,6 +119,7 @@ export function UploadDropzone({
   const [previewFile, setPreviewFile] = useState<File | null>(null);
   const [previewResult, setPreviewResult] =
     useState<UnifiedParsePreviewResponse | null>(null);
+  const [previewMarkdownRaw, setPreviewMarkdownRaw] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const collectParseOptions = (): Record<string, string> => {
@@ -111,6 +127,7 @@ export function UploadDropzone({
       json_explode: jsonExplode ? "AUTO" : "NONE",
       ocr: ocrEnabled ? "FORCE" : "OFF",
       parse_nested_json: parseNestedJson ? "AUTO" : "OFF",
+      parser_engine: parserEngine,
     };
     if (splitBy.trim()) {
       opts.split_by = splitBy.trim();
@@ -263,6 +280,10 @@ export function UploadDropzone({
         if (enqueued.deduplicated) {
           setDedupFlags((prev) => ({ ...prev, [enqueued.upload_id]: true }));
         }
+        setEngineByUploadId((prev) => ({
+          ...prev,
+          [enqueued.upload_id]: parserEngine,
+        }));
 
         const initialRecord = await axhubApi.getUpload(enqueued.upload_id);
         setUploads((prev) => {
@@ -378,7 +399,27 @@ export function UploadDropzone({
       )}
 
       {/* Upload Options */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 text-xs items-start">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 text-xs items-start">
+        <div className="space-y-1">
+          <label className="text-muted-foreground block">
+            {tx("解析模式", "Parser Mode")}
+          </label>
+          <Select
+            value={parserEngine}
+            disabled={!canSync}
+            onChange={(e) => setParserEngine(e.target.value as ParserEngine)}
+            className="w-full"
+            aria-label={tx("解析模式", "Parser Mode")}
+            data-testid="axhub-parser-engine-select"
+          >
+            {PARSER_ENGINE_OPTIONS.map((engine) => (
+              <option key={engine} value={engine}>
+                {translateV7StudioGraphEnum(engine, locale)}
+              </option>
+            ))}
+          </Select>
+        </div>
+
         <div className="space-y-1">
           <label className="text-muted-foreground block">
             {tx("数据集前缀", "Dataset Prefix")}
@@ -575,9 +616,17 @@ export function UploadDropzone({
                 {fmtNum(previewResult.tables.length, 0)}{" "}
                 {tx("张数据表", "Tables")}
               </Badge>
-              {previewResult.engine && (
-                <Badge variant="outline">{previewResult.engine}</Badge>
-              )}
+              <Badge
+                variant="outline"
+                className="gap-1 font-mono-tech"
+                data-testid="axhub-parser-engine-badge"
+              >
+                <Cpu className="h-3 w-3 text-xblue" />
+                {translateV7StudioGraphEnum(
+                  previewResult.engine || parserEngine,
+                  locale
+                )}
+              </Badge>
               {previewFile && (
                 <span className="font-mono-tech text-[11px] text-muted-foreground">
                   {formatBytes(previewFile.size)}
@@ -656,6 +705,36 @@ export function UploadDropzone({
               );
             })}
           </div>
+          {previewResult.markdown && previewResult.markdown.trim().length > 0 && (
+            <div
+              className="rounded-md border border-border bg-background p-2.5 space-y-1.5"
+              data-testid="axhub-markdown-preview"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-1.5">
+                <span className="font-semibold text-[11px] text-foreground">
+                  {tx("公式与表格还原预览", "Formula & Table Preview")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMarkdownRaw((v) => !v)}
+                  className="text-[11px] text-xblue hover:underline cursor-pointer"
+                >
+                  {previewMarkdownRaw
+                    ? tx("排版视图", "Rendered")
+                    : tx("源码视图", "Markdown")}
+                </button>
+              </div>
+              {previewMarkdownRaw ? (
+                <pre className="max-h-52 overflow-auto font-mono-tech text-[11px] leading-relaxed whitespace-pre-wrap text-foreground/90">
+                  {previewResult.markdown}
+                </pre>
+              ) : (
+                <div className="max-h-52 overflow-auto prose prose-xs dark:prose-invert max-w-none text-xs leading-relaxed [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-border [&_th]:bg-muted/30 [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1">
+                  <ReactMarkdown>{previewResult.markdown}</ReactMarkdown>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -805,6 +884,14 @@ export function UploadDropzone({
                   {dedupFlags[rec.id] && (
                     <Badge variant="outline">
                       {tx("幂等复用", "Deduplicated")}
+                    </Badge>
+                  )}
+                  {engineByUploadId[rec.id] && (
+                    <Badge variant="neutral" className="font-mono-tech">
+                      {translateV7StudioGraphEnum(
+                        engineByUploadId[rec.id],
+                        locale
+                      )}
                     </Badge>
                   )}
                 </div>

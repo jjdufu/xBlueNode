@@ -235,6 +235,7 @@ export interface StudioCanvasProps {
   selectedNodeName: string | null;
   selectedEdgeIndex: number | null;
   selectedMappingIndex?: number | null;
+  externalHighlightNodes?: ReadonlySet<string>;
   canUndo?: boolean;
   canRedo?: boolean;
   onUndo?: () => void;
@@ -269,6 +270,7 @@ function StudioCanvasInner({
   selectedNodeName,
   selectedEdgeIndex,
   selectedMappingIndex = null,
+  externalHighlightNodes,
   canUndo = false,
   canRedo = false,
   onUndo,
@@ -629,8 +631,13 @@ function StudioCanvasInner({
         data: {
           spec: nt,
           selected: selectedNodeName === nt.name,
-          highlighted: focusHighlight.active && focusHighlight.nodes.has(nt.name),
-          dimmed: focusHighlight.active && !focusHighlight.nodes.has(nt.name),
+          highlighted:
+            (focusHighlight.active && focusHighlight.nodes.has(nt.name)) ||
+            Boolean(externalHighlightNodes?.has(nt.name)),
+          dimmed:
+            focusHighlight.active &&
+            !focusHighlight.nodes.has(nt.name) &&
+            !externalHighlightNodes?.has(nt.name),
           issueCount: st.count,
           hasError: st.hasError,
           inPorts: alloc.inPorts,
@@ -655,6 +662,7 @@ function StudioCanvasInner({
     collapsedDomains,
     consumptionByNodeType,
     dependentsByMaster,
+    externalHighlightNodes,
     focusHighlight,
     foldedMasters,
     groupByDomain,

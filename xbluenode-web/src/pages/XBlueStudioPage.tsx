@@ -13,8 +13,11 @@ import {
   ChevronUp,
   Code2,
   Database,
+  FileCode2,
   FlaskConical,
+  GitBranch,
   GitCompare,
+  GitMerge,
   History,
   ListChecks,
   Minimize2,
@@ -81,6 +84,7 @@ import { AiDraftWizard } from "@/components/xbluestudio/AiDraftWizard";
 import { CompetencySuiteModal } from "@/components/xbluestudio/CompetencySuiteModal";
 import { DomainApiDrawer } from "@/components/xbluestudio/DomainApiDrawer";
 import { EdgeTypeEditor } from "@/components/xbluestudio/EdgeTypeEditor";
+import { EntityResolutionDrawer } from "@/components/xbluestudio/EntityResolutionDrawer";
 import { ImpactScanDrawer } from "@/components/xbluestudio/ImpactScanDrawer";
 import { IssueList } from "@/components/xbluestudio/IssueList";
 import { KnowledgeCandidatesModal } from "@/components/xbluestudio/KnowledgeCandidatesModal";
@@ -92,8 +96,10 @@ import {
   renderNodeIcon,
 } from "@/components/xbluestudio/NodeTypeCard";
 import { PropertyTable } from "@/components/xbluestudio/PropertyTable";
+import { RecursiveRulePanel } from "@/components/xbluestudio/RecursiveRulePanel";
 import { RuleEditor } from "@/components/xbluestudio/RuleEditor";
 import { SdkDownloadModal } from "@/components/xbluestudio/SdkDownloadModal";
+import { StandardSchemaModal } from "@/components/xbluestudio/StandardSchemaModal";
 import { StateMachineEditor } from "@/components/xbluestudio/StateMachineEditor";
 import {
   registerStudioCopilotContext,
@@ -236,6 +242,12 @@ export function XBlueStudioPage() {
   const [impactScanOpen, setImpactScanOpen] = useState<boolean>(false);
   const [ablationDrawerOpen, setAblationDrawerOpen] = useState<boolean>(false);
   const [sdkModalOpen, setSdkModalOpen] = useState<boolean>(false);
+  const [erDrawerOpen, setErDrawerOpen] = useState<boolean>(false);
+  const [standardSchemaOpen, setStandardSchemaOpen] = useState<boolean>(false);
+  const [recursiveRuleOpen, setRecursiveRuleOpen] = useState<boolean>(false);
+  const [datalogHighlightNodes, setDatalogHighlightNodes] = useState<
+    Set<string>
+  >(new Set());
   const [knowledgeCandidatesOpen, setKnowledgeCandidatesOpen] =
     useState<boolean>(false);
   const [headerMenu, setHeaderMenu] = useState<"ai" | "delivery" | null>(null);
@@ -1684,6 +1696,7 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
         inspectorTab === "edge" ? effectiveEdgeIndex : selectedEdgeIndex
       }
       selectedMappingIndex={selectedMappingIndex}
+      externalHighlightNodes={datalogHighlightNodes}
       canUndo={canvasHistory.canUndo}
       canRedo={canvasHistory.canRedo}
       onUndo={() => {
@@ -2122,6 +2135,36 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
                     )}
                   </div>
                 )}
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="studio-open-er"
+                  onClick={() => setErDrawerOpen(true)}
+                >
+                  <GitMerge className="h-3.5 w-3.5 text-xblue" />
+                  {tx("实体对齐", "Entity Match")}
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="studio-open-standard-schema"
+                  onClick={() => setStandardSchemaOpen(true)}
+                >
+                  <FileCode2 className="h-3.5 w-3.5 text-xblue" />
+                  {tx("标准模式", "Standard Schema")}
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="studio-open-datalog"
+                  onClick={() => setRecursiveRuleOpen(true)}
+                >
+                  <GitBranch className="h-3.5 w-3.5 text-xblue" />
+                  {tx("递归试算", "Recursive Rules")}
+                </Button>
 
                 <Button
                   type="button"
@@ -2853,6 +2896,73 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
         open={sdkModalOpen}
         subgraphSlug={activeSubgraph}
         onClose={() => setSdkModalOpen(false)}
+      />
+
+      <EntityResolutionDrawer
+        open={erDrawerOpen}
+        subgraphSlug={activeSubgraph}
+        nodeTypes={workingDoc.node_types}
+        datasets={datasets}
+        canEdit={canEdit}
+        onClose={() => setErDrawerOpen(false)}
+      />
+
+      <StandardSchemaModal
+        open={standardSchemaOpen}
+        subgraphSlug={activeSubgraph}
+        workingDoc={workingDoc}
+        canEdit={canEdit}
+        onClose={() => setStandardSchemaOpen(false)}
+        onLoadDraft={async (draftId) => {
+          await loadSubgraphWorkspace(activeSubgraph, draftId);
+          setStatusBanner(
+            tx(
+              `已载入标准模式导入草稿 ${draftId.slice(0, 8)}`,
+              `Loaded standard schema draft ${draftId.slice(0, 8)}`
+            )
+          );
+        }}
+      />
+
+      <RecursiveRulePanel
+        open={recursiveRuleOpen}
+        subgraphSlug={activeSubgraph}
+        nodeTypes={workingDoc.node_types}
+        onHighlightNodes={(identifiers) => {
+          const idSet = new Set(
+            identifiers.map((s) => s.trim().toLowerCase()).filter(Boolean)
+          );
+          const matchedTypes = new Set<string>();
+          for (const nt of workingDoc.node_types) {
+            if (
+              idSet.has(nt.name.toLowerCase()) ||
+              idSet.has(nt.display_name.toLowerCase())
+            ) {
+              matchedTypes.add(nt.name);
+            }
+          }
+          for (const rn of runtimeNodes) {
+            if (
+              idSet.has(rn.id.toLowerCase()) ||
+              idSet.has(rn.node_key.toLowerCase()) ||
+              idSet.has(rn.title.toLowerCase())
+            ) {
+              matchedTypes.add(rn.type_name);
+            }
+          }
+          setDatalogHighlightNodes(matchedTypes);
+          const firstMatched = Array.from(matchedTypes)[0];
+          if (firstMatched) {
+            setSelectedNodeName(firstMatched);
+          }
+          setStatusBanner(
+            tx(
+              `递归试算命中 ${identifiers.length} 个标识，画布高亮 ${matchedTypes.size} 个对象类型`,
+              `Recursive rules matched ${identifiers.length} items, highlighted ${matchedTypes.size} node types`
+            )
+          );
+        }}
+        onClose={() => setRecursiveRuleOpen(false)}
       />
 
       <SubgraphMergeDialog
