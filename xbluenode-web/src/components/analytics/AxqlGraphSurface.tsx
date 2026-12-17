@@ -252,3 +252,5 @@ export function AxqlGraphSurface({
     </Card>
   );
 }
+
+export default AxqlGraphSurface;

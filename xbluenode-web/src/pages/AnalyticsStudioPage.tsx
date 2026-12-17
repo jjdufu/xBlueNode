@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import {
   Award,
@@ -30,7 +30,6 @@ import {
   type QueryParamSpec,
   type SavedQuery,
 } from "@/lib/api/analytics";
-import { AxqlGraphSurface } from "@/components/analytics/AxqlGraphSurface";
 import { ChartPanel } from "@/components/analytics/ChartPanel";
 import { FederatedFacetBadge } from "@/components/analytics/FederatedFacetBadge";
 import { ForecastPanel } from "@/components/analytics/ForecastPanel";
@@ -140,6 +139,10 @@ function pickInitialDatasetSql(datasets: CatalogDatasetNode[]): string {
   const chosen = smallNonBench ?? datasets[0];
   return chosen ? `SELECT * FROM ${chosen.name} LIMIT 20` : "";
 }
+
+const LazyAxqlGraphSurface = lazy(
+  () => import("@/components/analytics/AxqlGraphSurface")
+);
 
 export function AnalyticsStudioPage() {
   const { tx } = useI18n();
@@ -982,10 +985,16 @@ export function AnalyticsStudioPage() {
                                 sql={axqlPlan?.compiled_sql ?? axqlText}
                               />
                             ) : axqlViewMode === "graph" ? (
-                              <AxqlGraphSurface
-                                graph={axqlGraph}
-                                highlightedNodeIds={axqlTemporalHighlightIds}
-                              />
+                              <Suspense
+                                fallback={
+                                  <div className="h-full min-h-[240px] rounded-md border border-border bg-muted/20 animate-pulse" />
+                                }
+                              >
+                                <LazyAxqlGraphSurface
+                                  graph={axqlGraph}
+                                  highlightedNodeIds={axqlTemporalHighlightIds}
+                                />
+                              </Suspense>
                             ) : (
                               <div className="grid grid-cols-1 xl:grid-cols-12 gap-2.5 h-full">
                                 <div className="xl:col-span-6 min-h-[240px]">
@@ -999,10 +1008,16 @@ export function AnalyticsStudioPage() {
                                   />
                                 </div>
                                 <div className="xl:col-span-6 min-h-[240px]">
-                                  <AxqlGraphSurface
-                                    graph={axqlGraph}
-                                    highlightedNodeIds={axqlTemporalHighlightIds}
-                                  />
+                                  <Suspense
+                                    fallback={
+                                      <div className="h-full min-h-[240px] rounded-md border border-border bg-muted/20 animate-pulse" />
+                                    }
+                                  >
+                                    <LazyAxqlGraphSurface
+                                      graph={axqlGraph}
+                                      highlightedNodeIds={axqlTemporalHighlightIds}
+                                    />
+                                  </Suspense>
                                 </div>
                               </div>
                             )}
