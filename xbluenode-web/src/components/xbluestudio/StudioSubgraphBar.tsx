@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   FlaskConical,
   FolderGit2,
@@ -46,6 +46,7 @@ export interface StudioSubgraphBarProps {
   onDryRunSubgraph?: () => Promise<void>;
   onResetSubgraphNodes?: () => Promise<void>;
   onOpenMergeDialog: () => void;
+  extraActions?: ReactNode;
 }
 
 const SLUG_PATTERN = /^[a-z][a-z0-9_-]{0,62}$/;
@@ -70,6 +71,7 @@ export function StudioSubgraphBar({
   onDryRunSubgraph,
   onResetSubgraphNodes,
   onOpenMergeDialog,
+  extraActions,
 }: StudioSubgraphBarProps) {
   const { tx, fmtNum } = useI18n();
   const { can } = usePrincipal();
@@ -303,6 +305,8 @@ export function StudioSubgraphBar({
 
       {/* Right: Subgraph Actions */}
       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        {extraActions}
+        {extraActions && <span className="text-border px-0.5">|</span>}
         {isActiveSandbox && canEdit && (
           <>
             <Button

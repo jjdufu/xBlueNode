@@ -2141,36 +2141,6 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
                 <Button
                   type="button"
                   variant="outline"
-                  data-testid="studio-open-er"
-                  onClick={() => setErDrawerOpen(true)}
-                >
-                  <GitMerge className="h-3.5 w-3.5 text-xblue" />
-                  {tx("实体对齐", "Entity Match")}
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  data-testid="studio-open-standard-schema"
-                  onClick={() => setStandardSchemaOpen(true)}
-                >
-                  <FileCode2 className="h-3.5 w-3.5 text-xblue" />
-                  {tx("标准模式", "Standard Schema")}
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  data-testid="studio-open-datalog"
-                  onClick={() => setRecursiveRuleOpen(true)}
-                >
-                  <GitBranch className="h-3.5 w-3.5 text-xblue" />
-                  {tx("递归试算", "Recursive Rules")}
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="outline"
                   data-testid="open-impact-scan-btn"
                   onClick={() => setImpactScanOpen(true)}
                 >
@@ -2341,6 +2311,40 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
         onDryRunSubgraph={handleDryRunSubgraph}
         onResetSubgraphNodes={handleResetSubgraphNodes}
         onOpenMergeDialog={() => void openMergeDialog()}
+        extraActions={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="studio-open-er"
+              onClick={() => setErDrawerOpen(true)}
+            >
+              <GitMerge className="h-3.5 w-3.5 text-xblue" />
+              {tx("实体对齐", "Entity Match")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="studio-open-standard-schema"
+              onClick={() => setStandardSchemaOpen(true)}
+            >
+              <FileCode2 className="h-3.5 w-3.5 text-xblue" />
+              {tx("标准模式", "Standard Schema")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="studio-open-datalog"
+              onClick={() => setRecursiveRuleOpen(true)}
+            >
+              <GitBranch className="h-3.5 w-3.5 text-xblue" />
+              {tx("递归试算", "Recursive Rules")}
+            </Button>
+          </>
+        }
         />
       )}
 
