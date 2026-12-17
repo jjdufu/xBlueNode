@@ -502,6 +502,7 @@ def run_forecast(
 
     empirical_coverage: float | None = None
     model_col_name: str
+    hat_df: pd.DataFrame
     fitted_df: pd.DataFrame | None = None
 
     if req.model_kind == "LIGHTGBM_CONFORMAL":
@@ -530,7 +531,7 @@ def run_forecast(
             raise SidecarError(400, "INVALID_ARGUMENT", f"unknown model_kind: {req.model_kind!r}")
 
         model_col_name = sf_model.__class__.__name__
-        sf = StatsForecast(models=[sf_model], freq=freq, n_jobs=1)
+        sf: Any = StatsForecast(models=[sf_model], freq=freq, n_jobs=1)
         need_fitted = bool(
             (req.hierarchy_edges and req.reconciliation != "NONE")
             or req.conformal_alpha is not None
