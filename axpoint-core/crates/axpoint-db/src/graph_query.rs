@@ -6,16 +6,19 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::time::Instant;
 
 use axpoint_domain::AppError;
-use axpoint_domain::enums::{GraphAlgo, Permission, PiiCategory};
+use axpoint_domain::enums::{GraphAlgo, GraphAlgoBackend, Permission, PiiCategory};
 use axpoint_domain::graph::{
     AlgoResultRow, AlgoResultsQuery, AlgoResultsResponse, AlgoRunRequest, AlgoRunResponse,
-    AlgoTopEntry, LinkListQuery, LinkRecord, NeighborQuery, PathQuery, PathResponse, SubgraphQuery,
-    SubgraphResponse, TraversalDirection, compute_params_hash,
+    AlgoTopEntry, LinkListQuery, LinkRecord, NeighborQuery, PathQuery, PathResponse,
+    SidecarGraphEdgeInput, SidecarGraphScienceRequest, SubgraphQuery, SubgraphResponse,
+    TraversalDirection, compute_params_hash,
 };
 use axpoint_domain::guard::{
     GuardPrincipalProfile, NodeTypePolicySpec, PolicyContext, PolicyTargetKind,
 };
-use axpoint_domain::ports::{GraphQueryPort, GuardRepository as _, StudioRepository as _};
+use axpoint_domain::ports::{
+    GraphQueryPort, GuardRepository as _, SidecarPort, StudioRepository as _,
+};
 use axpoint_domain::studio::EdgeTypeSpec;
 use axpoint_domain::topology::BlueNode;
 use axpoint_security::cedar_authz::dept_lineage;
@@ -367,65 +370,7 @@ impl GraphQueryPort for PgStore {
         algo: GraphAlgo,
         req: AlgoRunRequest,
     ) -> Result<AlgoRunResponse, AppError> {
-        let started = Instant::now();
-        let subgraph_slug = req
-            .subgraph
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("main");
-        let params_hash = compute_subgraph_algo_hash(algo, subgraph_slug, &req);
-
-        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
-        let type_filter = (!req.type_names.is_empty()).then_some(req.type_names.as_slice());
-        let link_filter = (!req.link_types.is_empty()).then_some(req.link_types.as_slice());
-        let (metas, edges) =
-            load_algo_subgraph_tx(&mut tx, subgraph_slug, type_filter, link_filter).await?;
-
-        if edges.len() > crate::graph_algo_duckdb::DUCKDB_PUSHDOWN_MAX_EDGES {
-            return Err(AppError::bad(
-                "LIMIT_OUT_OF_RANGE",
-                "subgraph exceeds 10,000,000 edges limit for algorithm execution",
-            ));
-        }
-
-        let edge_count = edges.len();
-        let node_count = metas.len();
-        let (backend, outcomes) = if edge_count <= crate::graph_algo_duckdb::PETGRAPH_MAX_EDGES {
-            let out = solve_petgraph_in_memory(algo, &metas, &edges, &req.params)?;
-            (axpoint_domain::enums::GraphAlgoBackend::PetgraphMemory, out)
-        } else {
-            let out = solve_duckdb_pushdown_worker(algo, &metas, edges, req.params.clone())?;
-            (axpoint_domain::enums::GraphAlgoBackend::DuckdbPushdown, out)
-        };
-
-        let computed_at = Utc::now();
-        persist_algo_outcomes_tx(
-            &mut tx,
-            tenant_id,
-            algo,
-            &params_hash,
-            computed_at,
-            &outcomes,
-        )
-        .await?;
-
-        tx.commit()
-            .await
-            .map_err(|err| AppError::Database(format!("commit run_algorithm tx failed: {err}")))?;
-
-        let top = rank_top_entries(&outcomes, 50);
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-        Ok(AlgoRunResponse {
-            algo,
-            backend,
-            params_hash,
-            node_count,
-            edge_count,
-            duration_ms,
-            top,
-        })
+        run_algorithm_local_only(self, tenant_id, algo, req, None).await
     }
 
     async fn list_algorithm_results(
@@ -2170,24 +2115,299 @@ fn compute_subgraph_algo_hash(
     )
 }
 
-async fn load_algo_subgraph_tx(
+#[derive(Debug, Clone)]
+struct GovernedTopoEdge {
+    src: Uuid,
+    dst: Uuid,
+    edge_type: String,
+    weight: f64,
+    event_ts: Option<DateTime<Utc>>,
+}
+
+async fn run_algorithm_local_only(
+    store: &PgStore,
+    tenant_id: &str,
+    algo: GraphAlgo,
+    req: AlgoRunRequest,
+    policy: Option<&PolicyContext>,
+) -> Result<AlgoRunResponse, AppError> {
+    let started = Instant::now();
+    let subgraph_slug = req
+        .subgraph
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
+    let params_hash = compute_subgraph_algo_hash(algo, subgraph_slug, &req);
+
+    let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
+    let type_filter = (!req.type_names.is_empty()).then_some(req.type_names.as_slice());
+    let link_filter = (!req.link_types.is_empty()).then_some(req.link_types.as_slice());
+    let (metas, topo_edges) =
+        load_governed_algo_subgraph_tx(&mut tx, subgraph_slug, type_filter, link_filter, policy)
+            .await?;
+
+    if topo_edges.len() > crate::graph_algo_duckdb::DUCKDB_PUSHDOWN_MAX_EDGES {
+        return Err(AppError::bad(
+            "LIMIT_OUT_OF_RANGE",
+            "subgraph exceeds 10,000,000 edges limit for algorithm execution",
+        ));
+    }
+
+    let edge_count = topo_edges.len();
+    let node_count = metas.len();
+    let backend = select_graph_algo_backend(algo, edge_count, &req.params);
+    let outcomes = dispatch_local_backend(algo, backend, &metas, topo_edges, &req.params)?;
+
+    let computed_at = Utc::now();
+    persist_algo_outcomes_tx(
+        &mut tx,
+        tenant_id,
+        algo,
+        &params_hash,
+        computed_at,
+        &outcomes,
+    )
+    .await?;
+
+    tx.commit()
+        .await
+        .map_err(|err| AppError::Database(format!("commit run_algorithm tx failed: {err}")))?;
+
+    let top = rank_top_entries(&outcomes, 50);
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    Ok(AlgoRunResponse {
+        algo,
+        backend,
+        params_hash,
+        node_count,
+        edge_count,
+        duration_ms,
+        top,
+    })
+}
+
+fn dispatch_local_backend(
+    algo: GraphAlgo,
+    backend: GraphAlgoBackend,
+    metas: &[AlgoNodeMeta],
+    topo_edges: Vec<GovernedTopoEdge>,
+    params: &serde_json::Value,
+) -> Result<Vec<ComputedNodeOutcome>, AppError> {
+    let simple: Vec<(Uuid, Uuid, f64)> = topo_edges
+        .into_iter()
+        .map(|e| (e.src, e.dst, e.weight))
+        .collect();
+    match backend {
+        GraphAlgoBackend::PetgraphMemory => solve_petgraph_in_memory(algo, metas, &simple, params),
+        GraphAlgoBackend::DuckdbPushdown => {
+            solve_duckdb_pushdown_worker(algo, metas, simple, params.clone())
+        }
+        GraphAlgoBackend::DuckpgqCsr => {
+            solve_duckpgq_csr_worker(algo, metas, simple, params.clone())
+        }
+        GraphAlgoBackend::SidecarScience => {
+            Err(AppError::Unsupported("SIDECAR_GRAPH_ALGO_REQUIRED"))
+        }
+    }
+}
+
+/// Selects the execution backend among the four Core/DuckDB/DuckPGQ/Sidecar engines (`03-STEP49` §49.1).
+#[must_use]
+pub fn select_graph_algo_backend(
+    algo: GraphAlgo,
+    edge_count: usize,
+    params: &serde_json::Value,
+) -> GraphAlgoBackend {
+    if matches!(
+        algo,
+        GraphAlgo::LeidenMultiplex
+            | GraphAlgo::TemporalMotif
+            | GraphAlgo::MaxFlowMinCut
+            | GraphAlgo::HypergraphCentrality
+            | GraphAlgo::NestedSbm
+            | GraphAlgo::WeightedBetweennessApprox
+    ) {
+        return GraphAlgoBackend::SidecarScience;
+    }
+    if crate::graph_algo_duckdb::supports_duckpgq_csr_algo(algo, params) {
+        return GraphAlgoBackend::DuckpgqCsr;
+    }
+    if edge_count <= crate::graph_algo_duckdb::PETGRAPH_MAX_EDGES {
+        GraphAlgoBackend::PetgraphMemory
+    } else {
+        GraphAlgoBackend::DuckdbPushdown
+    }
+}
+
+impl PgStore {
+    /// Executes a graph algorithm routed across the 4-backend architecture (`PETGRAPH_MEMORY`,
+    /// `DUCKDB_PUSHDOWN`, `DUCKPGQ_CSR`, `SIDECAR_SCIENCE`) after enforcing tenant RLS, `AxGuard`
+    /// node/edge `STATE_DRIVEN` dynamic visibility pruning, and strict PII attribute stripping.
+    ///
+    /// # Errors
+    /// Returns [`AppError::BadRequest`], [`AppError::Unsupported`], [`AppError::Upstream`], or
+    /// [`AppError::Database`] if validation, pruning, backend execution, or persistence fails.
+    pub async fn run_algorithm_routed<S: SidecarPort>(
+        &self,
+        tenant_id: &str,
+        algo: GraphAlgo,
+        req: AlgoRunRequest,
+        policy: Option<&PolicyContext>,
+        sidecar: Option<&S>,
+    ) -> Result<AlgoRunResponse, AppError> {
+        let started = Instant::now();
+        let subgraph_slug = req
+            .subgraph
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("main");
+        let params_hash = compute_subgraph_algo_hash(algo, subgraph_slug, &req);
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let type_filter = (!req.type_names.is_empty()).then_some(req.type_names.as_slice());
+        let link_filter = (!req.link_types.is_empty()).then_some(req.link_types.as_slice());
+        let (metas, topo_edges) = load_governed_algo_subgraph_tx(
+            &mut tx,
+            subgraph_slug,
+            type_filter,
+            link_filter,
+            policy,
+        )
+        .await?;
+
+        if topo_edges.len() > crate::graph_algo_duckdb::DUCKDB_PUSHDOWN_MAX_EDGES {
+            return Err(AppError::bad(
+                "LIMIT_OUT_OF_RANGE",
+                "subgraph exceeds 10,000,000 edges limit for algorithm execution",
+            ));
+        }
+
+        let edge_count = topo_edges.len();
+        let node_count = metas.len();
+        let backend = select_graph_algo_backend(algo, edge_count, &req.params);
+        let outcomes = dispatch_routed_backend(
+            tenant_id,
+            algo,
+            backend,
+            &metas,
+            topo_edges,
+            &req.params,
+            sidecar,
+        )
+        .await?;
+
+        let computed_at = Utc::now();
+        persist_algo_outcomes_tx(
+            &mut tx,
+            tenant_id,
+            algo,
+            &params_hash,
+            computed_at,
+            &outcomes,
+        )
+        .await?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit run_algorithm_routed tx failed: {err}"))
+        })?;
+
+        let top = rank_top_entries(&outcomes, 50);
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        Ok(AlgoRunResponse {
+            algo,
+            backend,
+            params_hash,
+            node_count,
+            edge_count,
+            duration_ms,
+            top,
+        })
+    }
+}
+
+async fn dispatch_routed_backend<S: SidecarPort>(
+    tenant_id: &str,
+    algo: GraphAlgo,
+    backend: GraphAlgoBackend,
+    metas: &[AlgoNodeMeta],
+    topo_edges: Vec<GovernedTopoEdge>,
+    params: &serde_json::Value,
+    sidecar: Option<&S>,
+) -> Result<Vec<ComputedNodeOutcome>, AppError> {
+    match backend {
+        GraphAlgoBackend::PetgraphMemory
+        | GraphAlgoBackend::DuckdbPushdown
+        | GraphAlgoBackend::DuckpgqCsr => {
+            dispatch_local_backend(algo, backend, metas, topo_edges, params)
+        }
+        GraphAlgoBackend::SidecarScience => {
+            let sc = sidecar.ok_or(AppError::Unsupported("SIDECAR_GRAPH_ALGO_REQUIRED"))?;
+            let sci_req = SidecarGraphScienceRequest {
+                tenant_id: String::from(tenant_id),
+                algo,
+                nodes: metas.iter().map(|m| m.id).collect(),
+                edges: topo_edges
+                    .into_iter()
+                    .map(|e| SidecarGraphEdgeInput {
+                        src: e.src,
+                        dst: e.dst,
+                        edge_type: e.edge_type,
+                        weight: e.weight,
+                        event_ts: e.event_ts,
+                        hyperedge_id: None,
+                    })
+                    .collect(),
+                params: params.clone(),
+                random_seed: 42,
+                timeout_sec: 60,
+            };
+            let resp = sc.run_science_graph_algo(tenant_id, &sci_req).await?;
+            let title_by_id: HashMap<Uuid, &str> =
+                metas.iter().map(|m| (m.id, m.title.as_str())).collect();
+            Ok(resp
+                .results
+                .into_iter()
+                .map(|r| ComputedNodeOutcome {
+                    node_id: r.node_id,
+                    title: title_by_id
+                        .get(&r.node_id)
+                        .map_or_else(String::new, |&t| String::from(t)),
+                    score: r.score,
+                    community: r.community,
+                })
+                .collect())
+        }
+    }
+}
+
+async fn load_governed_algo_subgraph_tx(
     tx: &mut Transaction<'_, Postgres>,
     subgraph_slug: &str,
     type_filter: Option<&[String]>,
     link_filter: Option<&[String]>,
-) -> Result<(Vec<AlgoNodeMeta>, Vec<(Uuid, Uuid, f64)>), AppError> {
-    let node_rows = sqlx::query(
-        "SELECT id, title
-           FROM xb_nodes
-          WHERE subgraph_slug = $1
-            AND ($2::text[] IS NULL OR type_name = ANY($2))
-          ORDER BY id ASC",
-    )
-    .bind(subgraph_slug)
-    .bind(type_filter)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|err| AppError::Database(format!("load algorithm nodes failed: {err}")))?;
+    policy: Option<&PolicyContext>,
+) -> Result<(Vec<AlgoNodeMeta>, Vec<GovernedTopoEdge>), AppError> {
+    let active_policies = policy.filter(|p| !p.bypass_row_policies);
+    let mut node_qb: QueryBuilder<Postgres> =
+        QueryBuilder::new("SELECT id, title FROM xb_nodes WHERE subgraph_slug = ");
+    node_qb.push_bind(String::from(subgraph_slug));
+    if let Some(tf) = type_filter {
+        node_qb.push(" AND type_name = ANY(");
+        node_qb.push_bind(tf.to_vec());
+        node_qb.push(")");
+    }
+    if let Some(pol) = active_policies {
+        append_gq_node_policy_case(&mut node_qb, &pol.node_types);
+    }
+    node_qb.push(" ORDER BY id ASC");
+
+    let node_rows = node_qb.build().fetch_all(&mut **tx).await.map_err(|err| {
+        AppError::Database(format!("load governed algorithm nodes failed: {err}"))
+    })?;
 
     let metas: Vec<AlgoNodeMeta> = node_rows
         .into_iter()
@@ -2203,49 +2423,75 @@ async fn load_algo_subgraph_tx(
     let fetch_cap =
         i64::try_from(crate::graph_algo_duckdb::DUCKDB_PUSHDOWN_MAX_EDGES.saturating_add(1))
             .unwrap_or(10_000_001);
+    let node_ids: Vec<Uuid> = metas.iter().map(|m| m.id).collect();
+    let mut edge_qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "SELECT src_node_id, dst_node_id, link_type, weight, COALESCE(valid_from, created_at) AS event_ts \
+           FROM xb_links WHERE subgraph_slug = ",
+    );
+    edge_qb.push_bind(String::from(subgraph_slug));
+    edge_qb.push(" AND src_node_id = ANY(");
+    edge_qb.push_bind(node_ids.clone());
+    edge_qb.push(") AND dst_node_id = ANY(");
+    edge_qb.push_bind(node_ids);
+    edge_qb.push(")");
+    if let Some(lf) = link_filter {
+        edge_qb.push(" AND link_type = ANY(");
+        edge_qb.push_bind(lf.to_vec());
+        edge_qb.push(")");
+    }
+    if let Some(pol) = active_policies {
+        append_gq_edge_policy_case(&mut edge_qb, &pol.node_types);
+    }
+    edge_qb.push(" LIMIT ");
+    edge_qb.push_bind(fetch_cap);
 
-    let edge_rows = if type_filter.is_some() {
-        let node_ids: Vec<Uuid> = metas.iter().map(|m| m.id).collect();
-        sqlx::query(
-            "SELECT src_node_id, dst_node_id, weight
-               FROM xb_links
-              WHERE subgraph_slug = $1
-                AND src_node_id = ANY($2)
-                AND dst_node_id = ANY($2)
-                AND ($3::text[] IS NULL OR link_type = ANY($3))
-              LIMIT $4",
-        )
-        .bind(subgraph_slug)
-        .bind(&node_ids)
-        .bind(link_filter)
-        .bind(fetch_cap)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|err| AppError::Database(format!("load filtered algorithm edges failed: {err}")))?
-    } else {
-        sqlx::query(
-            "SELECT src_node_id, dst_node_id, weight
-               FROM xb_links
-              WHERE subgraph_slug = $1
-                AND ($2::text[] IS NULL OR link_type = ANY($2))
-              LIMIT $3",
-        )
-        .bind(subgraph_slug)
-        .bind(link_filter)
-        .bind(fetch_cap)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|err| AppError::Database(format!("load algorithm edges failed: {err}")))?
-    };
+    let edge_rows = edge_qb.build().fetch_all(&mut **tx).await.map_err(|err| {
+        AppError::Database(format!("load governed algorithm edges failed: {err}"))
+    })?;
 
-    let mut edges: Vec<(Uuid, Uuid, f64)> = edge_rows
+    let mut edges: Vec<GovernedTopoEdge> = edge_rows
         .into_iter()
-        .map(|r| (r.get("src_node_id"), r.get("dst_node_id"), r.get("weight")))
+        .map(|r| GovernedTopoEdge {
+            src: r.get("src_node_id"),
+            dst: r.get("dst_node_id"),
+            edge_type: r.get("link_type"),
+            weight: r.get("weight"),
+            event_ts: r.get("event_ts"),
+        })
         .collect();
     if edges.len() <= crate::graph_algo_duckdb::PETGRAPH_MAX_EDGES {
-        edges.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        edges.sort_by(|a, b| {
+            a.src
+                .cmp(&b.src)
+                .then_with(|| a.dst.cmp(&b.dst))
+                .then_with(|| a.edge_type.cmp(&b.edge_type))
+        });
     }
     Ok((metas, edges))
+}
+
+fn solve_duckpgq_csr_worker(
+    algo: GraphAlgo,
+    metas: &[AlgoNodeMeta],
+    edges: Vec<(Uuid, Uuid, f64)>,
+    params: serde_json::Value,
+) -> Result<Vec<ComputedNodeOutcome>, AppError> {
+    let nodes_vec: Vec<(Uuid, String)> = metas.iter().map(|m| (m.id, m.title.clone())).collect();
+    let pushed = std::thread::spawn(move || {
+        crate::graph_algo_duckdb::execute_duckpgq_csr_algo_all(algo, &nodes_vec, &edges, &params)
+    })
+    .join()
+    .map_err(|_| AppError::Database(String::from("duckpgq csr worker thread panicked")))??;
+
+    Ok(pushed
+        .into_iter()
+        .map(|p| ComputedNodeOutcome {
+            node_id: p.node_id,
+            title: p.title,
+            score: p.score,
+            community: p.community,
+        })
+        .collect())
 }
 
 fn solve_petgraph_in_memory(

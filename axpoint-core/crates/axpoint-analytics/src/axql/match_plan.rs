@@ -60,8 +60,14 @@ pub struct ValidatedMatchHop {
     pub edge_alias: Option<String>,
     /// Declared hop direction (`Out` = `left -> right`, `In` = `right -> left`).
     pub direction: LinkDirection,
-    /// Verified `EdgeTypeSpec` from `SchemaDoc`.
+    /// Verified `EdgeTypeSpec` from `SchemaDoc` (or representative spec for wildcard hops).
     pub edge_spec: EdgeTypeSpec,
+    /// `true` when the edge type was omitted (`-[*1..k]->`).
+    pub edge_type_wildcard: bool,
+    /// Minimum path hop count (`1` for fixed single-hop patterns).
+    pub min_hops: u32,
+    /// Maximum path hop count (`1` for fixed single-hop patterns).
+    pub max_hops: u32,
 }
 
 /// Validated `FROM MATCH` single-chain or multi-branch pattern metadata.
@@ -73,6 +79,20 @@ pub struct ValidatedMatchPath {
     pub edges: Vec<ValidatedMatchHop>,
     /// Set of vertex aliases (eligible for `SUM_BY_ENTITY` / `MATCH_KNOWLEDGE`).
     pub vertex_aliases: BTreeSet<String>,
+    /// `true` when `FROM MATCH ANY SHORTEST (...)` was requested.
+    pub shortest_path: bool,
+}
+
+impl ValidatedMatchPath {
+    /// Returns `true` when the pattern requires variable-length recursion or shortest-path semantics.
+    #[must_use]
+    pub fn requires_variable_path(&self) -> bool {
+        self.shortest_path
+            || self
+                .edges
+                .iter()
+                .any(|h| h.min_hops != 1 || h.max_hops != 1)
+    }
 }
 
 /// Output projection mode for [`MatchBuildCtx`].
@@ -116,6 +136,27 @@ pub struct MatchCtePlan {
     pub referenced_relations: Vec<String>,
     /// Referenced `FEDERATED_LIVE` `live.<conn>.<table>` sources (`02-STEP42` §42.1).
     pub federated_live_sources: Vec<String>,
+    /// `true` when `ctes` includes a `WITH RECURSIVE` path CTE.
+    pub has_recursive_cte: bool,
+    /// `true` when the variable-length or shortest-path pattern qualifies for `DuckPGQ` CSR execution.
+    pub duckpgq_eligible: bool,
+}
+
+/// Controlled `DuckPGQ` CSR execution plan materialized over `AxGuard`-filtered temp tables.
+#[derive(Debug, Clone)]
+pub struct DuckpgqCsrPlan {
+    /// `sql_guard`-validated node projection query (`ax.nodes`) used to populate `__axpgq_nodes`.
+    pub guarded_nodes_sql: String,
+    /// `sql_guard`-validated edge projection query (`ax.links`) used to populate `__axpgq_edges`.
+    pub guarded_edges_sql: String,
+    /// `CREATE OR REPLACE PROPERTY GRAPH` DDL referencing temp tables `__axpgq_nodes` & `__axpgq_edges`.
+    pub create_pg_sql: String,
+    /// `"__axql_base" AS (...)` `GRAPH_TABLE` CTE definition.
+    pub base_cte_sql: String,
+    /// Final query substituting `"__axql_base"` with `GRAPH_TABLE (...)`.
+    pub query_sql: String,
+    /// Cleanup statements to drop session temporary graph and staging tables after execution.
+    pub cleanup_sqls: Vec<String>,
 }
 
 /// Validates all vertices and directed hops of `path` against `schema_doc`.
@@ -165,28 +206,24 @@ pub fn validate_match_path(
         let Some((_, right_spec)) = vertices.get(right_idx) else {
             return Err(bad_axql("JOIN_PATH_UNGROUNDED", "missing target vertex"));
         };
+        let is_var = hop.min_hops != 1 || hop.max_hops != 1;
+        if is_var && hop.edge_alias.is_some() {
+            return Err(bad_axql(
+                "SQL_REJECTED",
+                "edge alias cannot be bound on variable-length MATCH hop",
+            ));
+        }
         let (expected_src, expected_dst) = match hop.direction {
             LinkDirection::Out => (&left_spec.name, &right_spec.name),
             LinkDirection::In => (&right_spec.name, &left_spec.name),
         };
-        let edge_spec = schema_doc
-            .edge_types
-            .iter()
-            .find(|et| {
-                et.name.eq_ignore_ascii_case(&hop.edge_type)
-                    && et.src_type_name == *expected_src
-                    && et.dst_type_name == *expected_dst
-            })
-            .cloned()
-            .ok_or_else(|| {
-                bad_axql(
-                    "JOIN_PATH_UNGROUNDED",
-                    format!(
-                        "JOIN_PATH_UNGROUNDED: edge '{}' connecting '{}' -> '{}' is not declared in SchemaDoc",
-                        hop.edge_type, expected_src, expected_dst
-                    ),
-                )
-            })?;
+        let (edge_spec, edge_type_wildcard) = resolve_validated_hop_edge_spec(
+            schema_doc,
+            hop.edge_type.as_deref(),
+            expected_src,
+            expected_dst,
+            is_var,
+        )?;
         edges.push(ValidatedMatchHop {
             hop_idx: idx,
             left_vertex_idx: left_idx,
@@ -194,6 +231,9 @@ pub fn validate_match_path(
             edge_alias: hop.edge_alias.clone(),
             direction: hop.direction,
             edge_spec,
+            edge_type_wildcard,
+            min_hops: hop.min_hops,
+            max_hops: hop.max_hops,
         });
     }
 
@@ -201,7 +241,67 @@ pub fn validate_match_path(
         vertices,
         edges,
         vertex_aliases,
+        shortest_path: path.shortest_path,
     })
+}
+
+fn resolve_validated_hop_edge_spec(
+    schema_doc: &SchemaDoc,
+    edge_type: Option<&str>,
+    expected_src: &str,
+    expected_dst: &str,
+    is_var: bool,
+) -> Result<(EdgeTypeSpec, bool), AppError> {
+    if let Some(et_name) = edge_type {
+        let exact = schema_doc.edge_types.iter().find(|et| {
+            et.name.eq_ignore_ascii_case(et_name)
+                && et.src_type_name == expected_src
+                && et.dst_type_name == expected_dst
+        });
+        let found = exact
+            .or_else(|| {
+                if is_var {
+                    schema_doc
+                        .edge_types
+                        .iter()
+                        .find(|et| et.name.eq_ignore_ascii_case(et_name))
+                } else {
+                    None
+                }
+            })
+            .cloned()
+            .ok_or_else(|| {
+                bad_axql(
+                    "JOIN_PATH_UNGROUNDED",
+                    format!(
+                        "JOIN_PATH_UNGROUNDED: edge '{et_name}' connecting '{expected_src}' -> '{expected_dst}' is not declared in SchemaDoc"
+                    ),
+                )
+            })?;
+        return Ok((found, false));
+    }
+
+    let wildcard_spec = schema_doc
+        .edge_types
+        .iter()
+        .find(|et| et.src_type_name == expected_src && et.dst_type_name == expected_dst)
+        .or_else(|| {
+            schema_doc
+                .edge_types
+                .iter()
+                .find(|et| et.src_type_name == expected_src || et.dst_type_name == expected_dst)
+        })
+        .or_else(|| schema_doc.edge_types.first())
+        .cloned()
+        .ok_or_else(|| {
+            bad_axql(
+                "JOIN_PATH_UNGROUNDED",
+                format!(
+                    "JOIN_PATH_UNGROUNDED: no edge types declared in SchemaDoc for wildcard hop '{expected_src}' -> '{expected_dst}'"
+                ),
+            )
+        })?;
+    Ok((wildcard_spec, true))
 }
 
 /// Resolves `(alias, field)` against a validated `MATCH` path.
@@ -318,6 +418,9 @@ pub fn build_match_base_cte(
     validated: &ValidatedMatchPath,
     field_bindings: &BTreeMap<(String, String), MatchFieldBinding>,
 ) -> Result<MatchCtePlan, AppError> {
+    if validated.requires_variable_path() {
+        return build_variable_path_ax_nodes_cte(ctx, validated, field_bindings);
+    }
     if !ctx.has_knowledge_recall
         && let Some(mapped) = try_build_mapped_or_hybrid_match_cte(ctx, validated, field_bindings)?
     {
@@ -592,6 +695,8 @@ fn try_build_mapped_or_hybrid_match_cte(
         referenced_edge_types: jstate.ref_edges,
         referenced_relations: jstate.ref_rels,
         federated_live_sources: fed_sources,
+        has_recursive_cte: false,
+        duckpgq_eligible: false,
     }))
 }
 
@@ -1064,7 +1169,472 @@ fn build_ax_nodes_match_cte(
         referenced_edge_types: ref_edges,
         referenced_relations: vec![String::from("ax.nodes"), String::from("ax.links")],
         federated_live_sources: Vec::new(),
+        has_recursive_cte: false,
+        duckpgq_eligible: false,
     })
+}
+
+fn build_governed_wildcard_ax_links_subquery(
+    schema_doc: &SchemaDoc,
+    policy: Option<&PolicyContext>,
+) -> String {
+    let Some(pol) = policy.filter(|p| !p.bypass_row_policies) else {
+        return String::from("ax.links");
+    };
+    let mut branches = Vec::with_capacity(schema_doc.edge_types.len());
+    let mut any_edge_policy = false;
+    for et in &schema_doc.edge_types {
+        let lt_lit = et.name.replace('\'', "''");
+        let pred = lookup_edge_policy(pol, &et.name)
+            .and_then(|ep| ep.duckdb_row_filter.as_deref())
+            .map(str::trim)
+            .filter(|f| !f.is_empty());
+        match pred {
+            Some(filter) => {
+                any_edge_policy = true;
+                branches.push(format!("(\"link_type\" = '{lt_lit}' AND ({filter}))"));
+            }
+            None => {
+                branches.push(format!("(\"link_type\" = '{lt_lit}')"));
+            }
+        }
+    }
+    if branches.is_empty() || !any_edge_policy {
+        return String::from("ax.links");
+    }
+    format!("(SELECT * FROM ax.links WHERE {})", branches.join(" OR "))
+}
+
+struct VariablePathSqlParts {
+    links_rel: String,
+    edge_type_filter: String,
+    src_fk: &'static str,
+    dst_fk: &'static str,
+    start_type: String,
+    end_type: String,
+}
+
+fn build_var_path_recursive_sql(hop: &ValidatedMatchHop, parts: &VariablePathSqlParts) -> String {
+    let base_branch = if hop.min_hops == 0 {
+        format!(
+            "SELECT \"__start\".\"id\" AS \"start_id\", \"__start\".\"id\" AS \"end_id\", \
+             0 AS \"hop_depth\", \
+             CONCAT('/', CAST(\"__start\".\"id\" AS VARCHAR), '/') AS \"visited_path\" \
+             FROM ax.nodes AS \"__start\" \
+             WHERE \"__start\".\"type_name\" = '{}'",
+            parts.start_type
+        )
+    } else {
+        format!(
+            "SELECT \"__start\".\"id\" AS \"start_id\", \"__e\".\"{}\" AS \"end_id\", \
+             1 AS \"hop_depth\", \
+             CONCAT('/', CAST(\"__start\".\"id\" AS VARCHAR), '/', CAST(\"__e\".\"{}\" AS VARCHAR), '/') AS \"visited_path\" \
+             FROM ax.nodes AS \"__start\" \
+             INNER JOIN {} AS \"__e\" ON \"__e\".\"{}\" = \"__start\".\"id\"{} \
+             INNER JOIN ax.nodes AS \"__mid_n\" ON \"__mid_n\".\"id\" = \"__e\".\"{}\" \
+             WHERE \"__start\".\"type_name\" = '{}'",
+            parts.dst_fk,
+            parts.dst_fk,
+            parts.links_rel,
+            parts.src_fk,
+            parts.edge_type_filter,
+            parts.dst_fk,
+            parts.start_type,
+        )
+    };
+    let start_depth = u32::from(hop.min_hops != 0);
+    if hop.max_hops <= start_depth {
+        return base_branch;
+    }
+    format!(
+        "{base_branch} UNION ALL \
+         SELECT \"__p\".\"start_id\", \"__e\".\"{}\" AS \"end_id\", \
+         \"__p\".\"hop_depth\" + 1 AS \"hop_depth\", \
+         CONCAT(\"__p\".\"visited_path\", CAST(\"__e\".\"{}\" AS VARCHAR), '/') AS \"visited_path\" \
+         FROM \"__axql_path\" AS \"__p\" \
+         INNER JOIN {} AS \"__e\" ON \"__e\".\"{}\" = \"__p\".\"end_id\"{} \
+         INNER JOIN ax.nodes AS \"__mid_n\" ON \"__mid_n\".\"id\" = \"__e\".\"{}\" \
+         WHERE \"__p\".\"hop_depth\" < {} \
+         AND STRPOS(\"__p\".\"visited_path\", CONCAT('/', CAST(\"__e\".\"{}\" AS VARCHAR), '/')) = 0",
+        parts.dst_fk,
+        parts.dst_fk,
+        parts.links_rel,
+        parts.src_fk,
+        parts.edge_type_filter,
+        parts.dst_fk,
+        hop.max_hops,
+        parts.dst_fk,
+    )
+}
+
+fn build_variable_path_ax_nodes_cte(
+    ctx: MatchBuildCtx<'_>,
+    validated: &ValidatedMatchPath,
+    field_bindings: &BTreeMap<(String, String), MatchFieldBinding>,
+) -> Result<MatchCtePlan, AppError> {
+    if validated.edges.len() != 1 {
+        return Err(bad_axql(
+            "SQL_REJECTED",
+            "variable-length or ANY SHORTEST MATCH requires a single edge traversal pattern",
+        ));
+    }
+    let Some(hop) = validated.edges.first() else {
+        return Err(bad_axql(
+            "JOIN_PATH_UNGROUNDED",
+            "missing hop in variable-length MATCH",
+        ));
+    };
+    let (Some((left_alias, left_spec)), Some((right_alias, right_spec))) = (
+        validated.vertices.get(hop.left_vertex_idx),
+        validated.vertices.get(hop.right_vertex_idx),
+    ) else {
+        return Err(bad_axql(
+            "JOIN_PATH_UNGROUNDED",
+            "missing endpoints in variable-length MATCH",
+        ));
+    };
+    let (src_fk, dst_fk) = match hop.direction {
+        LinkDirection::Out => ("src_node_id", "dst_node_id"),
+        LinkDirection::In => ("dst_node_id", "src_node_id"),
+    };
+    let parts = VariablePathSqlParts {
+        links_rel: if hop.edge_type_wildcard {
+            build_governed_wildcard_ax_links_subquery(ctx.schema_doc, ctx.policy)
+        } else {
+            build_governed_ax_links_subquery(&hop.edge_spec.name, ctx.policy)
+        },
+        edge_type_filter: if hop.edge_type_wildcard {
+            String::new()
+        } else {
+            format!(
+                " AND \"__e\".\"link_type\" = '{}'",
+                hop.edge_spec.name.replace('\'', "''")
+            )
+        },
+        src_fk,
+        dst_fk,
+        start_type: left_spec.name.replace('\'', "''"),
+        end_type: right_spec.name.replace('\'', "''"),
+    };
+    assemble_var_path_plan(&VarPathAssembleCtx {
+        ctx,
+        validated,
+        hop,
+        left_alias,
+        left_type: &left_spec.name,
+        right_alias,
+        right_type: &right_spec.name,
+        field_bindings,
+        parts: &parts,
+    })
+}
+
+struct VarPathAssembleCtx<'a> {
+    ctx: MatchBuildCtx<'a>,
+    validated: &'a ValidatedMatchPath,
+    hop: &'a ValidatedMatchHop,
+    left_alias: &'a str,
+    left_type: &'a str,
+    right_alias: &'a str,
+    right_type: &'a str,
+    field_bindings: &'a BTreeMap<(String, String), MatchFieldBinding>,
+    parts: &'a VariablePathSqlParts,
+}
+
+fn assemble_var_path_plan(v: &VarPathAssembleCtx<'_>) -> Result<MatchCtePlan, AppError> {
+    let path_sql = build_var_path_recursive_sql(v.hop, v.parts);
+    let l_idx = v.hop.left_vertex_idx;
+    let r_idx = v.hop.right_vertex_idx;
+    let mut select_cols = vec![
+        format!(
+            "\"__v{l_idx}\".\"id\" AS \"{}____entity_id\"",
+            escape_ident(v.left_alias)
+        ),
+        format!(
+            "\"__v{r_idx}\".\"id\" AS \"{}____entity_id\"",
+            escape_ident(v.right_alias)
+        ),
+    ];
+    append_ax_nodes_field_projections(v.ctx, v.validated, v.field_bindings, &mut select_cols);
+    if v.ctx.output_mode == MatchOutputMode::Graph {
+        append_ax_nodes_graph_projections(v.validated, &mut select_cols);
+    }
+    let qualify_sql = if v.validated.shortest_path {
+        format!(
+            " QUALIFY ROW_NUMBER() OVER (PARTITION BY \"__v{l_idx}\".\"id\", \"__v{r_idx}\".\"id\" \
+             ORDER BY \"__p\".\"hop_depth\" ASC) = 1"
+        )
+    } else {
+        String::new()
+    };
+    let base_sql = format!(
+        "SELECT {} FROM \"__axql_path\" AS \"__p\" \
+         INNER JOIN ax.nodes AS \"__v{l_idx}\" ON \"__v{l_idx}\".\"id\" = \"__p\".\"start_id\" \
+         INNER JOIN ax.nodes AS \"__v{r_idx}\" ON \"__v{r_idx}\".\"id\" = \"__p\".\"end_id\" \
+         WHERE \"__v{l_idx}\".\"type_name\" = '{}' \
+         AND \"__v{r_idx}\".\"type_name\" = '{}' \
+         AND \"__p\".\"hop_depth\" BETWEEN {} AND {}{qualify_sql}",
+        select_cols.join(", "),
+        v.parts.start_type,
+        v.parts.end_type,
+        v.hop.min_hops,
+        v.hop.max_hops,
+    );
+
+    let mut ref_nodes = Vec::new();
+    push_unique(&mut ref_nodes, v.left_type);
+    push_unique(&mut ref_nodes, v.right_type);
+    let ref_edges = if v.hop.edge_type_wildcard {
+        v.ctx
+            .schema_doc
+            .edge_types
+            .iter()
+            .map(|e| e.name.clone())
+            .collect()
+    } else {
+        vec![v.hop.edge_spec.name.clone()]
+    };
+
+    Ok(MatchCtePlan {
+        ctes: vec![
+            parse_cte("__axql_path", &path_sql)?,
+            parse_cte("__axql_base", &base_sql)?,
+        ],
+        referenced_node_types: ref_nodes,
+        referenced_edge_types: ref_edges,
+        referenced_relations: vec![String::from("ax.nodes"), String::from("ax.links")],
+        federated_live_sources: Vec::new(),
+        has_recursive_cte: true,
+        duckpgq_eligible: v.hop.edge_alias.is_none()
+            && (v.hop.max_hops >= 2 || v.validated.shortest_path),
+    })
+}
+
+struct DuckpgqProj {
+    nodes: Vec<String>,
+    graph_table: Vec<String>,
+    base_select: Vec<String>,
+}
+
+fn collect_duckpgq_projections(
+    ctx: MatchBuildCtx<'_>,
+    left_alias: &str,
+    left_spec: &NodeTypeSpec,
+    right_alias: &str,
+    right_spec: &NodeTypeSpec,
+    field_bindings: &BTreeMap<(String, String), MatchFieldBinding>,
+) -> DuckpgqProj {
+    let mut cols = DuckpgqProj {
+        nodes: vec![
+            String::from("\"__n\".\"id\""),
+            String::from("\"__n\".\"type_name\""),
+            String::from("\"__n\".\"node_key\""),
+            String::from("\"__n\".\"title\""),
+        ],
+        graph_table: vec![
+            String::from("\"__v0\".\"type_name\" AS \"__v0_type\""),
+            String::from("\"__v1\".\"type_name\" AS \"__v1_type\""),
+            format!(
+                "\"__v0\".\"id\" AS \"{}____entity_id\"",
+                escape_ident(left_alias)
+            ),
+            format!(
+                "\"__v1\".\"id\" AS \"{}____entity_id\"",
+                escape_ident(right_alias)
+            ),
+        ],
+        base_select: vec![
+            format!("\"__gt\".\"{}____entity_id\"", escape_ident(left_alias)),
+            format!("\"__gt\".\"{}____entity_id\"", escape_ident(right_alias)),
+        ],
+    };
+    for ((alias, field_key), binding) in field_bindings {
+        let esc_alias = escape_ident(alias);
+        let esc_field = escape_ident(field_key);
+        let stage_col = format!("__vcol_{esc_alias}__{esc_field}");
+        let out_col = format!("{esc_alias}__{esc_field}");
+        let (v_var, v_spec) = if alias == left_alias {
+            ("__v0", left_spec)
+        } else if alias == right_alias {
+            ("__v1", right_spec)
+        } else {
+            continue;
+        };
+        let raw_expr = match binding {
+            MatchFieldBinding::NodeBuiltin(b) => format!("\"__n\".\"{}\"", escape_ident(b)),
+            MatchFieldBinding::NodeProperty(prop_spec) => ax_node_property_sql(
+                "__n",
+                &v_spec.name,
+                prop_spec,
+                ctx.policy,
+                ctx.reveal_pii,
+                ctx.has_pii_raw_read,
+            ),
+            _ => continue,
+        };
+        let vt = v_spec.name.replace('\'', "''");
+        cols.nodes.push(format!(
+            "CASE WHEN \"__n\".\"type_name\" = '{vt}' THEN {raw_expr} ELSE NULL END AS \"{stage_col}\""
+        ));
+        cols.graph_table
+            .push(format!("\"{v_var}\".\"{stage_col}\" AS \"{out_col}\""));
+        cols.base_select.push(format!("\"__gt\".\"{out_col}\""));
+    }
+    if ctx.output_mode == MatchOutputMode::Graph {
+        append_duckpgq_graph_cols(
+            left_alias,
+            right_alias,
+            &mut cols.graph_table,
+            &mut cols.base_select,
+        );
+    }
+    cols
+}
+
+/// Builds raw `ax.nodes`/`ax.links` staging queries and `GRAPH_TABLE` query parts for `DuckPGQ` CSR execution.
+///
+/// The caller must pass `guarded_nodes_sql` and `guarded_edges_sql` through `sql_guard` before
+/// materializing `__axpgq_nodes` and `__axpgq_edges`.
+///
+/// # Errors
+/// Returns `AppError::BadRequest` if the validated path is not a single-edge CSR pattern.
+pub fn build_duckpgq_csr_plan(
+    ctx: MatchBuildCtx<'_>,
+    validated: &ValidatedMatchPath,
+    field_bindings: &BTreeMap<(String, String), MatchFieldBinding>,
+    outer_ctes_after_base: &[Cte],
+    outer_select_sql: &str,
+) -> Result<DuckpgqCsrPlan, AppError> {
+    if validated.edges.len() != 1 {
+        return Err(bad_axql(
+            "SQL_REJECTED",
+            "DuckPGQ CSR plan requires a single variable-length or shortest-path edge",
+        ));
+    }
+    let Some(hop) = validated.edges.first() else {
+        return Err(bad_axql(
+            "JOIN_PATH_UNGROUNDED",
+            "missing hop for DuckPGQ CSR",
+        ));
+    };
+    let (Some((left_alias, left_spec)), Some((right_alias, right_spec))) = (
+        validated.vertices.get(hop.left_vertex_idx),
+        validated.vertices.get(hop.right_vertex_idx),
+    ) else {
+        return Err(bad_axql(
+            "JOIN_PATH_UNGROUNDED",
+            "missing endpoints for DuckPGQ CSR",
+        ));
+    };
+
+    let cols = collect_duckpgq_projections(
+        ctx,
+        left_alias,
+        left_spec,
+        right_alias,
+        right_spec,
+        field_bindings,
+    );
+    let guarded_nodes_sql = format!("SELECT {} FROM ax.nodes AS \"__n\"", cols.nodes.join(", "));
+    let edge_filter = if hop.edge_type_wildcard {
+        build_governed_wildcard_ax_links_subquery(ctx.schema_doc, ctx.policy)
+    } else {
+        build_governed_ax_links_subquery(&hop.edge_spec.name, ctx.policy)
+    };
+    let edge_type_pred = if hop.edge_type_wildcard {
+        String::new()
+    } else {
+        format!(
+            " WHERE \"__e\".\"link_type\" = '{}'",
+            hop.edge_spec.name.replace('\'', "''")
+        )
+    };
+    let guarded_edges_sql = format!(
+        "SELECT \"__e\".\"id\", \"__e\".\"src_node_id\", \"__e\".\"dst_node_id\", \
+         \"__e\".\"link_type\", \"__e\".\"weight\" \
+         FROM {edge_filter} AS \"__e\"{edge_type_pred}"
+    );
+    let create_pg_sql = String::from(
+        "CREATE OR REPLACE PROPERTY GRAPH \"__axpgq_graph\" \
+         VERTEX TABLES (\"__axpgq_nodes\") \
+         EDGE TABLES (\"__axpgq_edges\" SOURCE KEY (\"src_node_id\") REFERENCES \"__axpgq_nodes\" (\"id\") \
+         DESTINATION KEY (\"dst_node_id\") REFERENCES \"__axpgq_nodes\" (\"id\"))",
+    );
+    let shortest_kw = if validated.shortest_path {
+        "ANY SHORTEST "
+    } else {
+        ""
+    };
+    let quant = format!("{{{},{}}}", hop.min_hops, hop.max_hops);
+    let edge_pat = match hop.direction {
+        LinkDirection::Out => format!("-[\"__e\":\"__axpgq_edges\"]{quant}->"),
+        LinkDirection::In => format!("<-[\"__e\":\"__axpgq_edges\"]{quant}-"),
+    };
+    let base_cte_sql = format!(
+        "\"__axql_base\" AS (\
+         SELECT {} FROM GRAPH_TABLE (\"__axpgq_graph\" \
+         MATCH {shortest_kw}(\"__v0\":\"__axpgq_nodes\"){edge_pat}(\"__v1\":\"__axpgq_nodes\") \
+         COLUMNS ({})) AS \"__gt\" \
+         WHERE \"__gt\".\"__v0_type\" = '{}' AND \"__gt\".\"__v1_type\" = '{}')",
+        cols.base_select.join(", "),
+        cols.graph_table.join(", "),
+        left_spec.name.replace('\'', "''"),
+        right_spec.name.replace('\'', "''"),
+    );
+
+    let mut cte_parts = vec![base_cte_sql.clone()];
+    for cte in outer_ctes_after_base {
+        if cte.alias.name.value != "__axql_path" && cte.alias.name.value != "__axql_base" {
+            cte_parts.push(cte.to_string());
+        }
+    }
+    let query_sql = format!("WITH {} {outer_select_sql}", cte_parts.join(", "));
+    let cleanup_sqls = vec![
+        String::from("DROP PROPERTY GRAPH IF EXISTS \"__axpgq_graph\""),
+        String::from("DROP TABLE IF EXISTS \"__axpgq_edges\""),
+        String::from("DROP TABLE IF EXISTS \"__axpgq_nodes\""),
+    ];
+
+    Ok(DuckpgqCsrPlan {
+        guarded_nodes_sql,
+        guarded_edges_sql,
+        create_pg_sql,
+        base_cte_sql,
+        query_sql,
+        cleanup_sqls,
+    })
+}
+
+fn append_duckpgq_graph_cols(
+    left_alias: &str,
+    right_alias: &str,
+    gt_cols: &mut Vec<String>,
+    base_cols: &mut Vec<String>,
+) {
+    for (v_idx, (v_var, v_alias)) in [("__v0", left_alias), ("__v1", right_alias)]
+        .into_iter()
+        .enumerate()
+    {
+        let alias_lit = v_alias.replace('\'', "''");
+        for col in ["id", "type_name", "node_key", "title"] {
+            let out = format!("__graph_v{v_idx}__{col}");
+            gt_cols.push(format!(
+                "CAST(\"{v_var}\".\"{col}\" AS VARCHAR) AS \"{out}\""
+            ));
+            base_cols.push(format!("\"__gt\".\"{out}\""));
+        }
+        let alias_out = format!("__graph_v{v_idx}__alias");
+        base_cols.push(format!("'{alias_lit}' AS \"{alias_out}\""));
+    }
+    gt_cols.push(String::from(
+        "CAST(\"__v0\".\"id\" AS VARCHAR) AS \"__graph_e0__source\"",
+    ));
+    gt_cols.push(String::from(
+        "CAST(\"__v1\".\"id\" AS VARCHAR) AS \"__graph_e0__target\"",
+    ));
+    base_cols.push(String::from("\"__gt\".\"__graph_e0__source\""));
+    base_cols.push(String::from("\"__gt\".\"__graph_e0__target\""));
+    base_cols.push(String::from("'PATH' AS \"__graph_e0__link_type\""));
 }
 
 fn append_ax_nodes_field_projections(

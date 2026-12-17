@@ -9,6 +9,7 @@ use axpoint_analytics::{
     GroundedHybridSynthesis, HybridGroundingInput, filter_noise_recall_candidates,
     sanitize_and_ground_doc_answer, sanitize_and_ground_hybrid_answer,
 };
+use axpoint_db::analytics_repo::BitemporalRecallQuery;
 use axpoint_db::{DocRecallScope, DocumentIngestPayload, ParaIngestInput};
 use axpoint_domain::agent::EndpointSpec;
 use axpoint_domain::analytics::{
@@ -27,7 +28,7 @@ use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use tracing::warn;
 use uuid::Uuid;
@@ -329,6 +330,13 @@ pub(crate) async fn ingest_text_with_deps(
         })
         .await?;
 
+    if let Err(err) = store
+        .close_superseded_hg_edges_for_doc(tenant_id, commit_res.doc_id, &title_clone)
+        .await
+    {
+        tracing::warn!(tenant_id = %tenant_id, doc_id = %commit_res.doc_id, error = %err, "post-ingest close_superseded_hg_edges_for_doc failed");
+    }
+
     if let Err(err) = axpoint_domain::ports::GraphStorePort::resolve_entity_links(
         store,
         tenant_id,
@@ -428,7 +436,16 @@ pub(crate) async fn recall_knowledge_hits(
     doc_title_prefix: Option<&str>,
 ) -> Result<(Vec<FusedHit>, Vec<String>), AppError> {
     let doc_scope = build_doc_recall_scope(&[], doc_title_prefix);
-    recall_knowledge_hits_for_user(state, tenant_id, None, query, top_k, doc_scope.as_ref()).await
+    recall_knowledge_hits_for_user(
+        state,
+        tenant_id,
+        None,
+        query,
+        top_k,
+        doc_scope.as_ref(),
+        None,
+    )
+    .await
 }
 
 async fn recall_knowledge_hits_for_user(
@@ -438,6 +455,7 @@ async fn recall_knowledge_hits_for_user(
     query: &str,
     top_k: usize,
     doc_scope: Option<&DocRecallScope>,
+    as_of: Option<DateTime<Utc>>,
 ) -> Result<(Vec<FusedHit>, Vec<String>), AppError> {
     let trimmed = query.trim();
     if trimmed.is_empty() || top_k == 0 {
@@ -456,38 +474,41 @@ async fn recall_knowledge_hits_for_user(
     let seeds = seed_entities.unwrap_or_default();
 
     let recall_started = Instant::now();
-    let (base_res, ent_res, hop_res) = tokio::join!(
-        state
-            .store
-            .recall_with_scope(tenant_id, trimmed, Some(&q_vec), 12, doc_scope),
-        state
-            .store
-            .recall_entity_link_scoped(tenant_id, &seeds, 10, doc_scope),
-        state
-            .store
-            .recall_multi_hop_scoped(tenant_id, &seeds, 10, doc_scope),
-    );
-    metrics::histogram!("axpoint_recall_channel_seconds", "channel" => "parallel")
+    let all_candidates = state
+        .store
+        .recall_bitemporal_with_scope(
+            tenant_id,
+            BitemporalRecallQuery {
+                query_text: trimmed,
+                query_embedding: Some(&q_vec),
+                seed_entities: &seeds,
+                limit_per_channel: 12,
+                doc_scope,
+                as_of,
+            },
+        )
+        .await?;
+    metrics::histogram!("axpoint_recall_channel_seconds", "channel" => "6way_bitemporal_ppr")
         .record(recall_started.elapsed().as_secs_f64());
 
-    let mut non_ctx: Vec<_> = base_res?
+    let (ctx_candidates, non_ctx): (Vec<_>, Vec<_>) = all_candidates
         .into_iter()
-        .filter(|c| c.channel != RecallChannel::Context)
-        .collect();
-    non_ctx.extend(ent_res?);
-    non_ctx.extend(hop_res?);
-
+        .partition(|c| c.channel == RecallChannel::Context);
     let mut filtered = filter_noise_recall_candidates(trimmed, non_ctx);
     if !filtered.is_empty() {
-        let seed_para_ids: Vec<Uuid> = filtered.iter().take(4).map(|c| c.para_id).collect();
-        let extra_ctx = state
-            .store
-            .recall_context_scoped(tenant_id, &seed_para_ids, 6, doc_scope)
-            .await?;
-        filtered.extend(extra_ctx);
+        filtered.extend(ctx_candidates);
     }
 
-    let hits = rrf_fuse(filtered, top_k);
+    let fused = rrf_fuse(filtered, top_k.max(12));
+    let hits = axpoint_agent::rerank_fused_hits(
+        &state.llm_router,
+        tenant_id,
+        caller_user_id,
+        trimmed,
+        fused,
+        top_k,
+    )
+    .await;
     Ok((hits, seeds))
 }
 
@@ -497,6 +518,7 @@ async fn run_doc_rag_pipeline(
     query: &str,
     top_k: usize,
     doc_scope: Option<&DocRecallScope>,
+    as_of: Option<DateTime<Utc>>,
 ) -> Result<DocRagOutcome, AppError> {
     let tenant_id = &principal.tenant_id;
     let has_pii_raw = principal.has(Permission::PiiRawRead);
@@ -507,6 +529,7 @@ async fn run_doc_rag_pipeline(
         query,
         top_k,
         doc_scope,
+        as_of,
     )
     .await?;
     mask_recalled_hits(state, tenant_id, &mut hits, has_pii_raw).await?;
@@ -739,8 +762,15 @@ async fn handle_doc_chat_query(
 ) -> Result<ChatQueryResponse, AppError> {
     let tenant_id = &principal.tenant_id;
     let doc_scope = build_doc_scope_from_chat_scope(applied_scope.as_ref());
-    let doc =
-        run_doc_rag_pipeline(state, principal, &req.query, req.top_k, doc_scope.as_ref()).await?;
+    let doc = run_doc_rag_pipeline(
+        state,
+        principal,
+        &req.query,
+        req.top_k,
+        doc_scope.as_ref(),
+        req.as_of,
+    )
+    .await?;
     let session_id = req.session_id.unwrap_or_else(Uuid::new_v4);
     let turn = state
         .store
@@ -881,7 +911,8 @@ async fn handle_hybrid_chat_query(
             principal,
             &inp.req.query,
             inp.req.top_k,
-            doc_scope.as_ref()
+            doc_scope.as_ref(),
+            inp.req.as_of,
         ),
         execute_ask_for_principal_with_ip(
             state,

@@ -6,9 +6,9 @@ use axpoint_domain::studio::LinkDirection;
 
 use crate::axql::parser::{
     DEFAULT_MATCH_KNOWLEDGE_TOP_K, DesugarState, FN_MATCH_KNOWLEDGE, KnowledgeCallSpec,
-    KnowledgeQueryArg, MAX_MATCH_KNOWLEDGE_TOP_K, MatchHopPat, MatchNodePat, MatchPathSpec,
-    bad_axql, desugar_axql_tokens, extract_balanced_parens, is_ident_continue, is_ident_start,
-    is_valid_ident, skip_ws,
+    KnowledgeQueryArg, MAX_MATCH_KNOWLEDGE_TOP_K, MAX_MATCH_VAR_HOPS, MatchHopPat, MatchNodePat,
+    MatchPathSpec, bad_axql, desugar_axql_tokens, extract_balanced_parens, is_ident_continue,
+    is_ident_start, is_valid_ident, skip_ws,
 };
 
 pub(crate) fn parse_match_chain(
@@ -89,6 +89,7 @@ pub(crate) fn parse_match_chain(
             nodes,
             hops,
             hop_endpoints,
+            shortest_path: false,
         },
         cursor,
     ))
@@ -257,12 +258,58 @@ fn parse_match_hop(chars: &[char], start: usize) -> Result<(MatchHopPat, usize),
         (LinkDirection::Out, tail_pos.saturating_add(2))
     };
 
-    let Some((raw_edge_alias, raw_edge_type)) = inside.split_once(':') else {
+    let (edge_alias, edge_type, min_hops, max_hops) = parse_match_hop_spec(inside.trim())?;
+
+    Ok((
+        MatchHopPat {
+            edge_alias,
+            edge_type,
+            direction,
+            min_hops,
+            max_hops,
+        },
+        after_tail,
+    ))
+}
+
+fn parse_match_hop_spec(
+    inside: &str,
+) -> Result<(Option<String>, Option<String>, u32, u32), AppError> {
+    let (body_part, min_hops, max_hops) = if let Some(star_pos) = inside.find('*') {
+        let lhs = inside.get(..star_pos).unwrap_or("").trim();
+        let rhs = inside
+            .get(star_pos.saturating_add(1)..)
+            .unwrap_or("")
+            .trim();
+        let (min_h, max_h) = parse_hop_quantifier(rhs)?;
+        (lhs, min_h, max_h)
+    } else {
+        (inside, 1, 1)
+    };
+
+    if body_part.is_empty() {
+        if min_hops == 1 && max_hops == 1 {
+            return Err(bad_axql(
+                "JOIN_PATH_UNGROUNDED",
+                "MATCH hop must declare an ontology edge type '[:EDGE]' or variable quantifier '[*1..k]'",
+            ));
+        }
+        return Ok((None, None, min_hops, max_hops));
+    }
+
+    let Some((raw_edge_alias, raw_edge_type)) = body_part.split_once(':') else {
+        if min_hops != 1 || max_hops != 1 {
+            let alias = body_part.trim();
+            if is_valid_ident(alias) {
+                return Ok((Some(String::from(alias)), None, min_hops, max_hops));
+            }
+        }
         return Err(bad_axql(
             "JOIN_PATH_UNGROUNDED",
             format!("MATCH edge '[{inside}]' must declare an ontology edge type '[:EDGE]'"),
         ));
     };
+
     let clean_alias = raw_edge_alias.trim();
     let edge_alias = if clean_alias.is_empty() {
         None
@@ -280,13 +327,53 @@ fn parse_match_hop(chars: &[char], start: usize) -> Result<(MatchHopPat, usize),
     }
 
     Ok((
-        MatchHopPat {
-            edge_alias,
-            edge_type: String::from(edge_type),
-            direction,
-        },
-        after_tail,
+        edge_alias,
+        Some(String::from(edge_type)),
+        min_hops,
+        max_hops,
     ))
+}
+
+fn parse_hop_quantifier(raw: &str) -> Result<(u32, u32), AppError> {
+    if raw.is_empty() {
+        return Ok((1, 6));
+    }
+    if let Some((min_s, max_s)) = raw.split_once("..") {
+        let min_h: u32 = if min_s.trim().is_empty() {
+            1
+        } else {
+            min_s.trim().parse().map_err(|_| {
+                bad_axql("SQL_REJECTED", format!("invalid min hop count in '*{raw}'"))
+            })?
+        };
+        let max_h: u32 = if max_s.trim().is_empty() {
+            MAX_MATCH_VAR_HOPS
+        } else {
+            max_s.trim().parse().map_err(|_| {
+                bad_axql("SQL_REJECTED", format!("invalid max hop count in '*{raw}'"))
+            })?
+        };
+        if min_h == 0 || min_h > max_h || max_h > MAX_MATCH_VAR_HOPS {
+            return Err(bad_axql(
+                "LIMIT_OUT_OF_RANGE",
+                format!(
+                    "variable-length MATCH hop range '*{raw}' must satisfy 1 <= min <= max <= {MAX_MATCH_VAR_HOPS}"
+                ),
+            ));
+        }
+        return Ok((min_h, max_h));
+    }
+
+    let exact: u32 = raw
+        .parse()
+        .map_err(|_| bad_axql("SQL_REJECTED", format!("invalid hop quantifier '*{raw}'")))?;
+    if exact == 0 || exact > MAX_MATCH_VAR_HOPS {
+        return Err(bad_axql(
+            "LIMIT_OUT_OF_RANGE",
+            format!("MATCH hop quantifier '*{raw}' must be in 1..={MAX_MATCH_VAR_HOPS}"),
+        ));
+    }
+    Ok((exact, exact))
 }
 
 pub(crate) fn desugar_by_entity_fn(

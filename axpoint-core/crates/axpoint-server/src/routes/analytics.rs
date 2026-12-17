@@ -19,8 +19,9 @@ use axpoint_domain::analytics::{
     AskFeedbackRequest, AskIntent, AskRequest, AskResponse, AskTurnRecord, AxqlCompilePlan,
     AxqlQueryRequest, AxqlQueryResponse, CatalogDatasetNode, CreateMetricRequest,
     CreateSavedQueryRequest, CreateTransformDraftRequest, ExplainResult, FewShotTurn,
-    GroundingEvalRunRecord, GroundingEvalRunResponse, LiveConnectionNode, MetricDef, MetricQuery,
-    MetricQueryResult, MultiMetricQuery, NewAskTurnInput, NewQueryHistoryEntry, NewScoreModelInput,
+    ForecastRunRecord, ForecastRunRequest, ForecastRunResponse, GroundingEvalRunRecord,
+    GroundingEvalRunResponse, LiveConnectionNode, MetricDef, MetricQuery, MetricQueryResult,
+    MultiMetricQuery, NewAskTurnInput, NewQueryHistoryEntry, NewScoreModelInput,
     NewTransformDraftInput, PivotResult, PivotSpec, PlatformViewNode, PromoteScoreModelResponse,
     QueryColumn, QueryHistoryEntry, QueryHistoryKind, QueryHistoryListQuery, QueryHistoryStatus,
     QueryRequest, QueryResult, RunSavedQueryRequest, SavedQuery, SavedQueryKind,
@@ -31,13 +32,15 @@ use axpoint_domain::axhub::{
     CreateDatasetRequest, Dataset, DatasetListQuery, DatasetStatus, PaginatedList, SchemaPolicy,
 };
 use axpoint_domain::enums::{
-    AuditAction, DataType, EndpointKind, Environment, Permission, PiiCategory, SourceKind, SyncMode,
+    AuditAction, DataType, EndpointKind, Environment, ForecastModelKind, Permission, PiiCategory,
+    SourceKind, SyncMode,
 };
 use axpoint_domain::guard::GrantResourceKind;
 use axpoint_domain::platform::AuditRecord;
 use axpoint_domain::ports::{
     AgentRepository as _, AnalyticsQueryPort, AnalyticsRepository as _, ConnectionRepository as _,
-    DatasetRepository as _, FlowRepository as _, GuardRepository as _, StudioRepository as _,
+    DatasetRepository as _, FlowRepository as _, GuardRepository as _, SidecarPort,
+    StudioRepository as _,
 };
 use axpoint_domain::studio::SchemaDoc;
 use axpoint_domain::{AppError, ChatQueryScope};
@@ -135,6 +138,8 @@ pub(crate) fn router() -> Router<AppState> {
             "/analytics/score-models/{id}/promote",
             post(promote_score_model_handler),
         )
+        .route("/analytics/forecast/run", post(run_forecast_handler))
+        .route("/analytics/forecast/runs", get(list_forecast_runs_handler))
 }
 
 /// Loads all active datasets, column metadata, and live-query connection specs for `tenant_id`.
@@ -2794,6 +2799,7 @@ async fn compile_axql_artifact_for_caller(
     caller: &CallerCtx<'_>,
     req: &AxqlQueryRequest,
     catalog: &TenantCatalog,
+    duckpgq_available: bool,
 ) -> Result<(axpoint_analytics::CompiledAxqlArtifact, bool), AppError> {
     Box::pin(async move {
         let (parsed, knowledge_calls) = axpoint_analytics::extract_axql_knowledge_requests(req)?;
@@ -2828,15 +2834,16 @@ async fn compile_axql_artifact_for_caller(
         )
         .await?;
         let raw_pii = policy.reveal_pii_authorized;
-        let first_artifact = axpoint_analytics::compile_parsed_axql(
-            &parsed,
-            req,
-            &schema_doc,
-            &effective_catalog,
-            Some(&policy),
-            caller.has_pii_raw || raw_pii,
-            &knowledge_map,
-        )?;
+        let compile_env = axpoint_analytics::AxqlCompileEnv {
+            schema_doc: &schema_doc,
+            catalog: &effective_catalog,
+            policy: Some(&policy),
+            has_pii_raw_read: caller.has_pii_raw || raw_pii,
+            knowledge_results: &knowledge_map,
+            options: axpoint_analytics::CompileAxqlOptions { duckpgq_available },
+        };
+        let first_artifact =
+            axpoint_analytics::compile_parsed_axql_with_options(&parsed, req, compile_env)?;
         let is_builder_token = caller
             .auth
             .is_some_and(|p| p.token_profile == axpoint_domain::enums::TokenProfile::Builder);
@@ -2848,15 +2855,7 @@ async fn compile_axql_artifact_for_caller(
                 max_rows: Some(500),
                 ..req.clone()
             };
-            axpoint_analytics::compile_parsed_axql(
-                &parsed,
-                &capped_req,
-                &schema_doc,
-                &effective_catalog,
-                Some(&policy),
-                caller.has_pii_raw || raw_pii,
-                &knowledge_map,
-            )?
+            axpoint_analytics::compile_parsed_axql_with_options(&parsed, &capped_req, compile_env)?
         } else {
             first_artifact
         };
@@ -2872,7 +2871,9 @@ async fn compile_axql_with_caller(
 ) -> Result<AxqlCompilePlan, AppError> {
     let (catalog, _, _, _) =
         load_tenant_catalog_and_live(state, caller.tenant_id, caller.has_live).await?;
-    let (artifact, _) = compile_axql_artifact_for_caller(state, &caller, &req, &catalog).await?;
+    let duckpgq_available = axpoint_analytics::probe_duckpgq_available();
+    let (artifact, _) =
+        compile_axql_artifact_for_caller(state, &caller, &req, &catalog, duckpgq_available).await?;
     Ok(artifact.plan)
 }
 
@@ -2884,10 +2885,12 @@ async fn execute_axql_with_telemetry(
     let started = Instant::now();
     let (session, catalog) =
         acquire_tenant_session(state, caller.tenant_id, caller.has_live).await?;
+    let duckpgq_available = session.duckpgq_available();
 
     let outcome = async {
         let (artifact, raw_pii) =
-            compile_axql_artifact_for_caller(state, &caller, &req, &catalog).await?;
+            compile_axql_artifact_for_caller(state, &caller, &req, &catalog, duckpgq_available)
+                .await?;
         let resp = axpoint_analytics::execute_compiled_axql(
             &session,
             artifact,
@@ -3144,8 +3147,7 @@ impl AnalyticsQueryPort for AppState {
         tenant_id: &str,
         req: &axpoint_domain::analytics::SidecarScoreEvaluateRequest,
     ) -> Result<axpoint_domain::analytics::SidecarScoreEvaluateResponse, AppError> {
-        axpoint_domain::ports::SidecarPort::evaluate_tabular_score(&*self.sidecar, tenant_id, req)
-            .await
+        SidecarPort::evaluate_tabular_score(&*self.sidecar, tenant_id, req).await
     }
 
     async fn train_tabular_ranker(
@@ -3153,8 +3155,7 @@ impl AnalyticsQueryPort for AppState {
         tenant_id: &str,
         req: &axpoint_domain::analytics::SidecarScoreTrainRequest,
     ) -> Result<axpoint_domain::analytics::SidecarScoreTrainResponse, AppError> {
-        axpoint_domain::ports::SidecarPort::train_tabular_ranker(&*self.sidecar, tenant_id, req)
-            .await
+        SidecarPort::train_tabular_ranker(&*self.sidecar, tenant_id, req).await
     }
 }
 
@@ -3316,4 +3317,192 @@ async fn promote_score_model_handler(
         tracing::warn!(error = %err, "score model promote audit flush failed");
     }
     Ok(Json(resp))
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListForecastRunsQuery {
+    limit: Option<u32>,
+}
+
+/// Validates embargo invariants, executes `SidecarPort::run_forecast`, and persists [`ForecastRunRecord`].
+///
+/// # Errors
+/// Returns `400 INVALID_ARGUMENT` on malformed fields or anti-leakage embargo violation, or
+/// upstream/database errors.
+pub(crate) async fn execute_forecast_run_with_sidecar<S: SidecarPort>(
+    store: &axpoint_db::PgStore,
+    sidecar: &S,
+    tenant_id: &str,
+    created_by: Option<Uuid>,
+    req: &ForecastRunRequest,
+) -> Result<ForecastRunResponse, AppError> {
+    validate_forecast_run_request(req)?;
+    let mut resp = sidecar.run_forecast(tenant_id, req).await?;
+    let spec_json = serde_json::to_value(req).map_err(|err| {
+        AppError::bad(
+            "INVALID_ARGUMENT",
+            format!("serialize forecast spec: {err}"),
+        )
+    })?;
+    let record = ForecastRunRecord {
+        id: Uuid::new_v4(),
+        dataset_name: req.dataset_name.trim().to_owned(),
+        model_kind: req.model_kind,
+        reconciliation: req.reconciliation,
+        horizon_steps: req.horizon_steps,
+        embargo_steps: req.embargo_steps,
+        conformal_alpha: req.conformal_alpha,
+        status: String::from("SUCCEEDED"),
+        spec_json,
+        metrics_json: resp.metrics_json.clone(),
+        output_dataset: resp
+            .output_dataset
+            .clone()
+            .or_else(|| req.output_dataset.clone()),
+        created_by,
+        created_at: Utc::now(),
+    };
+    let saved = store.save_forecast_run(tenant_id, &record).await?;
+    resp.run_id = Some(saved.id);
+    Ok(resp)
+}
+
+fn validate_forecast_run_request(req: &ForecastRunRequest) -> Result<(), AppError> {
+    if req.dataset_name.trim().is_empty()
+        || req.time_col.trim().is_empty()
+        || req.entity_col.trim().is_empty()
+        || req.value_col.trim().is_empty()
+    {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "dataset_name, time_col, entity_col, and value_col must be non-empty",
+        ));
+    }
+    if !(1..=365).contains(&req.horizon_steps) {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            format!(
+                "horizon_steps must be in 1..=365, got {}",
+                req.horizon_steps
+            ),
+        ));
+    }
+    if req.embargo_steps < 0 {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "embargo_steps must be >= 0",
+        ));
+    }
+    if req.model_kind == ForecastModelKind::LightgbmConformal
+        && req.embargo_steps < req.horizon_steps
+    {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            format!(
+                "embargo_steps ({}) must be >= horizon_steps ({}) for LIGHTGBM_CONFORMAL",
+                req.embargo_steps, req.horizon_steps
+            ),
+        ));
+    }
+    if let Some(alpha) = req.conformal_alpha
+        && (!alpha.is_finite() || alpha <= 0.0 || alpha >= 0.5)
+    {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            format!("conformal_alpha must be in (0.0, 0.5), got {alpha}"),
+        ));
+    }
+    Ok(())
+}
+
+async fn run_forecast_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiJson(req): ApiJson<ForecastRunRequest>,
+) -> Result<Json<ForecastRunResponse>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let user_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    let resp = execute_forecast_run_with_sidecar(
+        &state.store,
+        state.sidecar.as_ref(),
+        &principal.tenant_id,
+        user_id,
+        &req,
+    )
+    .await?;
+
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id,
+        username: principal.username.clone(),
+        action: AuditAction::ForecastRun,
+        resource_ref: format!("forecast:{}", req.dataset_name.trim()),
+        status_code: 200,
+        client_ip: String::from("127.0.0.1"),
+        trace_id: current_trace_id(),
+        detail_json: serde_json::json!({
+            "run_id": resp.run_id,
+            "model_kind": resp.model_kind,
+            "horizon_steps": req.horizon_steps,
+            "embargo_steps": req.embargo_steps,
+        }),
+        created_at: Utc::now(),
+    });
+    if let Err(err) = state.audit.flush().await {
+        tracing::warn!(error = %err, "forecast run audit flush failed");
+    }
+    Ok(Json(resp))
+}
+
+async fn list_forecast_runs_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiQuery(query): ApiQuery<ListForecastRunsQuery>,
+) -> Result<Json<Vec<ForecastRunRecord>>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let runs = state
+        .store
+        .list_forecast_runs(&principal.tenant_id, query.limit.unwrap_or(50))
+        .await?;
+    Ok(Json(runs))
+}
+
+#[cfg(test)]
+mod step49_unit_tests {
+    use super::*;
+    use axpoint_domain::enums::ForecastReconciliation;
+
+    #[test]
+    fn lightgbm_conformal_enforces_embargo_ge_horizon() {
+        let bad_req = ForecastRunRequest {
+            dataset_name: String::from("sales_daily"),
+            time_col: String::from("dt"),
+            entity_col: String::from("sku"),
+            value_col: String::from("qty"),
+            model_kind: ForecastModelKind::LightgbmConformal,
+            reconciliation: ForecastReconciliation::None,
+            horizon_steps: 14,
+            embargo_steps: 7,
+            conformal_alpha: Some(0.1),
+            hierarchy_edges: Vec::new(),
+            season_length: Some(7),
+            output_dataset: None,
+            random_seed: 42,
+        };
+        let err = validate_forecast_run_request(&bad_req);
+        assert!(matches!(
+            err,
+            Err(AppError::BadRequest {
+                code: "INVALID_ARGUMENT",
+                ..
+            })
+        ));
+
+        let ok_req = ForecastRunRequest {
+            embargo_steps: 14,
+            ..bad_req
+        };
+        assert!(validate_forecast_run_request(&ok_req).is_ok());
+    }
 }

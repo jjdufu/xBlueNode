@@ -51,14 +51,20 @@ use uuid::Uuid;
 
 pub use axql::{
     AXQL_DEFAULT_MAX_ROWS, AXQL_DEFAULT_TIMEOUT_MS, AXQL_MAX_ROWS_CAP, AXQL_MAX_TIMEOUT_MS,
-    CompiledAxqlArtifact, ParsedAxql, ResolvedKnowledgeCall, ViewArgValue, ViewLiteral,
-    compile_axql_query, compile_parsed_axql, execute_axql_conn, execute_compiled_axql,
-    extract_axql_graph_payload, extract_axql_knowledge_requests, parse_axql,
+    AxqlCompileEnv, CompileAxqlOptions, CompiledAxqlArtifact, ParsedAxql, ResolvedKnowledgeCall,
+    ViewArgValue, ViewLiteral, compile_axql_query, compile_axql_query_with_options,
+    compile_parsed_axql, compile_parsed_axql_with_options, execute_axql_conn,
+    execute_compiled_axql, execute_compiled_axql_conn, extract_axql_graph_payload,
+    extract_axql_knowledge_requests, parse_axql,
 };
 pub use grounding_eval::{
     GroundedDocSynthesis, GroundedHybridSynthesis, HybridGroundingInput, MIN_DOC_VECTOR_COSINE_SIM,
     candidate_has_substantive_term, filter_noise_recall_candidates, run_grounding_eval_suite,
     run_grounding_eval_track, sanitize_and_ground_doc_answer, sanitize_and_ground_hybrid_answer,
+};
+pub use nl2sql::intent::{
+    MAX_LOGICAL_FORM_STEPS, compile_logical_form_plan_by_rules, logical_form_plan_json_schema,
+    plan_logical_form, validate_logical_form_plan,
 };
 pub use nl2sql::schema_link::compile_ontology_join_edges;
 pub use nl2sql::{
@@ -94,7 +100,7 @@ pub use semantic::{
 pub use session::{
     AnalyticsService, DEFAULT_QUERY_TIMEOUT_MS, LiveConnectionSpec, MAX_QUERY_TIMEOUT_MS,
     PolicyQueryAccess, SessionPool, TenantDb, TenantSession, postgres_dsn_to_libpq,
-    register_mask_udfs,
+    probe_duckpgq_available, register_mask_udfs, try_enable_duckpgq,
 };
 pub use sql_guard::{
     CatalogDatasetEntry, CatalogLiveTable, DEFAULT_MAX_ROWS, GuardOptions, GuardedQuery,

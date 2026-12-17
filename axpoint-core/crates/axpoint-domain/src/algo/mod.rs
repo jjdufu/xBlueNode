@@ -6,6 +6,7 @@ pub mod components;
 pub mod label_propagation;
 pub mod pagerank;
 pub mod paths;
+pub mod ppr;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,6 +28,10 @@ pub use self::pagerank::{
     DegreeParams, MAX_PAGERANK_ITER, PageRankParams, degree_centrality, pagerank,
 };
 pub use self::paths::{ShortestPathResult, unweighted_shortest_path, weighted_shortest_path};
+pub use self::ppr::{
+    DEFAULT_PPR_DAMPING, DEFAULT_PPR_TOL, MAX_PPR_ITER, PersonalizedPageRankParams,
+    hipporag_bipartite_ppr, personalized_pagerank,
+};
 
 /// Canonical directed weighted business graph (`node = Uuid`, `edge = weight`).
 pub type WeightedDiGraph = DiGraph<Uuid, f64>;

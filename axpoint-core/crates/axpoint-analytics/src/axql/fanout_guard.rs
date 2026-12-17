@@ -333,15 +333,10 @@ fn retarget_table_qualifier(mut expr: Expr, from_alias: &str, to_alias: &str) ->
     expr
 }
 
-/// Checks whether a `FROM MATCH` query performs raw `SUM`/`AVG` over a 1-side vertex alias
-/// along a `ONE_TO_MANY` or `MANY_TO_MANY` path without `*_BY_ENTITY` protection.
-#[must_use]
-pub fn has_unprotected_fanout_agg(
-    select: &Select,
+fn collect_risky_fanout_aliases(
     path: &MatchPathSpec,
     resolved_edges: &[EdgeTypeSpec],
-    ranked_table_alias: &str,
-) -> bool {
+) -> BTreeSet<String> {
     let mut risky_aliases = BTreeSet::new();
     for (idx, hop) in path.hops.iter().enumerate() {
         let Some(edge_spec) = resolved_edges.get(idx) else {
@@ -352,10 +347,9 @@ pub fn has_unprotected_fanout_agg(
             .get(idx)
             .copied()
             .unwrap_or((idx, idx.saturating_add(1)));
-        let Some(left_node) = path.nodes.get(left_idx) else {
-            continue;
-        };
-        let Some(right_node) = path.nodes.get(right_idx) else {
+        let (Some(left_node), Some(right_node)) =
+            (path.nodes.get(left_idx), path.nodes.get(right_idx))
+        else {
             continue;
         };
         match (edge_spec.cardinality, hop.direction) {
@@ -374,6 +368,153 @@ pub fn has_unprotected_fanout_agg(
             (Cardinality::OneToOne, _) => {}
         }
     }
+    risky_aliases
+}
+
+/// Applies Malloy-style symmetric aggregate protection to raw `SUM`/`AVG` calls over risky
+/// 1-side or many-to-many entity aliases in `select` and `order_by_exprs`.
+///
+/// Any raw `SUM(expr)` or `AVG(expr)` (without `DISTINCT` or an existing `CASE` guard) that
+/// references a single risky alias from `path` is rewritten to
+/// `SUM(CASE WHEN "__ranked"."__rn_<alias>" = 1 THEN expr ELSE NULL END)` and its entity alias
+/// is returned so `"__axql_ranked"` deduplicates rows via `ROW_NUMBER() OVER (PARTITION BY ...)`.
+#[must_use]
+pub fn apply_symmetric_aggregate_guard(
+    select: &mut Select,
+    order_by_exprs: &mut [OrderByExpr],
+    path: &MatchPathSpec,
+    resolved_edges: &[EdgeTypeSpec],
+    ranked_table_alias: &str,
+) -> Vec<String> {
+    let risky_aliases = collect_risky_fanout_aliases(path, resolved_edges);
+    if risky_aliases.is_empty() {
+        return Vec::new();
+    }
+    let mut mutator = SymmetricAggMutator {
+        risky_aliases: &risky_aliases,
+        ranked_table_alias,
+        dedup_entities: BTreeSet::new(),
+    };
+    for item in &mut select.projection {
+        let _flow = VisitMut::visit(item, &mut mutator);
+    }
+    if let Some(ref mut having) = select.having {
+        let _flow = VisitMut::visit(having, &mut mutator);
+    }
+    for ob in order_by_exprs {
+        let _flow = VisitMut::visit(&mut ob.expr, &mut mutator);
+    }
+    mutator.dedup_entities.into_iter().collect()
+}
+
+struct SymmetricAggMutator<'a> {
+    risky_aliases: &'a BTreeSet<String>,
+    ranked_table_alias: &'a str,
+    dedup_entities: BTreeSet<String>,
+}
+
+impl VisitorMut for SymmetricAggMutator<'_> {
+    type Break = ();
+
+    fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Self::Break> {
+        let Expr::Function(func) = expr else {
+            return ControlFlow::Continue(());
+        };
+        let fn_name = func.name.to_string().trim_matches('"').to_ascii_uppercase();
+        if !matches!(fn_name.as_str(), "SUM" | "AVG") {
+            return ControlFlow::Continue(());
+        }
+        let FunctionArguments::List(arg_list) = &mut func.args else {
+            return ControlFlow::Continue(());
+        };
+        if matches!(
+            arg_list.duplicate_treatment,
+            Some(DuplicateTreatment::Distinct)
+        ) || arg_list.args.len() != 1
+        {
+            return ControlFlow::Continue(());
+        }
+        let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(inner_expr))) =
+            arg_list.args.first_mut()
+        else {
+            return ControlFlow::Continue(());
+        };
+        if matches!(inner_expr, Expr::Case { .. }) {
+            return ControlFlow::Continue(());
+        }
+
+        let mut collector = AliasHitCollector {
+            ranked_table_alias: self.ranked_table_alias,
+            risky_aliases: self.risky_aliases,
+            hits: BTreeSet::new(),
+        };
+        let _flow = Visit::visit(&*inner_expr, &mut collector);
+        if collector.hits.len() != 1 {
+            return ControlFlow::Continue(());
+        }
+        let Some(alias) = collector.hits.into_iter().next() else {
+            return ControlFlow::Continue(());
+        };
+        let rn_col = format!("__rn_{alias}");
+        let cond = Expr::BinaryOp {
+            left: Box::new(Expr::CompoundIdentifier(vec![
+                Ident::with_quote('"', self.ranked_table_alias),
+                Ident::with_quote('"', rn_col),
+            ])),
+            op: BinaryOperator::Eq,
+            right: Box::new(Expr::Value(ValueWithSpan::from(Value::Number(
+                String::from("1"),
+                false,
+            )))),
+        };
+        let orig = inner_expr.clone();
+        *inner_expr = Expr::Case {
+            case_token: sqlparser::ast::helpers::attached_token::AttachedToken::empty(),
+            end_token: sqlparser::ast::helpers::attached_token::AttachedToken::empty(),
+            operand: None,
+            conditions: vec![sqlparser::ast::CaseWhen {
+                condition: cond,
+                result: orig,
+            }],
+            else_result: Some(Box::new(Expr::Value(ValueWithSpan::from(Value::Null)))),
+        };
+        self.dedup_entities.insert(alias);
+        ControlFlow::Continue(())
+    }
+}
+
+struct AliasHitCollector<'a> {
+    ranked_table_alias: &'a str,
+    risky_aliases: &'a BTreeSet<String>,
+    hits: BTreeSet<String>,
+}
+
+impl Visitor for AliasHitCollector<'_> {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+        if let Expr::CompoundIdentifier(idents) = expr
+            && let [tbl, col] = idents.as_slice()
+            && tbl.value == self.ranked_table_alias
+            && let Some((prefix, _)) = col.value.split_once("__")
+            && self.risky_aliases.contains(prefix)
+        {
+            self.hits.insert(prefix.to_string());
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// Checks whether a `FROM MATCH` query performs raw `SUM`/`AVG` over a 1-side vertex alias
+/// along a `ONE_TO_MANY` or `MANY_TO_MANY` path without `*_BY_ENTITY` protection.
+#[must_use]
+pub fn has_unprotected_fanout_agg(
+    select: &Select,
+    path: &MatchPathSpec,
+    resolved_edges: &[EdgeTypeSpec],
+    ranked_table_alias: &str,
+) -> bool {
+    let risky_aliases = collect_risky_fanout_aliases(path, resolved_edges);
     if risky_aliases.is_empty() {
         return false;
     }
