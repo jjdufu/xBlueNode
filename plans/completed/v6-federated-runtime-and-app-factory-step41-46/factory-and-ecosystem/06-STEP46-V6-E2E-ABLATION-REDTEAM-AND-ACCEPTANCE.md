@@ -2,7 +2,7 @@
 
 本步是 Phase 6（`v6`）的总装终验关卡：在完成 Step 41～45 合流后，通过单条端到端全旅程浏览器业务剧本、五项高强度安全与防幻觉对抗红队测试、112 项能力与 28 类数据源追溯矩阵对齐，以及 `.50` 实机节点同步编译、服务替换与 Chrome DevTools 真机巡检，达成 `v0.6.0` 发布标准。
 
-总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[05-STEP45](./05-STEP45-V6-WORKBENCH-UX-AND-INCREMENTAL-VIEW-COPILOT.md)、[QUALITY_GATES_AND_VERIFICATION.md](../../../docs/QUALITY_GATES_AND_VERIFICATION.md) 与 [A7-REQUIREMENTS-TRACEABILITY.md](../../../docs/standards/A7-REQUIREMENTS-TRACEABILITY.md)。
+总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[05-STEP45](./05-STEP45-V6-WORKBENCH-UX-AND-INCREMENTAL-VIEW-COPILOT.md)、[QUALITY_GATES_AND_VERIFICATION.md](../../../../docs/QUALITY_GATES_AND_VERIFICATION.md) 与 [A7-REQUIREMENTS-TRACEABILITY.md](../../../../docs/standards/A7-REQUIREMENTS-TRACEABILITY.md)。
 
 ---
 
@@ -11,7 +11,7 @@
 - **目标**：
   1. 落地跨七域全旅程 Playwright E2E 剧本 `xbluenode-web/e2e/v6-federated-runtime-and-factory.spec.ts`，在真实三容器栈（零 Mock）上一次性串行跑通：**入湖宽表拆分探查与流式入湖 → 绑定外部直查侧面、状态机与多源权威等级 → 执行影响检查与副本消融四格体检后发布模型 → `AxQL` 执行 `FROM VIEW` 与 `SELECT GRAPH`（含关系边级动态视野剪枝与 Louvain 社区计算）→ 基于历史 `as_of` 时间点克隆沙盘并执行勾选式部分合并 → 在 `xBlueView` 通过对话增量新增图表并验证快照回退 → 导出 `.axpack.zip`、下载强类型 SDK 并在第二租户订阅共享能力与验证即时熔断**。
   2. 执行五项独立对抗红队验收（`verify_step46_redteam.py`），逐项断言零秘密泄漏、零侧信道反推、零越权覆盖、零伪因果放行与零熔断延迟。
-  3. 更新 [A7-REQUIREMENTS-TRACEABILITY.md](../../../docs/standards/A7-REQUIREMENTS-TRACEABILITY.md)，正式登记 `C105`～`C112`（累计 **112 项核心能力**）与 `D28`（累计 **28 类数据源**），更新 `scripts/gate/all.sh` 覆盖 `Step 00`～`Step 46` 并验证 `check_traceability.py` 100% 闭环。
+  3. 更新 [A7-REQUIREMENTS-TRACEABILITY.md](../../../../docs/standards/A7-REQUIREMENTS-TRACEABILITY.md)，正式登记 `C105`～`C112`（累计 **112 项核心能力**）与 `D28`（累计 **28 类数据源**），更新 `scripts/gate/all.sh` 覆盖 `Step 00`～`Step 46` 并验证 `check_traceability.py` 100% 闭环。
   4. 将全量提交同步至 `.50` 测试服务器（`ssh -p 3033 xblue@127.0.0.1`），执行生产级编译替换、迁移升级与 `all.sh` 回归，并通过 Chrome DevTools MCP（`127.0.0.1:9224`）登录实机核验页面交互、网络状态码与控制台零报错。
 - **前置**：Step 41、42、43、44、45 全部通过各自单步门禁并合入主线。
 - **覆盖能力项**：

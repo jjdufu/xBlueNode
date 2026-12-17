@@ -5,7 +5,7 @@
 2. **持久会话流与流式对象存储读取**：将 `MQTT` 升级为持久会话环形缓冲消费，将 `S3` / `HDFS` / `REDIS` 升级为低内存流式分块拉取；
 3. **超宽表自动拆分探查与流式轨迹合并**：为百列级业务宽表提供确定性主题聚类拆分预览，并在同步入湖时支持按实体时间序自动聚合连续 `LineString` 轨迹几何。
 
-总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[IRON_RULES.md](../../../IRON_RULES.md)、[API_CONTRACT.md](../../../docs/API_CONTRACT.md)、[A1-CONVENTIONS-ENUMS-ROUTES.md](../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md) 与 [A2-DATABASE-MIGRATIONS-INDEX.md](../../../docs/standards/A2-DATABASE-MIGRATIONS-INDEX.md)。
+总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[IRON_RULES.md](../../../../IRON_RULES.md)、[API_CONTRACT.md](../../../../docs/API_CONTRACT.md)、[A1-CONVENTIONS-ENUMS-ROUTES.md](../../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md) 与 [A2-DATABASE-MIGRATIONS-INDEX.md](../../../../docs/standards/A2-DATABASE-MIGRATIONS-INDEX.md)。
 
 ---
 

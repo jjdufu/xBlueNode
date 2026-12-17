@@ -10,7 +10,7 @@
 - **质量门禁总则**：[docs/QUALITY_GATES_AND_VERIFICATION.md](./docs/QUALITY_GATES_AND_VERIFICATION.md)
 - **多团队 / 多分支 Worktree / 多 Subagent 协同宪章**：[docs/MULTI_AGENT_TEAM_WORKFLOW.md](./docs/MULTI_AGENT_TEAM_WORKFLOW.md)
 - **全量接口与基准规范**：[docs/API_CONTRACT.md](./docs/API_CONTRACT.md) 与 `docs/standards/A1～A7`
-- **分阶段实施方案仓**：[plans/README.md](./plans/README.md)（`plans/completed/v1..v5` 为已完成归档；当前推进第六阶段 Step 41～46 见 [00-V6-MASTER-INDEX.md](./plans/v6-federated-runtime-and-app-factory-step41-46/00-V6-MASTER-INDEX.md)）。`docs/` 与 `plans/` 严格动静分离，禁止新建 `docs/blueprint/`。
+- **分阶段实施方案仓**：[plans/README.md](./plans/README.md)（`plans/completed/v1..v6` 为已完成归档；当前推进第七阶段 Step 47～52 见 [00-V7-MASTER-INDEX.md](./plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/00-V7-MASTER-INDEX.md)）。`docs/` 与 `plans/` 严格动静分离，禁止新建 `docs/blueprint/`。
 
 ---
 

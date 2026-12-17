@@ -2,7 +2,7 @@
 
 本步将 Step 41～44 落地的后端内核能力以统一的高密度工业级交互体验装配至 `xbluenode-web` 七大工作台模块，严守 React 19 + TypeScript `strict: true`、零 `any`、`primitives.tsx` 统一原语（零原生 `<select>`）、中英双语 `tx()` 单语纯净度与平实工程建模术语（`web-guard.py` 零告警）。
 
-总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[04-STEP44](./04-STEP44-APP-PACK-EXPORT-CAPABILITY-REGISTRY-SDK-AND-MCP-OAUTH.md)、[IRON_RULES.md](../../../IRON_RULES.md) 与 [A1-CONVENTIONS-ENUMS-ROUTES.md](../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)。
+总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[04-STEP44](./04-STEP44-APP-PACK-EXPORT-CAPABILITY-REGISTRY-SDK-AND-MCP-OAUTH.md)、[IRON_RULES.md](../../../../IRON_RULES.md) 与 [A1-CONVENTIONS-ENUMS-ROUTES.md](../../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)。
 
 ---
 

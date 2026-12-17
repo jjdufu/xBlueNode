@@ -6,7 +6,7 @@
 3. **零依赖强类型领域客户端代码生成（Typed Client SDK）**：从已发布 `SchemaDoc` 与 `ActionSpec` 确定性生成零第三方运行时重依赖的 TypeScript 与 Python 客户端代码；
 4. **MCP OAuth 2.0 PKCE、看板增量对话改稿与智能体防过期重读**：为 `/api/mcp` 补齐标准 OAuth 2.0 动态授权端点与 `S256` PKCE 流程；为 `xBlueView` 新增带快照回退点的单组件增量对话改稿接口；在 `AxAgent` 扩充 `RERANK` 重排模型用途槽位并强制执行写动作前 `row_version` 重读校验。
 
-总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[IRON_RULES.md](../../../IRON_RULES.md)、[API_CONTRACT.md](../../../docs/API_CONTRACT.md) 与 [A4-API-CONTRACT-INDEX.md](../../../docs/standards/A4-API-CONTRACT-INDEX.md)。
+总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[IRON_RULES.md](../../../../IRON_RULES.md)、[API_CONTRACT.md](../../../../docs/API_CONTRACT.md) 与 [A4-API-CONTRACT-INDEX.md](../../../../docs/standards/A4-API-CONTRACT-INDEX.md)。
 
 ---
 

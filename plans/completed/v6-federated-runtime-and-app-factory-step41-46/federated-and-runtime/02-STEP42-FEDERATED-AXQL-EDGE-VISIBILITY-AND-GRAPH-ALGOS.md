@@ -5,7 +5,7 @@
 2. **`FROM VIEW(...)` 参数化业务视图当表查与 `SELECT GRAPH` 双模态输出**：支持把已认证 `SavedQuery` / `Data API` 作为带参表函数在 `AxQL` 中复用并自动下推外层过滤条件，支持逗号多分支图匹配与 `SELECT GRAPH` 直接输出拓扑点边结构；
 3. **关系边级（`EDGE_TYPE`）状态驱动动态视野与大图算法扩充**：将 `AxGuard` 动态行视野与列脱敏扩充至关系边，并在图计算引擎新增 `LOUVAIN`、`BETWEENNESS_CENTRALITY`、`KCORE` 及千万边级 DuckDB `PAGERANK` 下推。
 
-总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[IRON_RULES.md](../../../IRON_RULES.md)、[API_CONTRACT.md](../../../docs/API_CONTRACT.md) 与 [A1-CONVENTIONS-ENUMS-ROUTES.md](../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)。
+总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[IRON_RULES.md](../../../../IRON_RULES.md)、[API_CONTRACT.md](../../../../docs/API_CONTRACT.md) 与 [A1-CONVENTIONS-ENUMS-ROUTES.md](../../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)。
 
 ---
 

@@ -1,22 +1,22 @@
 # xBlueNode / AxPoint Phase 6 实施总蓝图：联邦直查、状态真相运行时与应用工厂生态（Step 41～46）
 
-本文件是 `plans/v6-federated-runtime-and-app-factory-step41-46/` 的**唯一总入口**，承接已完成归档的五期基线与 `0026`～`0027` 基线增量（`v0.5.0+`）：
-- **Phase 1**（[Step 00～14](../completed/v1-foundation-step00-14/00-MASTER-INDEX.md)，迁移 `0001`～`0014`，能力项 `C01`～`C59`）
-- **Phase 2**（[Step 15～22](../completed/v2-ux-and-grounded-ai-step15-22/00-V2-MASTER-INDEX.md)，迁移 `0015`～`0019`，能力项 `C60`～`C75`）
-- **Phase 3**（[Step 23～30](../completed/v3-craft-and-world-runtime-step23-30/00-V3-MASTER-INDEX.md)，迁移 `0020`～`0024`，能力项 `C76`～`C92`）
-- **Phase 4**（[Step 31～35](../completed/v4-modeling-console-and-industry-worlds-step31-35/00-V4-MASTER-INDEX.md)，无新增迁移，能力项 `C93`～`C98`）
-- **Phase 5**（[Step 36～40](../completed/v5-temporal-decision-and-extension-packs-step36-40/00-V5-MASTER-INDEX.md)，迁移 `0025`，能力项 `C99`～`C104`，数据源 `D27`）
+本文件是 `plans/completed/v6-federated-runtime-and-app-factory-step41-46/` 的**唯一总入口**，承接已完成归档的五期基线与 `0026`～`0027` 基线增量（`v0.5.0+`）：
+- **Phase 1**（[Step 00～14](../v1-foundation-step00-14/00-MASTER-INDEX.md)，迁移 `0001`～`0014`，能力项 `C01`～`C59`）
+- **Phase 2**（[Step 15～22](../v2-ux-and-grounded-ai-step15-22/00-V2-MASTER-INDEX.md)，迁移 `0015`～`0019`，能力项 `C60`～`C75`）
+- **Phase 3**（[Step 23～30](../v3-craft-and-world-runtime-step23-30/00-V3-MASTER-INDEX.md)，迁移 `0020`～`0024`，能力项 `C76`～`C92`）
+- **Phase 4**（[Step 31～35](../v4-modeling-console-and-industry-worlds-step31-35/00-V4-MASTER-INDEX.md)，无新增迁移，能力项 `C93`～`C98`）
+- **Phase 5**（[Step 36～40](../v5-temporal-decision-and-extension-packs-step36-40/00-V5-MASTER-INDEX.md)，迁移 `0025`，能力项 `C99`～`C104`，数据源 `D27`）
 - **基线增量**（迁移 `0026`～`0027`：`HDFS` / `TRINO` 连接器、分片流式上传、`Parquet` 直通、参考维表、原生参数化 `Data API` 与 `DERIVED_VIEW` 水位线增量物化）
 
-本阶段严守三容器极简私有化部署形态（PostgreSQL 16 + Rust `axpoint-core` + Python `axpoint-parser` Sidecar）与 [A1](../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md) §1 锁定的 8 个核心 Rust Crate，聚焦两大正交工程目标：
+本阶段严守三容器极简私有化部署形态（PostgreSQL 16 + Rust `axpoint-core` + Python `axpoint-parser` Sidecar）与 [A1](../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md) §1 锁定的 8 个核心 Rust Crate，聚焦两大正交工程目标：
 1. **专项一：真流式 CDC、零搬迁表图一体 `AxQL`、关系边级动态视野与状态真相/双时态推演内核（`federated-and-runtime/`，Step 41～43）**；
 2. **专项二：子图全要素应用工厂打包、跨租户受控共享仓库、强类型客户端代码生成与对话式增量看板闭环（`factory-and-ecosystem/`，Step 44～46）**。
 
 常驻工程约束、三级门禁与多团队/多代理并发规约见：
-- [IRON_RULES.md](../../IRON_RULES.md)
-- [QUALITY_GATES_AND_VERIFICATION.md](../../docs/QUALITY_GATES_AND_VERIFICATION.md)
-- [MULTI_AGENT_TEAM_WORKFLOW.md](../../docs/MULTI_AGENT_TEAM_WORKFLOW.md)
-- [A1-CONVENTIONS-ENUMS-ROUTES.md](../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)
+- [IRON_RULES.md](../../../IRON_RULES.md)
+- [QUALITY_GATES_AND_VERIFICATION.md](../../../docs/QUALITY_GATES_AND_VERIFICATION.md)
+- [MULTI_AGENT_TEAM_WORKFLOW.md](../../../docs/MULTI_AGENT_TEAM_WORKFLOW.md)
+- [A1-CONVENTIONS-ENUMS-ROUTES.md](../../../docs/standards/A1-CONVENTIONS-ENUMS-ROUTES.md)
 
 ---
 
@@ -49,7 +49,7 @@
 2. **Phase 6 全工作台交互界面落地（Step 45）**：
    - 在 `xBlueStudio`、`AnalyticsStudio`、`AxGuard`、`AxSim`、`xBlueView`、`AxAgent` 与 `AxOps` 七大前端模块同步交付状态机与权威源编辑器、破坏性影响与消融体检抽屉、SDK 下载面板、参数化视图与 `SELECT GRAPH` 拓扑结果切换、边级视野配置、`as_of` 时间旅行与部分合并弹窗、看板增量对话侧栏以及应用打包导出/共享能力货架。
 3. **Phase 6 全旅程端到端验收、对抗红队与 `v0.6.0` 总门禁归档（Step 46）**：
-   - 落地 `xbluenode-web/e2e/v6-federated-runtime-and-factory.spec.ts` 与 `step41.sh`～`step46.sh`，将 [A7-REQUIREMENTS-TRACEABILITY.md](../../docs/standards/A7-REQUIREMENTS-TRACEABILITY.md) 扩充至 **`C01`～`C112`（112 项能力）与 `D01`～`D28`（28 类数据源）**，跑通 `all.sh` 全绿与 `.50` 实机浏览器巡检。
+   - 落地 `xbluenode-web/e2e/v6-federated-runtime-and-factory.spec.ts` 与 `step41.sh`～`step46.sh`，将 [A7-REQUIREMENTS-TRACEABILITY.md](../../../docs/standards/A7-REQUIREMENTS-TRACEABILITY.md) 扩充至 **`C01`～`C112`（112 项能力）与 `D01`～`D28`（28 类数据源）**，跑通 `all.sh` 全绿与 `.50` 实机浏览器巡检。
 
 ---
 
@@ -85,7 +85,7 @@ flowchart TD
     L27A --> L27B["L27b · Step 46 总装终验 (squad-qa + orchestrator)<br/>全旅程 E2E + 红队对抗 + step41~46 & all.sh 全绿 + .50 编译部署实机核验"]
 ```
 
-按 [MULTI_AGENT_TEAM_WORKFLOW.md](../../docs/MULTI_AGENT_TEAM_WORKFLOW.md) 规范，**L26 四条并行轨道物理写入路径完全互不相交**：
+按 [MULTI_AGENT_TEAM_WORKFLOW.md](../../../docs/MULTI_AGENT_TEAM_WORKFLOW.md) 规范，**L26 四条并行轨道物理写入路径完全互不相交**：
 
 | 阶段层 | 分支 / Worktree | 槽位与数据库 | 派发角色（`check-write-scope.sh`） | 独占写入边界（`ALLOWED_PATHS`） | 独立验收官 |
 | :--- | :--- | :--- | :--- | :--- | :--- |

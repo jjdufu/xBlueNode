@@ -10,7 +10,7 @@
 - **门禁与验证总则**：[docs/QUALITY_GATES_AND_VERIFICATION.md](./docs/QUALITY_GATES_AND_VERIFICATION.md)
 - **多团队 / 多分支 Worktree / 多 Subagent 协同规范**：[docs/MULTI_AGENT_TEAM_WORKFLOW.md](./docs/MULTI_AGENT_TEAM_WORKFLOW.md)
 - **接口与契约基准**：[docs/API_CONTRACT.md](./docs/API_CONTRACT.md) 及 `docs/standards/A1～A7`
-- **实施方案目录**：[plans/README.md](./plans/README.md)（第一至五阶段 Step 00～40 已完成归档于 `plans/completed/`；当前推进第六阶段 Step 41～46 联邦直查、状态真相运行时与应用工厂生态见 [00-V6-MASTER-INDEX.md](./plans/v6-federated-runtime-and-app-factory-step41-46/00-V6-MASTER-INDEX.md)）。
+- **实施方案目录**：[plans/README.md](./plans/README.md)（第一至六阶段 Step 00～46 已完成归档于 `plans/completed/`；当前推进第七阶段 Step 47～52 逆向决策优化、因果发现归因与科学图谱建模内核见 [00-V7-MASTER-INDEX.md](./plans/v7-prescriptive-causal-and-scientific-modeling-step47-52/00-V7-MASTER-INDEX.md)）。
 
 ---
 

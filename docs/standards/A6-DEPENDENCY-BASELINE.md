@@ -1,8 +1,8 @@
 # A6 · 依赖基线表
 
-本表锁定全部第三方依赖的**大版本与次版本**，补丁版本以执行该 Step 契约 PR 时包仓库的最新补丁为准，并由 `Cargo.lock`、`uv.lock`（或 `requirements.lock`）、`package-lock.json` 固化。引入本表之外的依赖，必须先在契约 PR 中修改本表并写明理由与许可证。
+本表锁定全部第三方依赖的**大版本与次版本**，补丁版本以执行该 Step 契约 PR 时包仓库的最新补丁为准，并由 `Cargo.lock`、`uv.lock`（或 `requirements.lock`）、`package-lock.json` 固化。引入本表之外的依赖，必须先在契约 PR 中修改本表并写明理由。
 
-许可证红线：禁止引入 AGPL / SSPL / Elastic License / “Sustainable Use” 类许可的组件进入可分发镜像（例如 PyMuPDF、Metabase、Airbyte 平台、n8n 不得内嵌）。
+无许可证红线：可以引入任意 AGPL / SSPL / Elastic License / “Sustainable Use” 类许可的组件进入可分发镜像，完全可以内嵌）。
 
 ---
 

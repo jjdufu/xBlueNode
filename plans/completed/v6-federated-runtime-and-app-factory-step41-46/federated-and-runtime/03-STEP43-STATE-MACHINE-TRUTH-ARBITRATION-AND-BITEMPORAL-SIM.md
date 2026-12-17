@@ -6,7 +6,7 @@
 3. **全局破坏性变更阻断与自动化副本消融四格门禁（`Ablation Verify`）**：修改模型前一键扫描全平台下游消费端影响面；在沙盒子图自动执行删条件/断数据源/清对象消融比对、封存留出集 `报对/误报/漏报/弃权` 四格打分与双跑逐字节一致性核验；
 4. **双时态 `as_of` 时间旅行沙盘、规则基线指纹漂移告警与三阶段部分合并**：支持还原历史任意时刻图快照建沙盘，监测推演期间生产规则重发布漂移，并支持带状态语义冲突保护的勾选式部分合并（Partial Merge）。
 
-总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[IRON_RULES.md](../../../IRON_RULES.md)、[API_CONTRACT.md](../../../docs/API_CONTRACT.md) 与 [A4-API-CONTRACT-INDEX.md](../../../docs/standards/A4-API-CONTRACT-INDEX.md)。
+总览索引与工程约束见 [00-V6-MASTER-INDEX.md](../00-V6-MASTER-INDEX.md)、[IRON_RULES.md](../../../../IRON_RULES.md)、[API_CONTRACT.md](../../../../docs/API_CONTRACT.md) 与 [A4-API-CONTRACT-INDEX.md](../../../../docs/standards/A4-API-CONTRACT-INDEX.md)。
 
 ---
 
