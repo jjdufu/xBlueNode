@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Request
 
+from causal.dowhy_rca import run_causal_rca
+from causal.pyagrum_decision import run_influence_diagram
+from causal.tigramite_discovery import run_causal_discover
 from schemas import (
     CausalDiscoverRequest,
     CausalDiscoverResponse,
@@ -10,7 +15,7 @@ from schemas import (
     InfluenceDiagramRequest,
     InfluenceDiagramResponse,
 )
-from security import SidecarError, validate_tenant_id
+from security import validate_tenant_id
 
 router = APIRouter(prefix="/causal", tags=["causal"])
 
@@ -24,37 +29,22 @@ def _header_tenant(request: Request) -> str:
 async def post_causal_discover(
     request: Request, req: CausalDiscoverRequest
 ) -> CausalDiscoverResponse:
-    """L28 contract stub for Tigramite PCMCI+ / LPCMCI temporal causal discovery (Step 48)."""
-    _header_tenant(request)
-    _ = req
-    raise SidecarError(
-        501,
-        "ENGINE_NOT_INSTALLED",
-        "POST /causal/discover contract stub; causal discovery engine lands in Step 48",
-    )
+    """Run Tigramite PCMCI+ / LPCMCI lagged causal discovery on tenant DuckLake panel."""
+    tenant_id = _header_tenant(request)
+    return await asyncio.to_thread(run_causal_discover, tenant_id, req)
 
 
 @router.post("/rca", response_model=CausalRcaResponse)
 async def post_causal_rca(request: Request, req: CausalRcaRequest) -> CausalRcaResponse:
-    """L28 contract stub for DoWhy-GCM counterfactual root-cause attribution (Step 48)."""
-    _header_tenant(request)
-    _ = req
-    raise SidecarError(
-        501,
-        "ENGINE_NOT_INSTALLED",
-        "POST /causal/rca contract stub; causal RCA engine lands in Step 48",
-    )
+    """Run DoWhy-GCM counterfactual anomaly or distribution-shift root-cause attribution."""
+    tenant_id = _header_tenant(request)
+    return await asyncio.to_thread(run_causal_rca, tenant_id, req)
 
 
 @router.post("/influence-diagram", response_model=InfluenceDiagramResponse)
 async def post_causal_influence_diagram(
     request: Request, req: InfluenceDiagramRequest
 ) -> InfluenceDiagramResponse:
-    """L28 contract stub for pyAgrum MEU Bayesian influence diagram inference (Step 48)."""
-    _header_tenant(request)
-    _ = req
-    raise SidecarError(
-        501,
-        "ENGINE_NOT_INSTALLED",
-        "POST /causal/influence-diagram contract stub; influence engine lands in Step 48",
-    )
+    """Run pyAgrum LIMID Shafer-Shenoy MEU inference on a declarative influence diagram."""
+    tenant_id = _header_tenant(request)
+    return await asyncio.to_thread(run_influence_diagram, tenant_id, req)
