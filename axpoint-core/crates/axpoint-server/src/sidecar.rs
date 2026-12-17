@@ -141,7 +141,10 @@ fn map_sidecar_error(status: StatusCode, raw_body: &str) -> AppError {
             "PACK_DISABLED" => AppError::Forbidden("PACK_DISABLED"),
             _ => AppError::Forbidden("PERMISSION_DENIED"),
         },
-        StatusCode::NOT_FOUND => AppError::NotFound("RESOURCE_NOT_FOUND"),
+        StatusCode::NOT_FOUND => match code {
+            "DATASET_NOT_FOUND" => AppError::NotFound("DATASET_NOT_FOUND"),
+            _ => AppError::NotFound("RESOURCE_NOT_FOUND"),
+        },
         StatusCode::CONFLICT => AppError::Conflict("CONFLICT"),
         StatusCode::PAYLOAD_TOO_LARGE => AppError::PayloadTooLarge("UPLOAD_TOO_LARGE"),
         StatusCode::UNSUPPORTED_MEDIA_TYPE => AppError::Unsupported("UNSUPPORTED_FORMAT"),
@@ -160,6 +163,10 @@ fn map_sidecar_error(status: StatusCode, raw_body: &str) -> AppError {
             },
             "ENGINE_NOT_INSTALLED" => AppError::Unprocessable {
                 code: "ENGINE_NOT_INSTALLED",
+                message: msg,
+            },
+            "INVALID_ARGUMENT" => AppError::Unprocessable {
+                code: "INVALID_ARGUMENT",
                 message: msg,
             },
             _ => AppError::Unprocessable {

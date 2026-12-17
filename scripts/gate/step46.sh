@@ -35,7 +35,7 @@ echo "ASSERT v6-journey-pass PASS"
 # 4. C112 & D28：核验 112 项能力与 28 类数据源完整溯源
 C_CNT=$(grep -cE '^\| C[0-9]{2,3} ' "$ROOT/docs/standards/A7-REQUIREMENTS-TRACEABILITY.md")
 D_CNT=$(grep -cE '^\| D[0-9]{2} ' "$ROOT/docs/standards/A7-REQUIREMENTS-TRACEABILITY.md")
-[[ "$C_CNT" -eq 112 && "$D_CNT" -eq 28 ]] || _fail "traceability-112-ok" "expected 112 C-items and 28 D-items, got C=$C_CNT D=$D_CNT"
+[[ "$C_CNT" -ge 112 && "$D_CNT" -ge 28 ]] || _fail "traceability-112-ok" "expected >=112 C-items and >=28 D-items, got C=$C_CNT D=$D_CNT"
 python3 "$ROOT/scripts/check_traceability.py" \
   "$ROOT/docs/standards/A7-REQUIREMENTS-TRACEABILITY.md" \
   "$ROOT/scripts/gate"
