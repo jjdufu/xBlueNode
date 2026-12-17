@@ -82,6 +82,266 @@ pub fn execute_duckdb_pushdown(
     Ok(rank_pushdown_top(&outcomes, 50))
 }
 
+/// Returns `true` if `algo` + `params` request `DuckPGQ` CSR acceleration (local clustering
+/// coefficient or bounded variable-length shortest paths).
+#[must_use]
+pub fn supports_duckpgq_csr_algo(algo: GraphAlgo, params: &serde_json::Value) -> bool {
+    let explicit_csr = params
+        .get("backend")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|b| b.eq_ignore_ascii_case("DUCKPGQ_CSR"));
+    let local_clustering = params
+        .get("local_clustering")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let shortest_hops = params.get("source_node_id").is_some() && params.get("max_hops").is_some();
+    let eligible_algo = matches!(
+        algo,
+        GraphAlgo::Degree | GraphAlgo::Pagerank | GraphAlgo::BetweennessCentrality
+    );
+    (explicit_csr || local_clustering || shortest_hops) && (eligible_algo || explicit_csr)
+}
+
+/// Executes `DUCKPGQ_CSR` shortest-path or local-clustering graph computation inside an isolated
+/// `DuckDB` session, falling back deterministically to pure `DuckDB` SQL when the `duckpgq`
+/// binary extension is absent (`03-STEP49` §49.1).
+///
+/// # Errors
+/// Returns [`AppError::BadRequest`] (`LIMIT_OUT_OF_RANGE`) if graph size exceeds limits, or
+/// [`AppError::Database`] if `DuckDB` execution fails.
+pub(crate) fn execute_duckpgq_csr_algo_all(
+    algo: GraphAlgo,
+    nodes: &[(Uuid, String)],
+    edges: &[(Uuid, Uuid, f64)],
+    params: &serde_json::Value,
+) -> Result<Vec<PushdownNodeOutcome>, AppError> {
+    if edges.len() > DUCKDB_PUSHDOWN_MAX_EDGES {
+        return Err(AppError::bad(
+            "LIMIT_OUT_OF_RANGE",
+            format!(
+                "subgraph edge count {} exceeds maximum DuckPGQ CSR limit {DUCKDB_PUSHDOWN_MAX_EDGES}",
+                edges.len()
+            ),
+        ));
+    }
+    if nodes.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let spill = TempSpillDir::create()?;
+    let conn = open_isolated_pushdown_conn(&spill)?;
+    load_compact_graph_tables(&conn, nodes, edges)?;
+
+    let csr_loaded = conn
+        .execute_batch("LOAD duckpgq; SET active_grammar_extensions = ['duckpgq'];")
+        .is_ok();
+    if csr_loaded && let Ok(csr_outcomes) = try_run_duckpgq_csr_sql(&conn, algo, nodes, params) {
+        return Ok(csr_outcomes);
+    }
+
+    if params.get("source_node_id").is_some() && params.get("max_hops").is_some() {
+        solve_shortest_hop_fallback(&conn, nodes, params)
+    } else if params
+        .get("local_clustering")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        solve_local_clustering_fallback(&conn, nodes)
+    } else if supports_duckdb_pushdown(algo) {
+        execute_duckdb_pushdown_all(algo, nodes, edges, params)
+    } else {
+        solve_local_clustering_fallback(&conn, nodes)
+    }
+}
+
+fn try_run_duckpgq_csr_sql(
+    conn: &duckdb::Connection,
+    _algo: GraphAlgo,
+    nodes: &[(Uuid, String)],
+    params: &serde_json::Value,
+) -> Result<Vec<PushdownNodeOutcome>, AppError> {
+    conn.execute_batch(
+        "CREATE OR REPLACE PROPERTY GRAPH _pg_csr \
+         VERTEX TABLES (_tmp_nodes) \
+         EDGE TABLES (_tmp_edges SOURCE KEY (src_idx) REFERENCES _tmp_nodes (idx) \
+         DESTINATION KEY (dst_idx) REFERENCES _tmp_nodes (idx));",
+    )
+    .map_err(|e| AppError::Database(e.to_string()))?;
+
+    let use_shortest = params.get("source_node_id").is_some() && params.get("max_hops").is_some();
+    let mut scores = vec![0.0_f64; nodes.len()];
+    let sql = if use_shortest {
+        let src_str = params
+            .get("source_node_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .replace('\'', "''");
+        let max_h = params
+            .get("max_hops")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(4)
+            .clamp(1, 16);
+        format!(
+            "SELECT idx_dst, MIN(path_len)::DOUBLE AS score \
+             FROM GRAPH_TABLE (_pg_csr MATCH ANY SHORTEST \
+             (v0:_tmp_nodes WHERE v0.node_id = '{src_str}')-[e:_tmp_edges]{{1,{max_h}}}->(v1:_tmp_nodes) \
+             COLUMNS (v1.idx AS idx_dst, path_length(e) AS path_len)) GROUP BY idx_dst"
+        )
+    } else {
+        String::from(
+            "SELECT idx_v AS idx_dst, lcc::DOUBLE AS score \
+             FROM local_clustering_coefficient(_pg_csr, '_tmp_nodes', '_tmp_edges')",
+        )
+    };
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    while let Some(r) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+        let idx_u32: u32 = r.get(0).map_err(|e| AppError::Database(e.to_string()))?;
+        let val: f64 = r.get(1).map_err(|e| AppError::Database(e.to_string()))?;
+        if let Ok(pos) = usize::try_from(idx_u32)
+            && let Some(slot) = scores.get_mut(pos)
+        {
+            *slot = val;
+        }
+    }
+    Ok(nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (nid, title))| PushdownNodeOutcome {
+            node_id: *nid,
+            title: title.clone(),
+            score: Some(scores.get(i).copied().unwrap_or(0.0)),
+            community: None,
+        })
+        .collect())
+}
+
+fn solve_local_clustering_fallback(
+    conn: &duckdb::Connection,
+    nodes: &[(Uuid, String)],
+) -> Result<Vec<PushdownNodeOutcome>, AppError> {
+    let mut scores = vec![0.0_f64; nodes.len()];
+    let mut stmt = conn
+        .prepare(
+            "WITH undir AS (
+                 SELECT src_idx AS u, dst_idx AS v FROM _tmp_edges WHERE src_idx <> dst_idx
+                 UNION
+                 SELECT dst_idx AS u, src_idx AS v FROM _tmp_edges WHERE src_idx <> dst_idx
+             ),
+             deg AS (
+                 SELECT u, COUNT(*)::DOUBLE AS d FROM undir GROUP BY u
+             ),
+             tri AS (
+                 SELECT a.u, COUNT(*)::DOUBLE AS closed_pairs
+                   FROM undir a
+                   JOIN undir b ON a.u = b.u AND a.v < b.v
+                   JOIN undir c ON c.u = a.v AND c.v = b.v
+                  GROUP BY a.u
+             )
+             SELECT n.idx,
+                    CASE WHEN COALESCE(d.d, 0.0) >= 2.0
+                         THEN (2.0 * COALESCE(t.closed_pairs, 0.0)) / (d.d * (d.d - 1.0))
+                         ELSE 0.0 END AS score
+               FROM _tmp_nodes n
+               LEFT JOIN deg d ON d.u = n.idx
+               LEFT JOIN tri t ON t.u = n.idx",
+        )
+        .map_err(|e| {
+            AppError::Database(format!("prepare local clustering fallback failed: {e}"))
+        })?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| AppError::Database(format!("query local clustering fallback failed: {e}")))?;
+    while let Some(r) = rows
+        .next()
+        .map_err(|e| AppError::Database(format!("read local clustering row failed: {e}")))?
+    {
+        let idx_u32: u32 = r.get(0).map_err(|e| AppError::Database(e.to_string()))?;
+        let val: f64 = r.get(1).map_err(|e| AppError::Database(e.to_string()))?;
+        if let Ok(pos) = usize::try_from(idx_u32)
+            && let Some(slot) = scores.get_mut(pos)
+        {
+            *slot = val;
+        }
+    }
+    Ok(nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (nid, title))| PushdownNodeOutcome {
+            node_id: *nid,
+            title: title.clone(),
+            score: Some(scores.get(i).copied().unwrap_or(0.0)),
+            community: None,
+        })
+        .collect())
+}
+
+fn solve_shortest_hop_fallback(
+    conn: &duckdb::Connection,
+    nodes: &[(Uuid, String)],
+    params: &serde_json::Value,
+) -> Result<Vec<PushdownNodeOutcome>, AppError> {
+    let src_str = params
+        .get("source_node_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .replace('\'', "''");
+    let max_h = params
+        .get("max_hops")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(4)
+        .clamp(1, 16);
+    let mut scores = vec![0.0_f64; nodes.len()];
+    let sql = format!(
+        "WITH RECURSIVE bfs(node_idx, hops) AS (
+             SELECT idx, 0 FROM _tmp_nodes WHERE node_id = '{src_str}'
+             UNION ALL
+             SELECT e.dst_idx, b.hops + 1
+               FROM bfs b
+               JOIN _tmp_edges e ON e.src_idx = b.node_idx
+              WHERE b.hops < {max_h}
+         ),
+         best AS (
+             SELECT node_idx, MIN(hops) AS min_hops FROM bfs GROUP BY node_idx
+         )
+         SELECT node_idx,
+                CASE WHEN min_hops > 0 THEN 1.0 / min_hops::DOUBLE ELSE 1.0 END AS score
+           FROM best"
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| AppError::Database(format!("prepare shortest hop fallback failed: {e}")))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| AppError::Database(format!("query shortest hop fallback failed: {e}")))?;
+    while let Some(r) = rows
+        .next()
+        .map_err(|e| AppError::Database(format!("read shortest hop row failed: {e}")))?
+    {
+        let idx_u32: u32 = r.get(0).map_err(|e| AppError::Database(e.to_string()))?;
+        let val: f64 = r.get(1).map_err(|e| AppError::Database(e.to_string()))?;
+        if let Ok(pos) = usize::try_from(idx_u32)
+            && let Some(slot) = scores.get_mut(pos)
+        {
+            *slot = val;
+        }
+    }
+    Ok(nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (nid, title))| PushdownNodeOutcome {
+            node_id: *nid,
+            title: title.clone(),
+            score: Some(scores.get(i).copied().unwrap_or(0.0)),
+            community: None,
+        })
+        .collect())
+}
+
 /// Executes `algo` via `DuckDB` relational algebra and returns full node outcomes for persistence.
 pub(crate) fn execute_duckdb_pushdown_all(
     algo: GraphAlgo,

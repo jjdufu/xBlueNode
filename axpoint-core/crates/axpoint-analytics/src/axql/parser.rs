@@ -117,6 +117,9 @@ pub enum AxqlFromSource {
     },
 }
 
+/// Maximum hop bound permitted in variable-length `FROM MATCH` path quantifiers (`*min..max`).
+pub const MAX_MATCH_VAR_HOPS: u32 = 16;
+
 /// Grounded single-chain or multi-branch `MATCH` graph pattern (`hop_endpoints.len() == hops.len()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchPathSpec {
@@ -126,6 +129,16 @@ pub struct MatchPathSpec {
     pub hops: Vec<MatchHopPat>,
     /// Zero-based `(left_vertex_idx, right_vertex_idx)` indices into `nodes` for each hop in `hops`.
     pub hop_endpoints: Vec<(usize, usize)>,
+    /// `true` when `FROM MATCH ANY SHORTEST ...` path minimization is requested (`03-STEP49` §49.0).
+    pub shortest_path: bool,
+}
+
+impl MatchPathSpec {
+    /// Returns `true` when the pattern uses `ANY SHORTEST` or any variable-length hop (`!= 1..=1`).
+    #[must_use]
+    pub fn requires_variable_path(&self) -> bool {
+        self.shortest_path || self.hops.iter().any(|h| h.min_hops != 1 || h.max_hops != 1)
+    }
 }
 
 /// Single `(alias:TypeName)` vertex pattern inside `FROM MATCH`.
@@ -137,15 +150,19 @@ pub struct MatchNodePat {
     pub type_name: String,
 }
 
-/// Single `-[alias?:EDGE_TYPE]->` or `<-[alias?:EDGE_TYPE]-` hop inside `FROM MATCH`.
+/// Single `-[alias?:EDGE_TYPE[*min..max]]->` or `<-[alias?:EDGE_TYPE[*min..max]]-` hop inside `FROM MATCH`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchHopPat {
     /// Optional edge variable alias (`[r:FULFILLS]`).
     pub edge_alias: Option<String>,
-    /// Declared `EdgeTypeSpec.name` (`FULFILLS`).
-    pub edge_type: String,
+    /// Declared `EdgeTypeSpec.name` (`Some("FULFILLS")`), or `None` for wildcard `[*1..k]`.
+    pub edge_type: Option<String>,
     /// Edge direction (`Out` for `-[...]->`, `In` for `<-[...]-`).
     pub direction: LinkDirection,
+    /// Minimum path length in hops (`1` for fixed single hop).
+    pub min_hops: u32,
+    /// Maximum path length in hops (`1` for fixed single hop, capped at [`MAX_MATCH_VAR_HOPS`]).
+    pub max_hops: u32,
 }
 
 /// Query string source passed into `MATCH_KNOWLEDGE(...)`.
@@ -588,7 +605,17 @@ fn try_desugar_from_clause(
     }
 
     if next_upper == "MATCH" {
-        let pat_start = skip_ws(chars, after_next);
+        let mut pat_start = skip_ws(chars, after_next);
+        let mut shortest_path = false;
+        let (kw1, after_kw1) = read_word(chars, pat_start);
+        if kw1.eq_ignore_ascii_case("ANY") {
+            let p_short = skip_ws(chars, after_kw1);
+            let (kw2, after_kw2) = read_word(chars, p_short);
+            if kw2.eq_ignore_ascii_case("SHORTEST") {
+                shortest_path = true;
+                pat_start = skip_ws(chars, after_kw2);
+            }
+        }
         if chars.get(pat_start) != Some(&'(') {
             return Err(bad_axql(
                 "JOIN_PATH_UNGROUNDED",
@@ -601,7 +628,8 @@ fn try_desugar_from_clause(
                 "only one FROM OBJECT(...) or FROM MATCH (...) source is allowed",
             ));
         }
-        let (match_spec, end_idx) = parse_match_chain(chars, pat_start)?;
+        let (mut match_spec, end_idx) = parse_match_chain(chars, pat_start)?;
+        match_spec.shortest_path = shortest_path;
         state.source = Some(AxqlFromSource::Match(match_spec));
         out.push_str("FROM \"");
         out.push_str(SENTINEL_MATCH_TABLE);

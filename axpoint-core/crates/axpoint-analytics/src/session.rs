@@ -343,6 +343,58 @@ impl LiveConnectionSpec {
     }
 }
 
+/// Safely attempts to load the pre-installed `duckpgq` community extension and activate its
+/// `SQL/PGQ` grammar on `conn` without ever downloading extensions at runtime (`03-STEP49` §49.0).
+///
+/// Returns `true` when `duckpgq` is installed and active; returns `false` cleanly otherwise.
+#[must_use]
+pub fn try_enable_duckpgq(conn: &duckdb::Connection) -> bool {
+    if conn
+        .execute_batch("SET autoinstall_known_extensions = false;")
+        .is_err()
+    {
+        return false;
+    }
+    match conn.execute_batch("LOAD duckpgq; SET active_grammar_extensions = ['duckpgq'];") {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::debug!(
+                error = %err,
+                "duckpgq extension unavailable in DuckDB session; falling back to CTE compiler"
+            );
+            false
+        }
+    }
+}
+
+/// Probes whether the pre-installed `duckpgq` community extension is available in-process
+/// without downloading extensions at runtime (`03-STEP49` §49.0).
+#[must_use]
+pub fn probe_duckpgq_available() -> bool {
+    duckdb::Connection::open_in_memory().is_ok_and(|conn| try_enable_duckpgq(&conn))
+}
+
+/// Controlled execution request for a materialized `DuckPGQ` `GRAPH_TABLE` query (`03-STEP49` §49.0).
+#[derive(Debug, Clone)]
+pub struct DuckpgqBatchExec<'a> {
+    /// Setup SQL statements (`CREATE OR REPLACE TEMP TABLE ...`, `CREATE OR REPLACE PROPERTY GRAPH ...`).
+    pub setup_sqls: Vec<String>,
+    /// Final `GRAPH_TABLE (...)` query returning Arrow batches.
+    pub query_sql: String,
+    /// Cleanup SQL statements (`DROP PROPERTY GRAPH IF EXISTS ...`, `DROP TABLE IF EXISTS ...`).
+    pub cleanup_sqls: Vec<String>,
+    /// Query timeout budget in milliseconds.
+    pub timeout_ms: Option<u64>,
+    /// Tenant catalog for column PII metadata.
+    pub catalog: &'a TenantCatalog,
+    /// Guarded fallback metadata used for column lineage and PII serialization.
+    pub guarded: &'a GuardedSql,
+    /// Whether unmasked PII was requested.
+    pub reveal_pii: bool,
+    /// Whether caller is authorized to reveal raw PII.
+    pub has_pii_raw_read: bool,
+}
+
 /// Hardened per-tenant in-memory `DuckDB` session (`05-STEP04` §04.2).
 pub struct TenantDb {
     conn: Arc<StdMutex<duckdb::Connection>>,
@@ -351,6 +403,7 @@ pub struct TenantDb {
     tenant_id: String,
     built_at: Instant,
     attached_live: HashSet<String>,
+    duckpgq_available: bool,
     catalog: StdRwLock<TenantCatalog>,
 }
 
@@ -414,6 +467,7 @@ impl TenantDb {
         }
 
         register_mask_udfs(&conn, tenant_id, None)?;
+        let duckpgq_available = try_enable_duckpgq(&conn);
         lock_duckdb_security(&conn, cfg, &allowed_dirs)?;
 
         let interrupt_handle = conn.interrupt_handle();
@@ -424,6 +478,7 @@ impl TenantDb {
             tenant_id: String::from(tenant_id),
             built_at: Instant::now(),
             attached_live,
+            duckpgq_available,
             catalog: StdRwLock::new(catalog),
         })
     }
@@ -458,6 +513,7 @@ impl TenantDb {
     pub fn from_connection(tenant_id: &str, conn: duckdb::Connection) -> Result<Self, AppError> {
         validate_tenant_ident(tenant_id)?;
         register_mask_udfs(&conn, tenant_id, None)?;
+        let duckpgq_available = try_enable_duckpgq(&conn);
         let interrupt_handle = conn.interrupt_handle();
         Ok(Self {
             conn: Arc::new(StdMutex::new(conn)),
@@ -466,8 +522,15 @@ impl TenantDb {
             tenant_id: String::from(tenant_id),
             built_at: Instant::now(),
             attached_live: HashSet::new(),
+            duckpgq_available,
             catalog: StdRwLock::new(TenantCatalog::new(tenant_id)),
         })
+    }
+
+    /// Returns `true` when the `duckpgq` community extension is loaded on this session.
+    #[must_use]
+    pub const fn duckpgq_available(&self) -> bool {
+        self.duckpgq_available
     }
 
     /// Returns the owning `tenant_id`.
@@ -601,6 +664,54 @@ impl TenantDb {
                 has_pii_raw_read,
                 catalog,
                 guarded,
+            },
+        )
+    }
+
+    /// Executes a `DuckPGQ` temp-table setup, `GRAPH_TABLE` query, and cleanup under `exec_gate`.
+    ///
+    /// # Errors
+    /// Returns `PERMISSION_DENIED`, `QUERY_TIMEOUT` (`504`), `SQL_REJECTED`, or `Database`.
+    pub async fn execute_duckpgq_statements(
+        &self,
+        exec: DuckpgqBatchExec<'_>,
+    ) -> Result<SerializedQueryOutput, AppError> {
+        if exec.reveal_pii && !exec.has_pii_raw_read {
+            return Err(AppError::Forbidden("PERMISSION_DENIED"));
+        }
+        let started = Instant::now();
+        let budget = resolve_timeout_duration(exec.timeout_ms);
+
+        let _gate = tokio::time::timeout(budget, self.exec_gate.lock())
+            .await
+            .map_err(|_| AppError::Timeout("QUERY_TIMEOUT"))?;
+
+        let remaining = budget.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(AppError::Timeout("QUERY_TIMEOUT"));
+        }
+
+        let (schema, batches) = self
+            .run_duckpgq_arrow_with_timeout(
+                exec.setup_sqls,
+                exec.query_sql.clone(),
+                exec.cleanup_sqls,
+                remaining,
+            )
+            .await?;
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        batches_to_query_result(
+            &schema,
+            &batches,
+            ResultSerializeOptions {
+                effective_max_rows: exec.guarded.effective_max_rows,
+                sql: exec.query_sql,
+                duration_ms,
+                reveal_pii: exec.reveal_pii,
+                has_pii_raw_read: exec.has_pii_raw_read,
+                catalog: exec.catalog,
+                guarded: exec.guarded,
             },
         )
     }
@@ -848,6 +959,122 @@ impl TenantDb {
             ))),
         }
     }
+
+    async fn run_duckpgq_arrow_with_timeout(
+        &self,
+        setup_sqls: Vec<String>,
+        query_sql: String,
+        cleanup_sqls: Vec<String>,
+        timeout: Duration,
+    ) -> Result<(arrow::datatypes::SchemaRef, Vec<RecordBatch>), AppError> {
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+        let ih = Arc::clone(&self.interrupt_handle);
+        let flag = Arc::clone(&timed_out);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = tokio::time::sleep(timeout) => {
+                    flag.store(true, Ordering::SeqCst);
+                    ih.interrupt();
+                }
+                _ = cancel_rx => {}
+            }
+        });
+
+        let conn_arc = Arc::clone(&self.conn);
+        let blocking_res = tokio::task::spawn_blocking(move || {
+            let conn_guard = match conn_arc.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            run_duckpgq_on_conn(&conn_guard, &setup_sqls, &query_sql, &cleanup_sqls)
+        })
+        .await;
+
+        let _watchdog_stopped = cancel_tx.send(());
+
+        match blocking_res {
+            Ok(Ok(pair)) => {
+                if timed_out.load(Ordering::SeqCst) {
+                    return Err(AppError::Timeout("QUERY_TIMEOUT"));
+                }
+                Ok(pair)
+            }
+            Ok(Err(err)) => {
+                if timed_out.load(Ordering::SeqCst) {
+                    Err(AppError::Timeout("QUERY_TIMEOUT"))
+                } else {
+                    Err(err)
+                }
+            }
+            Err(join_err) => Err(AppError::Database(format!(
+                "duckpgq blocking query task failed: {join_err}"
+            ))),
+        }
+    }
+}
+
+/// Runs `DuckPGQ` setup statements, `GRAPH_TABLE` query, and best-effort cleanup on `conn`.
+///
+/// # Errors
+/// Returns `QUERY_TIMEOUT`, `SQL_REJECTED`, or `Database` if setup or query fails.
+pub fn run_duckpgq_on_conn(
+    conn: &duckdb::Connection,
+    setup_sqls: &[String],
+    query_sql: &str,
+    cleanup_sqls: &[String],
+) -> Result<(arrow::datatypes::SchemaRef, Vec<RecordBatch>), AppError> {
+    let mut setup_err: Option<AppError> = None;
+    for stmt_sql in setup_sqls {
+        if let Err(err) = conn.execute_batch(stmt_sql) {
+            let msg = err.to_string();
+            setup_err = Some(if is_interrupt_error(&msg) {
+                AppError::Timeout("QUERY_TIMEOUT")
+            } else {
+                map_duckdb_exec_error(&msg)
+            });
+            break;
+        }
+    }
+
+    let query_res = if let Some(err) = setup_err {
+        Err(err)
+    } else {
+        match conn.prepare(query_sql) {
+            Ok(mut stmt) => match stmt.query_arrow([]) {
+                Ok(arrow_stream) => {
+                    let schema = arrow_stream.get_schema();
+                    let batches: Vec<RecordBatch> = arrow_stream.collect();
+                    Ok((schema, batches))
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    Err(if is_interrupt_error(&msg) {
+                        AppError::Timeout("QUERY_TIMEOUT")
+                    } else {
+                        map_duckdb_exec_error(&msg)
+                    })
+                }
+            },
+            Err(err) => {
+                let msg = err.to_string();
+                Err(if is_interrupt_error(&msg) {
+                    AppError::Timeout("QUERY_TIMEOUT")
+                } else {
+                    map_duckdb_exec_error(&msg)
+                })
+            }
+        }
+    };
+
+    for clean_sql in cleanup_sqls {
+        if let Err(err) = conn.execute_batch(clean_sql) {
+            tracing::debug!(error = %err, "cleanup temp DuckPGQ object failed");
+        }
+    }
+
+    query_res
 }
 
 /// LRU cache of per-tenant hardened [`TenantDb`] instances (`05-STEP04` §04.2).
