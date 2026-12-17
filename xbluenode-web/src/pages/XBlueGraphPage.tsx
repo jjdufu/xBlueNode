@@ -61,6 +61,7 @@ import {
   AlgoPanel,
   type AlgoVisualMode,
 } from "@/components/xbluegraph/AlgoPanel";
+import { TemporalWindowSlider } from "@/components/analytics/TemporalWindowSlider";
 import {
   GraphPatternBar,
   type GraphPatternFilterValues,
@@ -887,6 +888,22 @@ export function XBlueGraphPage({
                     />
                   )}
 
+                  <TemporalWindowSlider
+                    subgraph={activeSubgraph}
+                    compact
+                    onHighlightNodes={(entries) => {
+                      setAlgoMode("SCORE_SIZE");
+                      setAlgoEntries(entries);
+                      setColorMode("ALGO");
+                      setHighlightedPathIds(
+                        entries
+                          .filter((e) => (e.score ?? 0) > 0)
+                          .slice(0, 12)
+                          .map((e) => e.node_id)
+                      );
+                    }}
+                  />
+
                   <Card className="flex-1 min-h-0 p-0 overflow-hidden relative flex flex-col">
                     {layoutMode === "EGO" && canvasNodes.length > 0 && (
                       <div
@@ -1349,6 +1366,7 @@ export function XBlueGraphPage({
 
                                   {sideTab === "algo" && (
                                     <AlgoPanel
+                                      subgraph={activeSubgraph}
                                       onApplyVisualMapping={(mode, entries) => {
                                         setAlgoMode(mode);
                                         setAlgoEntries(entries);

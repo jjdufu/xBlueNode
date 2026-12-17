@@ -10,6 +10,7 @@ import {
   Play,
   Sparkles,
   TableProperties,
+  TrendingUp,
   Wand2,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
@@ -32,6 +33,8 @@ import {
 import { AxqlGraphSurface } from "@/components/analytics/AxqlGraphSurface";
 import { ChartPanel } from "@/components/analytics/ChartPanel";
 import { FederatedFacetBadge } from "@/components/analytics/FederatedFacetBadge";
+import { ForecastPanel } from "@/components/analytics/ForecastPanel";
+import { TemporalWindowSlider } from "@/components/analytics/TemporalWindowSlider";
 import { registerAnalyticsCopilotContext } from "@/lib/copilotBridge";
 import {
   ChartStudioPanel,
@@ -65,6 +68,7 @@ type StudioTab =
   | "axql"
   | "chart"
   | "pivot"
+  | "forecast"
   | "metrics"
   | "transform"
   | "data-api";
@@ -104,6 +108,9 @@ function resolveAnalyticsTab(rawTab: string | null): StudioTab {
   }
   if (normalized === "pivot") {
     return "pivot";
+  }
+  if (normalized === "forecast") {
+    return "forecast";
   }
   if (normalized === "metrics" || normalized === "semantic") {
     return "metrics";
@@ -192,6 +199,9 @@ export function AnalyticsStudioPage() {
   const [axqlViewMode, setAxqlViewMode] =
     useState<AxqlResultViewMode>("split");
   const [axqlError, setAxqlError] = useState<string | null>(null);
+  const [axqlTemporalHighlightIds, setAxqlTemporalHighlightIds] = useState<
+    Set<string>
+  >(new Set());
 
   useEffect(() => {
     setActiveTab(resolveAnalyticsTab(tabParam));
@@ -544,6 +554,12 @@ export function AnalyticsStudioPage() {
                   label: tx("透视表", "Pivot"),
                   icon: <TableProperties className="h-3.5 w-3.5" />,
                   testId: "analytics-tab-pivot",
+                },
+                {
+                  key: "forecast",
+                  label: tx("时序预测", "Forecast"),
+                  icon: <TrendingUp className="h-3.5 w-3.5 text-xblue" />,
+                  testId: "analytics-tab-forecast",
                 },
                 {
                   key: "metrics",
@@ -937,35 +953,60 @@ export function AnalyticsStudioPage() {
                           )}
                         </Card>
 
-                        <div className="flex-1 min-h-[280px]">
-                          {axqlViewMode === "table" ? (
-                            <ResultGrid
-                              columns={axqlColumns}
-                              rows={axqlRows}
-                              rowCount={axqlRowCount}
-                              truncated={false}
-                              durationMs={axqlDurationMs}
-                              sql={axqlPlan?.compiled_sql ?? axqlText}
+                        <div className="flex-1 min-h-[280px] flex flex-col gap-2">
+                          {(axqlViewMode === "graph" ||
+                            axqlViewMode === "split") && (
+                            <TemporalWindowSlider
+                              subgraph={axqlSubgraph}
+                              compact
+                              onHighlightNodes={(entries) => {
+                                setAxqlTemporalHighlightIds(
+                                  new Set(
+                                    entries
+                                      .filter((e) => (e.score ?? 0) > 0)
+                                      .slice(0, 12)
+                                      .map((e) => e.node_id)
+                                  )
+                                );
+                              }}
                             />
-                          ) : axqlViewMode === "graph" ? (
-                            <AxqlGraphSurface graph={axqlGraph} />
-                          ) : (
-                            <div className="grid grid-cols-1 xl:grid-cols-12 gap-2.5 h-full">
-                              <div className="xl:col-span-6 min-h-[260px]">
-                                <ResultGrid
-                                  columns={axqlColumns}
-                                  rows={axqlRows}
-                                  rowCount={axqlRowCount}
-                                  truncated={false}
-                                  durationMs={axqlDurationMs}
-                                  sql={axqlPlan?.compiled_sql ?? axqlText}
-                                />
-                              </div>
-                              <div className="xl:col-span-6 min-h-[260px]">
-                                <AxqlGraphSurface graph={axqlGraph} />
-                              </div>
-                            </div>
                           )}
+                          <div className="flex-1 min-h-[240px]">
+                            {axqlViewMode === "table" ? (
+                              <ResultGrid
+                                columns={axqlColumns}
+                                rows={axqlRows}
+                                rowCount={axqlRowCount}
+                                truncated={false}
+                                durationMs={axqlDurationMs}
+                                sql={axqlPlan?.compiled_sql ?? axqlText}
+                              />
+                            ) : axqlViewMode === "graph" ? (
+                              <AxqlGraphSurface
+                                graph={axqlGraph}
+                                highlightedNodeIds={axqlTemporalHighlightIds}
+                              />
+                            ) : (
+                              <div className="grid grid-cols-1 xl:grid-cols-12 gap-2.5 h-full">
+                                <div className="xl:col-span-6 min-h-[240px]">
+                                  <ResultGrid
+                                    columns={axqlColumns}
+                                    rows={axqlRows}
+                                    rowCount={axqlRowCount}
+                                    truncated={false}
+                                    durationMs={axqlDurationMs}
+                                    sql={axqlPlan?.compiled_sql ?? axqlText}
+                                  />
+                                </div>
+                                <div className="xl:col-span-6 min-h-[240px]">
+                                  <AxqlGraphSurface
+                                    graph={axqlGraph}
+                                    highlightedNodeIds={axqlTemporalHighlightIds}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </div>
                     )}
@@ -986,6 +1027,10 @@ export function AnalyticsStudioPage() {
                         onSelectDataset={setSelectedPivotDataset}
                         onSavePivotQuery={handleSavePivotQuery}
                       />
+                    )}
+
+                    {activeTab === "forecast" && (
+                      <ForecastPanel catalog={catalog} />
                     )}
 
                     {activeTab === "transform" && (
