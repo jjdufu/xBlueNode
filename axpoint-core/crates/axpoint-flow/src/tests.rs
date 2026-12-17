@@ -529,6 +529,14 @@ struct MemFlowState {
     datasets: HashMap<Uuid, Dataset>,
     score_models: HashMap<Uuid, ScoreModelRecord>,
     sim_replays: HashMap<Uuid, axpoint_domain::sim::SimReplayRecord>,
+    sim_sandboxes: HashMap<Uuid, axpoint_domain::topology::AxSandboxRecord>,
+    sim_graphs: HashMap<Uuid, axpoint_domain::sim::SimGraph>,
+    sim_optimizations: Vec<axpoint_domain::sim::SimOptimizationRecord>,
+    causal_runs: Vec<axpoint_domain::sim::CausalRunRecord>,
+    er_runs: Vec<axpoint_domain::studio::ErRunRecord>,
+    er_candidates: Vec<axpoint_domain::studio::ErCandidateRecord>,
+    forecast_runs: Vec<axpoint_domain::analytics::ForecastRunRecord>,
+    fmu_models: Vec<axpoint_domain::sim::FmuModelRecord>,
     next_step_id: i64,
     next_action_id: i64,
 }
@@ -3808,6 +3816,33 @@ mod step10_causal_sim_tests {
         ) -> impl Future<Output = Result<Vec<DocEntityGroup>, AppError>> {
             std::future::ready(Ok(Vec::new()))
         }
+        async fn create_er_run(
+            &self,
+            _t: &str,
+            run: &axpoint_domain::studio::ErRunRecord,
+            candidates: &[axpoint_domain::studio::ErCandidateRecord],
+        ) -> Result<axpoint_domain::studio::ErRunRecord, AppError> {
+            let mut guard = self.inner.lock().await;
+            guard.er_runs.push(run.clone());
+            guard.er_candidates.extend_from_slice(candidates);
+            Ok(run.clone())
+        }
+        async fn list_er_candidates(
+            &self,
+            _t: &str,
+            run_id: Uuid,
+            _limit: u32,
+        ) -> Result<Vec<axpoint_domain::studio::ErCandidateRecord>, AppError> {
+            Ok(self
+                .inner
+                .lock()
+                .await
+                .er_candidates
+                .iter()
+                .filter(|c| c.run_id == run_id)
+                .cloned()
+                .collect())
+        }
     }
 
     impl axpoint_domain::ports::AnalyticsRepository for MockStore {
@@ -4102,6 +4137,21 @@ mod step10_causal_sim_tests {
             guard.score_models.insert(id, rec.clone());
             Ok(rec)
         }
+        async fn save_forecast_run(
+            &self,
+            _t: &str,
+            record: &axpoint_domain::analytics::ForecastRunRecord,
+        ) -> Result<axpoint_domain::analytics::ForecastRunRecord, AppError> {
+            self.inner.lock().await.forecast_runs.push(record.clone());
+            Ok(record.clone())
+        }
+        async fn list_forecast_runs(
+            &self,
+            _t: &str,
+            _limit: u32,
+        ) -> Result<Vec<axpoint_domain::analytics::ForecastRunRecord>, AppError> {
+            Ok(self.inner.lock().await.forecast_runs.clone())
+        }
     }
 
     impl axpoint_domain::ports::SimRepository for MockStore {
@@ -4111,12 +4161,12 @@ mod step10_causal_sim_tests {
         ) -> impl Future<Output = Result<Vec<AxSandboxRecord>, AppError>> {
             std::future::ready(Ok(Vec::new()))
         }
-        fn get_sandbox(
+        async fn get_sandbox(
             &self,
             _t: &str,
-            _id: Uuid,
-        ) -> impl Future<Output = Result<Option<AxSandboxRecord>, AppError>> {
-            std::future::ready(Ok(None))
+            id: Uuid,
+        ) -> Result<Option<AxSandboxRecord>, AppError> {
+            Ok(self.inner.lock().await.sim_sandboxes.get(&id).cloned())
         }
         fn create_sandbox(
             &self,
@@ -4133,12 +4183,18 @@ mod step10_causal_sim_tests {
         ) -> impl Future<Output = Result<bool, AppError>> {
             std::future::ready(Ok(false))
         }
-        fn load_graph(
+        async fn load_graph(
             &self,
             _t: &str,
-            _id: Uuid,
-        ) -> impl Future<Output = Result<axpoint_domain::sim::SimGraph, AppError>> {
-            std::future::ready(Err(AppError::NotFound("MOCK")))
+            id: Uuid,
+        ) -> Result<axpoint_domain::sim::SimGraph, AppError> {
+            self.inner
+                .lock()
+                .await
+                .sim_graphs
+                .get(&id)
+                .cloned()
+                .ok_or(AppError::NotFound("MOCK"))
         }
         fn get_sandbox_graph(
             &self,
@@ -4392,6 +4448,41 @@ mod step10_causal_sim_tests {
             rec.series_lake_table = String::from(series_lake_table);
             rec.finished_at = Some(Utc::now());
             Ok(rec.clone())
+        }
+        async fn save_sim_optimization(
+            &self,
+            _t: &str,
+            record: &axpoint_domain::sim::SimOptimizationRecord,
+        ) -> Result<axpoint_domain::sim::SimOptimizationRecord, AppError> {
+            self.inner
+                .lock()
+                .await
+                .sim_optimizations
+                .push(record.clone());
+            Ok(record.clone())
+        }
+        async fn save_causal_run(
+            &self,
+            _t: &str,
+            record: &axpoint_domain::sim::CausalRunRecord,
+        ) -> Result<axpoint_domain::sim::CausalRunRecord, AppError> {
+            self.inner.lock().await.causal_runs.push(record.clone());
+            Ok(record.clone())
+        }
+        async fn get_fmu_model(
+            &self,
+            _t: &str,
+            subgraph_slug: &str,
+            slug: &str,
+        ) -> Result<Option<axpoint_domain::sim::FmuModelRecord>, AppError> {
+            Ok(self
+                .inner
+                .lock()
+                .await
+                .fmu_models
+                .iter()
+                .find(|m| m.subgraph_slug == subgraph_slug && m.slug == slug)
+                .cloned())
         }
     }
 
@@ -5017,6 +5108,504 @@ mod step10_causal_sim_tests {
                 .and_then(serde_json::Value::as_f64)
                 .is_some_and(|m| m > 1.0)
         );
+        Ok(())
+    }
+
+    struct MockStep50Sidecar {
+        target_node_id: Uuid,
+    }
+
+    impl axpoint_domain::ports::SidecarPort for MockStep50Sidecar {
+        fn parse_unified(
+            &self,
+            _t: &str,
+            _f: &str,
+            _c: &str,
+            _b: Vec<u8>,
+            _o: &BTreeMap<String, String>,
+        ) -> impl Future<Output = Result<axpoint_domain::axhub::UnifiedParseResponse, AppError>>
+        {
+            std::future::ready(Err(AppError::Unsupported("MOCK")))
+        }
+        fn parse_unified_by_path(
+            &self,
+            _t: &str,
+            _p: &str,
+            _f: &str,
+            _c: &str,
+            _o: &BTreeMap<String, String>,
+        ) -> impl Future<Output = Result<axpoint_domain::axhub::UnifiedParseResponse, AppError>>
+        {
+            std::future::ready(Err(AppError::Unsupported("MOCK")))
+        }
+        fn list_connector_types(
+            &self,
+            _t: &str,
+        ) -> impl Future<Output = Result<Vec<axpoint_domain::axhub::ConnectorSpecDto>, AppError>>
+        {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn test_connector(
+            &self,
+            _t: &str,
+            _r: &axpoint_domain::axhub::SidecarConnectorRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::axhub::ConnectionTestResult, AppError>>
+        {
+            std::future::ready(Err(AppError::Unsupported("MOCK")))
+        }
+        fn discover_connector(
+            &self,
+            _t: &str,
+            _r: &axpoint_domain::axhub::SidecarConnectorRequest,
+        ) -> impl Future<Output = Result<Vec<axpoint_domain::axhub::DiscoveredObject>, AppError>>
+        {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn preview_connector(
+            &self,
+            _t: &str,
+            _r: &axpoint_domain::axhub::SidecarPreviewRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::axhub::PreviewResponse, AppError>>
+        {
+            std::future::ready(Err(AppError::Unsupported("MOCK")))
+        }
+        fn sync_dataset(
+            &self,
+            _t: &str,
+            _s: &str,
+            _r: &axpoint_domain::axhub::SidecarSyncRequest,
+            _m: u64,
+        ) -> impl Future<Output = Result<SidecarSyncResult, AppError>> {
+            std::future::ready(Err(AppError::Unsupported("MOCK")))
+        }
+        fn commit_staging(
+            &self,
+            _t: &str,
+            _s: &str,
+            _r: &axpoint_domain::axhub::CommitStagingRequest,
+        ) -> impl Future<Output = Result<Vec<SidecarSyncResult>, AppError>> {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn preview_lake(
+            &self,
+            _t: &str,
+            _r: &axpoint_domain::axhub::LakePreviewRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::axhub::PreviewResponse, AppError>>
+        {
+            std::future::ready(Err(AppError::Unsupported("MOCK")))
+        }
+        fn list_snapshots(
+            &self,
+            _t: &str,
+            _s: &str,
+        ) -> impl Future<Output = Result<Vec<axpoint_domain::axhub::LakeSnapshotInfo>, AppError>>
+        {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn run_maintenance(
+            &self,
+            _t: &str,
+            _r: &axpoint_domain::axhub::LakeMaintenanceRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::axhub::LakeMaintenanceResult, AppError>>
+        {
+            std::future::ready(Err(AppError::Unsupported("MOCK")))
+        }
+        fn drop_lake_table(
+            &self,
+            _t: &str,
+            _s: &str,
+        ) -> impl Future<Output = Result<(), AppError>> {
+            std::future::ready(Ok(()))
+        }
+        fn materialize_derived_view(
+            &self,
+            _t: &str,
+            _s: &str,
+            _r: &axpoint_domain::analytics::MaterializeRequest,
+        ) -> impl Future<Output = Result<SidecarSyncResult, AppError>> {
+            std::future::ready(Err(AppError::Unsupported("MOCK")))
+        }
+        fn render_chart(
+            &self,
+            _t: &str,
+            _r: &axpoint_domain::export::RenderChartRequest,
+        ) -> impl Future<Output = Result<Vec<u8>, AppError>> {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn export_document(
+            &self,
+            _t: &str,
+            _s: &str,
+            _f: axpoint_domain::enums::ExportFormat,
+            _r: &axpoint_domain::export::SidecarExportRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::export::SidecarExportResponse, AppError>>
+        {
+            std::future::ready(Err(AppError::Unsupported("MOCK")))
+        }
+        fn analyze_pii(
+            &self,
+            _t: &str,
+            _r: &axpoint_domain::guard::PiiAnalyzeRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::guard::PiiAnalyzeResponse, AppError>>
+        {
+            std::future::ready(Err(AppError::Unsupported("MOCK")))
+        }
+        fn anonymize_pii(
+            &self,
+            _t: &str,
+            _r: &axpoint_domain::guard::PiiAnonymizeRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::guard::PiiAnonymizeResponse, AppError>>
+        {
+            std::future::ready(Err(AppError::Unsupported("MOCK")))
+        }
+        fn run_optimize_solve(
+            &self,
+            _tenant_id: &str,
+            _req: &axpoint_domain::sim::OptimizeSolveRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::OptimizeSolveResponse, AppError>>
+        {
+            std::future::ready(Ok(axpoint_domain::sim::OptimizeSolveResponse {
+                optimization_id: None,
+                linked_scenario_id: None,
+                status: axpoint_domain::enums::OptimizeStatus::Optimal,
+                objective_value: Some(50.0),
+                optimality_gap: Some(0.0),
+                proposed_actions: vec![AxSimAction {
+                    target_node_id: self.target_node_id,
+                    metric_key: String::from("v"),
+                    mode: Some(InterventionMode::Absolute),
+                    value: Some(50.0),
+                    delta_ratio: None,
+                    at_step: 0,
+                }],
+                binding_constraints: Vec::new(),
+                shadow_prices: BTreeMap::new(),
+                verified_by_forward_kernel: false,
+                residual_breaches: Vec::new(),
+                diagnostics_json: serde_json::json!({}),
+                duration_ms: 5,
+            }))
+        }
+        fn run_causal_rca(
+            &self,
+            _tenant_id: &str,
+            req: &axpoint_domain::sim::CausalRcaRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::CausalRcaResponse, AppError>>
+        {
+            std::future::ready(Ok(axpoint_domain::sim::CausalRcaResponse {
+                run_id: None,
+                target_node: req.target_node.clone(),
+                attributions: vec![axpoint_domain::sim::CausalRcaNodeAttribution {
+                    node: String::from("UPSTREAM"),
+                    contribution: 0.9,
+                    ci_low: Some(0.75),
+                    ci_high: Some(0.98),
+                    share: 1.0,
+                }],
+                duration_ms: 4,
+            }))
+        }
+        fn run_er_link(
+            &self,
+            _tenant_id: &str,
+            _req: &axpoint_domain::studio::SidecarErLinkRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::studio::SidecarErLinkResponse, AppError>>
+        {
+            std::future::ready(Ok(axpoint_domain::studio::SidecarErLinkResponse {
+                pairs_evaluated: 4,
+                candidates: vec![axpoint_domain::studio::SidecarErCandidate {
+                    left_source: String::from("left_t"),
+                    left_key: String::from("A1"),
+                    right_source: String::from("right_t"),
+                    right_key: String::from("B1"),
+                    match_probability: 0.91,
+                    match_weight: 5.5,
+                    cluster_id: String::from("C1"),
+                    bayes_breakdown: serde_json::json!({}),
+                }],
+                model_params_json: serde_json::json!({}),
+                duration_ms: 6,
+            }))
+        }
+        fn run_forecast(
+            &self,
+            _tenant_id: &str,
+            req: &axpoint_domain::analytics::ForecastRunRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::analytics::ForecastRunResponse, AppError>>
+        {
+            std::future::ready(Ok(axpoint_domain::analytics::ForecastRunResponse {
+                run_id: None,
+                model_kind: req.model_kind,
+                reconciliation: req.reconciliation,
+                empirical_coverage: Some(0.92),
+                max_reconciliation_error: 0.0,
+                points: vec![axpoint_domain::analytics::ForecastPoint {
+                    entity_id: String::from("E1"),
+                    step: String::from("t+1"),
+                    y_hat: 12.0,
+                    pred_lower: Some(10.0),
+                    pred_upper: Some(14.0),
+                }],
+                metrics_json: serde_json::json!({ "mae": 0.8 }),
+                output_dataset: req.output_dataset.clone(),
+                duration_ms: 7,
+            }))
+        }
+        fn run_fmu_simulate(
+            &self,
+            _tenant_id: &str,
+            req: &axpoint_domain::sim::FmuSimulateRequest,
+        ) -> impl Future<Output = Result<axpoint_domain::sim::FmuSimulateResponse, AppError>>
+        {
+            std::future::ready(Ok(axpoint_domain::sim::FmuSimulateResponse {
+                fmi_version: axpoint_domain::enums::FmiVersion::V2_0,
+                timestamps: vec![req.start_time, req.stop_time],
+                outputs: BTreeMap::from([(String::from("y"), vec![1.0, 2.0])]),
+                duration_ms: 3,
+            }))
+        }
+    }
+
+    async fn seed_step50_mock_store(store: &MockStore, sb_id: Uuid, n_src: Uuid, n_dst: Uuid) {
+        let mut guard = store.inner.lock().await;
+        guard.sim_sandboxes.insert(
+            sb_id,
+            AxSandboxRecord {
+                id: sb_id,
+                name: String::from("sb50"),
+                status: axpoint_domain::sim::SandboxStatus::Ready,
+                scope: axpoint_domain::sim::SandboxScope::default(),
+                node_count: 2,
+                link_count: 1,
+                base_captured_at: Some(Utc::now()),
+                schema_version: Some(1),
+                created_by: None,
+                actions: Vec::new(),
+                sim_result: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+                as_of_ts: None,
+                base_schema_hash: String::new(),
+                schema_drifted: false,
+            },
+        );
+        guard.sim_graphs.insert(
+            sb_id,
+            axpoint_domain::sim::SimGraph {
+                nodes: vec![
+                    axpoint_domain::sim::SimNode {
+                        id: n_src,
+                        type_name: String::from("Plant"),
+                        node_key: String::from("P1"),
+                        title: String::from("P1"),
+                        metrics: BTreeMap::from([(String::from("v"), 100.0)]),
+                        properties: serde_json::Map::new(),
+                        geo: None,
+                        geo_shape: None,
+                        row_version: 1,
+                    },
+                    axpoint_domain::sim::SimNode {
+                        id: n_dst,
+                        type_name: String::from("Port"),
+                        node_key: String::from("PT1"),
+                        title: String::from("PT1"),
+                        metrics: BTreeMap::from([(String::from("v"), 100.0)]),
+                        properties: serde_json::Map::new(),
+                        geo: None,
+                        geo_shape: None,
+                        row_version: 1,
+                    },
+                ],
+                links: vec![axpoint_domain::sim::SimLink {
+                    id: Uuid::new_v4(),
+                    link_type: String::from("SHIPS"),
+                    src_node_id: n_src,
+                    dst_node_id: n_dst,
+                    weight: 1.0,
+                }],
+                edge_specs: BTreeMap::new(),
+            },
+        );
+        guard.fmu_models.push(axpoint_domain::sim::FmuModelRecord {
+            id: Uuid::new_v4(),
+            subgraph_slug: String::from("main"),
+            slug: String::from("boiler"),
+            display_name: String::from("Boiler"),
+            fmi_version: axpoint_domain::enums::FmiVersion::V2_0,
+            storage_rel_path: String::from("fmu/boiler.fmu"),
+            sha256_hex: String::from("a").repeat(64),
+            input_vars_json: serde_json::json!(["u"]),
+            output_vars_json: serde_json::json!(["y"]),
+            created_by: None,
+            created_at: Utc::now(),
+        });
+    }
+
+    fn build_test_step50_registry(
+        store: &Arc<MockStore>,
+        n_src: Uuid,
+    ) -> axpoint_domain::flow::OperatorRegistry {
+        crate::build_step50_operator_registry(crate::Step50OperatorDeps {
+            step10: Step10OperatorDeps {
+                step09: Step09OperatorDeps {
+                    step07: Step07OperatorDeps {
+                        store: Arc::clone(store),
+                        analytics: Arc::new(MockAnalytics),
+                        sql_materializer: Some(Arc::new(NoopMat)),
+                        ai: Arc::new(CountingAi {
+                            chats: std::sync::atomic::AtomicUsize::new(0),
+                        }),
+                        lake: Arc::new(MockLake),
+                        url_guard: Arc::new(StrictSsrfGuard),
+                        cred_unsealer: Some(Arc::new(NoopUnsealer)),
+                    },
+                    agent_task: Arc::new(MockAgentTaskPort),
+                },
+                sim_port: Arc::new(MockSimPort::default()),
+            },
+            sidecar: Arc::new(MockStep50Sidecar {
+                target_node_id: n_src,
+            }),
+        })
+    }
+
+    #[tokio::test]
+    async fn build_step50_operator_registry_executes_all_five_science_operators()
+    -> Result<(), AppError> {
+        let sb_id = Uuid::new_v4();
+        let n_src = Uuid::new_v4();
+        let n_dst = Uuid::new_v4();
+        let store = Arc::new(MockStore::default());
+        seed_step50_mock_store(&store, sb_id, n_src, n_dst).await;
+        let reg = build_test_step50_registry(&store, n_src);
+
+        let opt_op = reg
+            .get(FlowOperator::OptimizeSolve)
+            .ok_or(AppError::NotFound("OPT_OP"))?;
+        let OperatorOutcome::Completed(opt_out) = opt_op
+            .execute(&make_ctx(
+                Uuid::new_v4(),
+                Environment::Prod,
+                serde_json::json!({
+                    "sandbox_id": sb_id,
+                    "solver_kind": "ORTOOLS_CPSAT",
+                    "spec": {
+                        "name": "verify-redline",
+                        "objective": { "target_node_id": n_dst, "metric_key": "v", "direction": "MAXIMIZE" },
+                        "constraints": [{ "id": "c1", "target_node_id": n_dst, "metric_key": "v", "op": "GTE", "threshold": 80.0 }]
+                    }
+                }),
+            ))
+            .await?
+        else {
+            return Err(AppError::Config(String::from("expected OptimizeSolve Completed")));
+        };
+        assert_eq!(
+            opt_out.get("verified_by_forward_kernel"),
+            Some(&serde_json::json!(false))
+        );
+
+        let rca_op = reg
+            .get(FlowOperator::CausalRca)
+            .ok_or(AppError::NotFound("RCA_OP"))?;
+        let OperatorOutcome::Completed(rca_out) = rca_op
+            .execute(&make_ctx(
+                Uuid::new_v4(),
+                Environment::Prod,
+                serde_json::json!({ "target_node": "PORT_DELAY", "dag_edges": [{"src": "A", "dst": "B"}] }),
+            ))
+            .await?
+        else {
+            return Err(AppError::Config(String::from("expected CausalRca Completed")));
+        };
+        assert!(rca_out.get("run_id").is_some());
+
+        let er_op = reg
+            .get(FlowOperator::EntityResolve)
+            .ok_or(AppError::NotFound("ER_OP"))?;
+        let OperatorOutcome::Completed(er_out) = er_op
+            .execute(&make_ctx(
+                Uuid::new_v4(),
+                Environment::Prod,
+                serde_json::json!({
+                    "mode": "LINK",
+                    "left_lake_table": "left_t",
+                    "right_lake_table": "right_t",
+                    "id_column": "id"
+                }),
+            ))
+            .await?
+        else {
+            return Err(AppError::Config(String::from(
+                "expected EntityResolve Completed",
+            )));
+        };
+        assert_eq!(er_out.get("candidate_count"), Some(&serde_json::json!(1)));
+        assert_forecast_and_fmu_ops(&reg).await
+    }
+
+    async fn assert_forecast_and_fmu_ops(
+        reg: &axpoint_domain::flow::OperatorRegistry,
+    ) -> Result<(), AppError> {
+        let fc_op = reg
+            .get(FlowOperator::ForecastSeries)
+            .ok_or(AppError::NotFound("FC_OP"))?;
+        assert!(
+            fc_op
+                .execute(&make_ctx(
+                    Uuid::new_v4(),
+                    Environment::Prod,
+                    serde_json::json!({
+                        "dataset_name": "grid",
+                        "model_kind": "LIGHTGBM_CONFORMAL",
+                        "horizon_steps": 14,
+                        "embargo_steps": 7
+                    }),
+                ))
+                .await
+                .is_err()
+        );
+        let OperatorOutcome::Completed(fc_out) = fc_op
+            .execute(&make_ctx(
+                Uuid::new_v4(),
+                Environment::Prod,
+                serde_json::json!({
+                    "dataset_name": "grid",
+                    "model_kind": "LIGHTGBM_CONFORMAL",
+                    "reconciliation": "MINT_SHRINK",
+                    "horizon_steps": 14,
+                    "embargo_steps": 14
+                }),
+            ))
+            .await?
+        else {
+            return Err(AppError::Config(String::from(
+                "expected ForecastSeries Completed",
+            )));
+        };
+        assert_eq!(fc_out.get("points_count"), Some(&serde_json::json!(1)));
+
+        let fmu_op = reg
+            .get(FlowOperator::FmuCoSim)
+            .ok_or(AppError::NotFound("FMU_OP"))?;
+        let OperatorOutcome::Completed(fmu_out) = fmu_op
+            .execute(&make_ctx(
+                Uuid::new_v4(),
+                Environment::Prod,
+                serde_json::json!({
+                    "model_slug": "boiler",
+                    "start_time": 0.0,
+                    "stop_time": 10.0,
+                    "step_size": 1.0
+                }),
+            ))
+            .await?
+        else {
+            return Err(AppError::Config(String::from(
+                "expected FmuCoSim Completed",
+            )));
+        };
+        assert_eq!(fmu_out.get("step_count"), Some(&serde_json::json!(2)));
         Ok(())
     }
 }

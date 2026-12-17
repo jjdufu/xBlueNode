@@ -12,38 +12,43 @@ use axpoint_domain::builder::{
     resolve_deep_links,
 };
 use axpoint_domain::enums::{
-    AblationRunStatus, AggFn, Cardinality, DataType, DesignMaturity, HarnessRunStatus, JobKind,
-    MappingSourceMode, PropagationPathKind, SemanticLayerTier,
+    AblationRunStatus, AggFn, AuditAction, Cardinality, DataType, DesignMaturity, ErDecision,
+    ErMode, HarnessRunStatus, JobKind, MappingSourceMode, OutboxTopic, PropagationPathKind,
+    SemanticLayerTier,
 };
 use axpoint_domain::expr::{EvalEnv, Expr, ExprValue, eval as eval_expr, parse as parse_expr};
+use axpoint_domain::geo_ops::{H3NodeSample, H3RollupRequest};
 use axpoint_domain::graph::GeoPoint;
-use axpoint_domain::platform::NewJob;
+use axpoint_domain::guard::NodeTypePolicySpec;
+use axpoint_domain::platform::{AuditRecord, NewJob, NewOutboxEvent};
 use axpoint_domain::ports::StudioRepository;
 use axpoint_domain::rollup::{FourPathDependencyPlan, FourPathRuleStep};
 use axpoint_domain::studio::{
     AblationCaseOutcome, AblationCaseSpec, AblationMutationKind, AblationRunRecord,
     AblationVerifyRequest, AggRuleSpec, CertifySubgraphRequest, ConfirmProposalsRequest,
-    CreateDraftRequest, CreateSubgraphRequest, DatasetValidationMeta, DerivedRuleSpec,
-    DocEntityGroup, DomainObjectListQuery, DownstreamConsumerBinding, DownstreamConsumerKind,
-    DraftSnapshotReason, DraftSnapshotSummary, DraftSource, DraftStatus, EdgeAggRuleSpec,
-    EdgeDerivedRuleSpec, EdgeTypeSpec, HoldoutAssertionSpec, ImpactScanRequest,
-    InvokeObjectActionRequest, InvokeObjectActionResponse, IssueSeverity, LinkDirection,
-    MappingMode, MappingRecord, MappingRejectSample, MappingRunRecord, MappingRunStatus,
-    MappingSpec, MergePreview, MergePreviewRequest, MergeSubgraphRequest, NodeTypeSpec,
-    PropertySpec, PublishDraftRequest, PublishDraftResponse, PublishedSchemaResponse,
-    RuntimeCertReport, SaveSchemaDirectRequest, SchemaDiff, SchemaDoc, SchemaDraft,
-    SchemaImpactItem, SchemaImpactReport, SchemaVersionDetail, SchemaVersionSummary, SubgraphInfo,
-    TriggerMappingRunRequest, TriggerMappingRunResponse, UpdateDraftRequest, UpdateSubgraphRequest,
-    ValidationContext, ValidationIssue, apply_merge, diff_schema, preview_merge,
-    validate_with_metrics,
+    CreateDraftRequest, CreateSubgraphRequest, DatasetValidationMeta, DecideErCandidateRequest,
+    DerivedRuleSpec, DocEntityGroup, DomainObjectListQuery, DownstreamConsumerBinding,
+    DownstreamConsumerKind, DraftSnapshotReason, DraftSnapshotSummary, DraftSource, DraftStatus,
+    EdgeAggRuleSpec, EdgeDerivedRuleSpec, EdgeTypeSpec, ErCandidateRecord, ErRunRecord,
+    HoldoutAssertionSpec, ImpactScanRequest, InvokeObjectActionRequest, InvokeObjectActionResponse,
+    IssueSeverity, LinkDirection, MappingMode, MappingRecord, MappingRejectSample,
+    MappingRunRecord, MappingRunStatus, MappingSpec, MergePreview, MergePreviewRequest,
+    MergeSubgraphRequest, NodeTypeSpec, PropertySpec, PublishDraftRequest, PublishDraftResponse,
+    PublishedSchemaResponse, RuntimeCertReport, SaveSchemaDirectRequest, SchemaDiff, SchemaDoc,
+    SchemaDraft, SchemaImpactItem, SchemaImpactReport, SchemaVersionDetail, SchemaVersionSummary,
+    SubgraphInfo, TriggerMappingRunRequest, TriggerMappingRunResponse, UpdateDraftRequest,
+    UpdateSubgraphRequest, ValidationContext, ValidationIssue, apply_merge, diff_schema,
+    preview_merge, validate_with_metrics,
 };
 use axpoint_domain::topology::BlueNode;
 use chrono::{DateTime, Utc};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, QueryBuilder, Row, Transaction};
 use uuid::Uuid;
 
 use crate::PgStore;
 use crate::jobs::enqueue_job_tx;
+use crate::nodes::append_pg_row_policy_case;
+use crate::outbox::insert_outbox_tx;
 use crate::tenant::begin_tenant_tx;
 
 /// Key used to batch 1-hop neighbor queries across multiple parent nodes (`DataLoader` & REST).
@@ -2573,6 +2578,7 @@ impl StudioRepository for PgStore {
                FROM hg_paras p
                JOIN hg_edges m
                  ON m.tenant_id = p.tenant_id AND m.src_id = p.id AND m.rel_type = 'MENTIONS'
+                AND m.valid_to IS NULL
                JOIN hg_entities ent
                  ON ent.tenant_id = p.tenant_id AND ent.id = m.dst_id
               WHERE p.tenant_id = $1
@@ -2614,6 +2620,7 @@ impl StudioRepository for PgStore {
                    JOIN hg_entities e2 ON e2.tenant_id = rel.tenant_id AND e2.id = rel.dst_id
                   WHERE rel.tenant_id = $1
                     AND rel.rel_type = 'RELATES'
+                    AND rel.valid_to IS NULL
                     AND rel.src_id = ANY($2)
                     AND rel.dst_id = ANY($2)
                   ORDER BY rel.weight DESC
@@ -3016,6 +3023,548 @@ impl StudioRepository for PgStore {
         })?;
 
         rows.iter().map(decode_harness_run_row).collect()
+    }
+
+    async fn create_er_run(
+        &self,
+        tenant_id: &str,
+        run: &ErRunRecord,
+        candidates: &[ErCandidateRecord],
+    ) -> Result<ErRunRecord, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let run_row = sqlx::query(
+            "INSERT INTO xb_er_runs (
+                 id, tenant_id, subgraph_slug, mode, status, spec_json,
+                 summary_json, candidate_count, created_by, created_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             RETURNING id, subgraph_slug, mode, status, spec_json,
+                       summary_json, candidate_count, created_by, created_at",
+        )
+        .bind(run.id)
+        .bind(tenant_id)
+        .bind(&run.subgraph_slug)
+        .bind(run.mode.as_str())
+        .bind(&run.status)
+        .bind(&run.spec_json)
+        .bind(&run.summary_json)
+        .bind(run.candidate_count)
+        .bind(run.created_by)
+        .bind(run.created_at)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("insert xb_er_runs failed: {err}")))?;
+
+        if !candidates.is_empty() {
+            insert_er_candidates_batch_tx(&mut tx, tenant_id, candidates).await?;
+        }
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit create_er_run tx failed: {err}")))?;
+        decode_er_run_row(&run_row)
+    }
+
+    async fn list_er_candidates(
+        &self,
+        tenant_id: &str,
+        run_id: Uuid,
+        limit: u32,
+    ) -> Result<Vec<ErCandidateRecord>, AppError> {
+        let capped = i64::from(limit.clamp(1, 500));
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let rows = sqlx::query(
+            "SELECT id, run_id, left_source, left_key, right_source, right_key,
+                    match_probability, match_weight, cluster_id, bayes_breakdown,
+                    decision, decided_by, decided_at
+               FROM xb_er_candidates
+              WHERE tenant_id = $1 AND run_id = $2
+              ORDER BY match_probability DESC, id ASC
+              LIMIT $3",
+        )
+        .bind(tenant_id)
+        .bind(run_id)
+        .bind(capped)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("list xb_er_candidates failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit list_er_candidates tx failed: {err}"))
+        })?;
+        rows.iter().map(decode_er_candidate_row).collect()
+    }
+
+    async fn decide_er_candidate(
+        &self,
+        tenant_id: &str,
+        candidate_id: Uuid,
+        actor_user_id: Option<Uuid>,
+        req: DecideErCandidateRequest,
+    ) -> Result<Option<ErCandidateRecord>, AppError> {
+        if !matches!(
+            req.decision,
+            ErDecision::Merged | ErDecision::Bridged | ErDecision::Rejected
+        ) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "decision must be MERGED, BRIDGED, or REJECTED",
+            ));
+        }
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let lock_opt = sqlx::query(
+            "SELECT c.id, c.run_id, c.left_source, c.left_key, c.right_source, c.right_key,
+                    c.match_probability, r.subgraph_slug
+               FROM xb_er_candidates c
+               JOIN xb_er_runs r ON r.id = c.run_id AND r.tenant_id = c.tenant_id
+              WHERE c.tenant_id = $1 AND c.id = $2
+              FOR UPDATE OF c",
+        )
+        .bind(tenant_id)
+        .bind(candidate_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("lock xb_er_candidates failed: {err}")))?;
+
+        let Some(existing) = lock_opt else {
+            return Ok(None);
+        };
+        let updated_row = sqlx::query(
+            "UPDATE xb_er_candidates
+                SET decision = $3,
+                    decided_by = $4,
+                    decided_at = NOW()
+              WHERE tenant_id = $1 AND id = $2
+              RETURNING id, run_id, left_source, left_key, right_source, right_key,
+                        match_probability, match_weight, cluster_id, bayes_breakdown,
+                        decision, decided_by, decided_at",
+        )
+        .bind(tenant_id)
+        .bind(candidate_id)
+        .bind(req.decision.as_str())
+        .bind(actor_user_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("update xb_er_candidates failed: {err}")))?;
+
+        let record = decode_er_candidate_row(&updated_row)?;
+        if matches!(req.decision, ErDecision::Merged | ErDecision::Bridged) {
+            let subgraph_slug: String = existing.get("subgraph_slug");
+            link_er_merged_entities_tx(&mut tx, tenant_id, &subgraph_slug, &record).await?;
+        }
+        record_er_decision_audit_tx(&mut tx, tenant_id, actor_user_id, &record, req.reason).await?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit decide_er_candidate tx failed: {err}"))
+        })?;
+        Ok(Some(record))
+    }
+}
+
+async fn insert_er_candidates_batch_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    candidates: &[ErCandidateRecord],
+) -> Result<(), AppError> {
+    let cap = candidates.len();
+    let mut ids = Vec::with_capacity(cap);
+    let mut run_ids = Vec::with_capacity(cap);
+    let mut left_sources = Vec::with_capacity(cap);
+    let mut left_keys = Vec::with_capacity(cap);
+    let mut right_sources = Vec::with_capacity(cap);
+    let mut right_keys = Vec::with_capacity(cap);
+    let mut probs = Vec::with_capacity(cap);
+    let mut weights = Vec::with_capacity(cap);
+    let mut clusters = Vec::with_capacity(cap);
+    let mut breakdowns = Vec::with_capacity(cap);
+    let mut decisions = Vec::with_capacity(cap);
+    for c in candidates {
+        ids.push(c.id);
+        run_ids.push(c.run_id);
+        left_sources.push(c.left_source.clone());
+        left_keys.push(c.left_key.clone());
+        right_sources.push(c.right_source.clone());
+        right_keys.push(c.right_key.clone());
+        probs.push(c.match_probability.clamp(0.0, 1.0));
+        weights.push(c.match_weight);
+        clusters.push(c.cluster_id.clone());
+        breakdowns.push(c.bayes_breakdown.clone());
+        decisions.push(String::from(c.decision.as_str()));
+    }
+    sqlx::query(
+        "INSERT INTO xb_er_candidates (
+             id, tenant_id, run_id, left_source, left_key, right_source, right_key,
+             match_probability, match_weight, cluster_id, bayes_breakdown, decision
+         )
+         SELECT u.id, $1, u.run_id, u.left_source, u.left_key, u.right_source, u.right_key,
+                u.match_probability, u.match_weight, u.cluster_id, u.bayes_breakdown, u.decision
+           FROM UNNEST(
+               $2::uuid[], $3::uuid[], $4::text[], $5::text[], $6::text[], $7::text[],
+               $8::float8[], $9::float8[], $10::text[], $11::jsonb[], $12::text[]
+           ) AS u(
+               id, run_id, left_source, left_key, right_source, right_key,
+               match_probability, match_weight, cluster_id, bayes_breakdown, decision
+           )",
+    )
+    .bind(tenant_id)
+    .bind(&ids)
+    .bind(&run_ids)
+    .bind(&left_sources)
+    .bind(&left_keys)
+    .bind(&right_sources)
+    .bind(&right_keys)
+    .bind(&probs)
+    .bind(&weights)
+    .bind(&clusters)
+    .bind(&breakdowns)
+    .bind(&decisions)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("bulk insert xb_er_candidates failed: {err}")))?;
+    Ok(())
+}
+
+async fn link_er_merged_entities_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    subgraph_slug: &str,
+    record: &ErCandidateRecord,
+) -> Result<(), AppError> {
+    let left_node: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM xb_nodes
+          WHERE tenant_id = $1 AND subgraph_slug = $2 AND node_key = $3
+          ORDER BY CASE WHEN type_name = $4 THEN 0 ELSE 1 END, updated_at DESC
+          LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(subgraph_slug)
+    .bind(&record.left_key)
+    .bind(&record.left_source)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("lookup left xb_node for ER failed: {err}")))?;
+
+    let right_node: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM xb_nodes
+          WHERE tenant_id = $1 AND subgraph_slug = $2 AND node_key = $3
+          ORDER BY CASE WHEN type_name = $4 THEN 0 ELSE 1 END, updated_at DESC
+          LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(subgraph_slug)
+    .bind(&record.right_key)
+    .bind(&record.right_source)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("lookup right xb_node for ER failed: {err}")))?;
+
+    if let (Some(src_id), Some(dst_id)) = (left_node, right_node)
+        && src_id != dst_id
+    {
+        let props = serde_json::json!({
+            "er_candidate_id": record.id,
+            "er_run_id": record.run_id,
+            "decision": record.decision.as_str(),
+            "cluster_id": record.cluster_id,
+        });
+        sqlx::query(
+            "INSERT INTO xb_links (
+                 tenant_id, subgraph_slug, link_type, src_node_id, dst_node_id, weight, properties
+             )
+             VALUES ($1, $2, 'SAME_ENTITY_AS', $3, $4, $5, $6)
+             ON CONFLICT (tenant_id, subgraph_slug, link_type, src_node_id, dst_node_id) DO UPDATE SET
+                 weight = EXCLUDED.weight,
+                 properties = xb_links.properties || EXCLUDED.properties,
+                 row_version = xb_links.row_version + 1,
+                 updated_at = NOW()",
+        )
+        .bind(tenant_id)
+        .bind(subgraph_slug)
+        .bind(src_id)
+        .bind(dst_id)
+        .bind(record.match_probability)
+        .bind(props)
+        .execute(&mut **tx)
+        .await
+        .map_err(|err| AppError::Database(format!("upsert SAME_ENTITY_AS xb_links failed: {err}")))?;
+    }
+
+    if let Some(target_nid) = right_node.or(left_node) {
+        let ent_opt: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM hg_entities
+              WHERE tenant_id = $1 AND (name_norm = lower(btrim($2)) OR name_norm = lower(btrim($3)))
+              ORDER BY occur_count DESC
+              LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(&record.left_key)
+        .bind(&record.right_key)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|err| AppError::Database(format!("lookup hg_entities for ER failed: {err}")))?;
+
+        if let Some(eid) = ent_opt {
+            sqlx::query(
+                "INSERT INTO xb_entity_links (
+                     tenant_id, entity_id, node_id, match_method, confidence, confirmed, rejected
+                 )
+                 VALUES ($1, $2, $3, 'MANUAL', $4, TRUE, FALSE)
+                 ON CONFLICT (entity_id, node_id) DO UPDATE SET
+                     confidence = GREATEST(xb_entity_links.confidence, EXCLUDED.confidence),
+                     confirmed = TRUE,
+                     rejected = FALSE",
+            )
+            .bind(tenant_id)
+            .bind(eid)
+            .bind(target_nid)
+            .bind(record.match_probability)
+            .execute(&mut **tx)
+            .await
+            .map_err(|err| {
+                AppError::Database(format!("upsert ER xb_entity_links failed: {err}"))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+async fn record_er_decision_audit_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    actor_user_id: Option<Uuid>,
+    record: &ErCandidateRecord,
+    reason: Option<String>,
+) -> Result<(), AppError> {
+    let ev = NewOutboxEvent {
+        topic: OutboxTopic::NodeMetricsChanged,
+        payload: serde_json::json!({
+            "kind": "ER_CANDIDATE_DECIDED",
+            "candidate_id": record.id,
+            "run_id": record.run_id,
+            "decision": record.decision.as_str(),
+        }),
+    };
+    let _ = insert_outbox_tx(tx, tenant_id, &ev).await?;
+
+    crate::audit::insert_chained_audit_tx(
+        tx,
+        &AuditRecord {
+            tenant_id: String::from(tenant_id),
+            user_id: actor_user_id,
+            username: actor_user_id.map_or_else(|| String::from("system"), |u| u.to_string()),
+            action: AuditAction::ErCandidateDecide,
+            resource_ref: format!("er_candidate:{}", record.id),
+            status_code: 200,
+            client_ip: String::new(),
+            trace_id: String::new(),
+            detail_json: serde_json::json!({
+                "run_id": record.run_id,
+                "decision": record.decision.as_str(),
+                "reason": reason,
+                "left_key": record.left_key,
+                "right_key": record.right_key,
+            }),
+            created_at: Utc::now(),
+        },
+    )
+    .await
+}
+
+fn decode_er_run_row(row: &sqlx::postgres::PgRow) -> Result<ErRunRecord, AppError> {
+    let mode = ErMode::from_str(&row.get::<String, _>("mode"))?;
+    Ok(ErRunRecord {
+        id: row.get("id"),
+        subgraph_slug: row.get("subgraph_slug"),
+        mode,
+        status: row.get("status"),
+        spec_json: row.get("spec_json"),
+        summary_json: row.get("summary_json"),
+        candidate_count: row.get("candidate_count"),
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+    })
+}
+
+fn decode_er_candidate_row(row: &sqlx::postgres::PgRow) -> Result<ErCandidateRecord, AppError> {
+    let decision = ErDecision::from_str(&row.get::<String, _>("decision"))?;
+    Ok(ErCandidateRecord {
+        id: row.get("id"),
+        run_id: row.get("run_id"),
+        left_source: row.get("left_source"),
+        left_key: row.get("left_key"),
+        right_source: row.get("right_source"),
+        right_key: row.get("right_key"),
+        match_probability: row.get("match_probability"),
+        match_weight: row.get("match_weight"),
+        cluster_id: row.get("cluster_id"),
+        bayes_breakdown: row.get("bayes_breakdown"),
+        decision,
+        decided_by: row.get("decided_by"),
+        decided_at: row.get("decided_at"),
+    })
+}
+
+impl PgStore {
+    /// Loads row-policy-filtered spatial samples for `POST /api/xblue/geo/h3-rollup` (`04-STEP50` §50.0).
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] if querying `xb_nodes` fails.
+    pub async fn query_h3_rollup_nodes(
+        &self,
+        tenant_id: &str,
+        req: &H3RollupRequest,
+        node_type_policies: &BTreeMap<String, NodeTypePolicySpec>,
+    ) -> Result<Vec<H3NodeSample>, AppError> {
+        let subgraph_slug = req
+            .subgraph
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("main");
+        let metric_key = req
+            .metric
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+            "SELECT geo_lng, geo_lat, h3_res7, h3_res9, metrics
+               FROM xb_nodes
+              WHERE tenant_id = ",
+        );
+        qb.push_bind(String::from(tenant_id));
+        qb.push(" AND subgraph_slug = ");
+        qb.push_bind(String::from(subgraph_slug));
+        qb.push(" AND (geo_lng IS NOT NULL OR h3_res7 IS NOT NULL OR h3_res9 IS NOT NULL)");
+        if let Some(tname) = req
+            .type_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            qb.push(" AND type_name = ");
+            qb.push_bind(String::from(tname));
+        }
+        append_pg_row_policy_case(&mut qb, node_type_policies);
+        qb.push(" ORDER BY id ASC LIMIT 50000");
+
+        let rows =
+            qb.build().fetch_all(&mut *tx).await.map_err(|err| {
+                AppError::Database(format!("query H3 rollup xb_nodes failed: {err}"))
+            })?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit query_h3_rollup_nodes tx failed: {err}"))
+        })?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let h3_i64 = if req.resolution <= 7 {
+                r.get::<Option<i64>, _>("h3_res7")
+            } else {
+                r.get::<Option<i64>, _>("h3_res9")
+            };
+            let metrics: serde_json::Value = r.get("metrics");
+            let metric_value = metric_key.and_then(|mk| {
+                metrics
+                    .get(mk)
+                    .and_then(serde_json::Value::as_f64)
+                    .filter(|v| v.is_finite())
+            });
+            out.push(H3NodeSample {
+                lng: r.get("geo_lng"),
+                lat: r.get("geo_lat"),
+                h3_i64,
+                metric_value,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Loads row-policy-filtered `xb_nodes` and `xb_links` in `subgraph_slug` as EDB predicates
+    /// for `POST /api/xblue/subgraphs/{slug}/datalog-eval` (`04-STEP50` §50.0).
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] if querying `xb_nodes` or `xb_links` fails.
+    pub async fn load_subgraph_datalog_facts(
+        &self,
+        tenant_id: &str,
+        subgraph_slug: &str,
+        node_type_policies: &BTreeMap<String, NodeTypePolicySpec>,
+    ) -> Result<BTreeMap<String, Vec<Vec<String>>>, AppError> {
+        let clean_slug = {
+            let trimmed = subgraph_slug.trim();
+            if trimmed.is_empty() { "main" } else { trimmed }
+        };
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+            "SELECT id, type_name, node_key, properties
+               FROM xb_nodes
+              WHERE tenant_id = ",
+        );
+        qb.push_bind(String::from(tenant_id));
+        qb.push(" AND subgraph_slug = ");
+        qb.push_bind(String::from(clean_slug));
+        append_pg_row_policy_case(&mut qb, node_type_policies);
+        qb.push(" ORDER BY id ASC LIMIT 20000");
+
+        let node_rows =
+            qb.build().fetch_all(&mut *tx).await.map_err(|err| {
+                AppError::Database(format!("load datalog xb_nodes failed: {err}"))
+            })?;
+        let mut visible_ids = BTreeSet::new();
+        let mut node_tuples = Vec::with_capacity(node_rows.len());
+        let mut blocked_tuples = Vec::new();
+        for r in node_rows {
+            let id: Uuid = r.get("id");
+            let tname: String = r.get("type_name");
+            let nkey: String = r.get("node_key");
+            let props: serde_json::Value = r.get("properties");
+            visible_ids.insert(id);
+            node_tuples.push(vec![id.to_string(), tname, nkey]);
+            if props
+                .get("blocked")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+            {
+                blocked_tuples.push(vec![id.to_string()]);
+            }
+        }
+
+        let link_rows = sqlx::query(
+            "SELECT link_type, src_node_id, dst_node_id, COALESCE(weight, 1.0) AS weight
+               FROM xb_links
+              WHERE tenant_id = $1 AND subgraph_slug = $2
+              ORDER BY id ASC
+              LIMIT 50000",
+        )
+        .bind(tenant_id)
+        .bind(clean_slug)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("load datalog xb_links failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!(
+                "commit load_subgraph_datalog_facts tx failed: {err}"
+            ))
+        })?;
+
+        let mut edge_tuples = Vec::new();
+        for r in link_rows {
+            let src: Uuid = r.get("src_node_id");
+            let dst: Uuid = r.get("dst_node_id");
+            if visible_ids.contains(&src) && visible_ids.contains(&dst) {
+                let lt: String = r.get("link_type");
+                let w: f64 = r.get("weight");
+                edge_tuples.push(vec![lt, src.to_string(), dst.to_string(), format!("{w}")]);
+            }
+        }
+
+        let mut facts = BTreeMap::new();
+        facts.insert(String::from("node"), node_tuples);
+        facts.insert(String::from("edge"), edge_tuples);
+        if !blocked_tuples.is_empty() {
+            facts.insert(String::from("blocked"), blocked_tuples);
+        }
+        Ok(facts)
     }
 }
 

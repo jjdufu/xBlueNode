@@ -2736,6 +2736,602 @@ fn values_effectively_equal(old_val: Option<f64>, new_val: Option<f64>) -> bool 
     }
 }
 
+/// Signed Z-Set weight record (`old_val -> -1`, `new_val -> +1`) for incremental rollup maintenance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ZSetWeightRecord {
+    /// Child node identifier.
+    pub node_id: Uuid,
+    /// Metric key associated with the record.
+    pub metric: String,
+    /// Numeric value present in this retracted/inserted tuple.
+    pub value: f64,
+    /// Multiplicity weight: `-1` for retraction, `+1` for insertion.
+    pub weight: i8,
+}
+
+/// Single-node or CDC metric change submitted to Z-Set incremental `FourPath` maintenance.
+#[derive(Debug, Clone)]
+pub struct ZSetNodeDelta {
+    /// Identifier of the mutated child node.
+    pub node_id: Uuid,
+    /// Schema type name of the mutated child node.
+    pub type_name: String,
+    /// Metric name that changed.
+    pub metric: String,
+    /// Value before mutation (`None` when newly added).
+    pub old_value: Option<f64>,
+    /// Value after mutation (`None` when removed or null).
+    pub new_value: Option<f64>,
+    /// Node properties before mutation (used for `AggRuleSpec.filter` transitions).
+    pub old_properties: serde_json::Map<String, serde_json::Value>,
+    /// Node properties after mutation (used for `AggRuleSpec.filter` transitions).
+    pub new_properties: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Summary returned by [`reconcile_zset_vs_full_in_memory`] and [`PgStore::apply_zset_cdc_rollup`].
+#[derive(Debug, Clone, Default)]
+pub struct ZSetRollupResult {
+    /// Signed `(-1, +1)` Z-Set weight records constructed from the input deltas.
+    pub weight_records: Vec<ZSetWeightRecord>,
+    /// Parent/ancestor node IDs actually modified by incremental propagation.
+    pub affected_parents: BTreeSet<Uuid>,
+    /// Total parent metric updates persisted or applied.
+    pub updated_metrics: usize,
+}
+
+/// In-memory node state for Z-Set incremental `FourPath` rollup reconciliation.
+#[derive(Debug, Clone)]
+pub struct ZSetNodeSnapshot {
+    /// Node UUID.
+    pub id: Uuid,
+    /// Schema node type name.
+    pub type_name: String,
+    /// Node business key.
+    pub node_key: String,
+    /// Arbitrary JSON properties map.
+    pub properties: serde_json::Map<String, serde_json::Value>,
+    /// Current metric map (`metric -> value`).
+    pub metrics: BTreeMap<String, f64>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+/// In-memory link state for Z-Set incremental `FourPath` rollup reconciliation.
+#[derive(Debug, Clone)]
+pub struct ZSetLinkSnapshot {
+    /// Link UUID.
+    pub id: Uuid,
+    /// Schema link type name.
+    pub link_type: String,
+    /// Source node UUID.
+    pub src_node_id: Uuid,
+    /// Destination node UUID.
+    pub dst_node_id: Uuid,
+    /// Link weight (default `1.0`).
+    pub weight: f64,
+}
+
+/// Summary comparing Z-Set incremental `FourPath` execution with full recomputation.
+#[derive(Debug, Clone)]
+pub struct ZSetReconciliationReport {
+    /// Summary of incremental Z-Set updates.
+    pub incremental: ZSetRollupResult,
+    /// Final metric maps per node from Z-Set maintenance.
+    pub zset_metrics: BTreeMap<Uuid, BTreeMap<String, f64>>,
+    /// Final metric maps per node from full topological recomputation.
+    pub full_metrics: BTreeMap<Uuid, BTreeMap<String, f64>>,
+}
+
+/// Builds signed `(-1, +1)` Z-Set weight records from a [`ZSetNodeDelta`] (`04-STEP50` §50.0).
+#[must_use]
+pub fn build_zset_weight_records(delta: &ZSetNodeDelta) -> Vec<ZSetWeightRecord> {
+    let mut records = Vec::with_capacity(2);
+    if let Some(old_v) = delta.old_value.filter(|v| v.is_finite()) {
+        records.push(ZSetWeightRecord {
+            node_id: delta.node_id,
+            metric: delta.metric.clone(),
+            value: normalize_zero(old_v),
+            weight: -1,
+        });
+    }
+    if let Some(new_v) = delta.new_value.filter(|v| v.is_finite()) {
+        records.push(ZSetWeightRecord {
+            node_id: delta.node_id,
+            metric: delta.metric.clone(),
+            value: normalize_zero(new_v),
+            weight: 1,
+        });
+    }
+    records
+}
+
+/// Reconciles incremental Z-Set `SUM`/`COUNT` `FourPath` deltas against pure in-memory full recomputation (`04-STEP50` §50.0).
+#[must_use]
+pub fn reconcile_zset_vs_full_in_memory(
+    doc: &SchemaDoc,
+    initial_nodes: &[ZSetNodeSnapshot],
+    links: &[ZSetLinkSnapshot],
+    deltas: &[ZSetNodeDelta],
+) -> ZSetReconciliationReport {
+    let now_rfc = Utc::now().to_rfc3339();
+    let mut link_map: BTreeMap<Uuid, MemLink> = links
+        .iter()
+        .map(|l| {
+            (
+                l.id,
+                MemLink {
+                    id: l.id,
+                    link_type: l.link_type.clone(),
+                    src_node_id: l.src_node_id,
+                    dst_node_id: l.dst_node_id,
+                    weight: l.weight,
+                    properties: serde_json::Map::new(),
+                    metrics: BTreeMap::new(),
+                    updated_at: Utc::now(),
+                    dirty_metrics: BTreeMap::new(),
+                },
+            )
+        })
+        .collect();
+
+    let mut base_nodes = BTreeMap::new();
+    for n in initial_nodes {
+        base_nodes.insert(
+            n.id,
+            MemNode {
+                id: n.id,
+                type_name: n.type_name.clone(),
+                node_key: n.node_key.clone(),
+                properties: n.properties.clone(),
+                metrics: n.metrics.clone(),
+                updated_at: n.updated_at,
+                dirty_metrics: BTreeMap::new(),
+            },
+        );
+    }
+
+    let plan = FourPathDependencyPlan::from_schema(doc);
+    let mut init_stats = FourPathExecStats::default();
+    for step in &plan.steps {
+        apply_four_path_step(
+            step,
+            &mut base_nodes,
+            &mut link_map,
+            &now_rfc,
+            &mut init_stats,
+        );
+    }
+
+    let mut zset_nodes = clone_mem_nodes(&base_nodes);
+    let mut full_nodes = clone_mem_nodes(&base_nodes);
+    for d in deltas {
+        for map in [&mut zset_nodes, &mut full_nodes] {
+            if let Some(node) = map.get_mut(&d.node_id) {
+                match d.new_value.filter(|v| v.is_finite()) {
+                    Some(nv) => {
+                        node.metrics.insert(d.metric.clone(), normalize_zero(nv));
+                    }
+                    None => {
+                        node.metrics.remove(&d.metric);
+                    }
+                }
+                node.properties.clone_from(&d.new_properties);
+            }
+        }
+    }
+
+    let incremental =
+        apply_zset_four_path_deltas(doc, &mut zset_nodes, &link_map, deltas, &now_rfc);
+    let mut full_stats = FourPathExecStats::default();
+    for step in &plan.steps {
+        apply_four_path_step(
+            step,
+            &mut full_nodes,
+            &mut link_map,
+            &now_rfc,
+            &mut full_stats,
+        );
+    }
+
+    ZSetReconciliationReport {
+        incremental,
+        zset_metrics: zset_nodes
+            .into_iter()
+            .map(|(id, n)| (id, n.metrics))
+            .collect(),
+        full_metrics: full_nodes
+            .into_iter()
+            .map(|(id, n)| (id, n.metrics))
+            .collect(),
+    }
+}
+
+fn clone_mem_nodes(src: &BTreeMap<Uuid, MemNode>) -> BTreeMap<Uuid, MemNode> {
+    src.iter()
+        .map(|(&id, n)| {
+            (
+                id,
+                MemNode {
+                    id: n.id,
+                    type_name: n.type_name.clone(),
+                    node_key: n.node_key.clone(),
+                    properties: n.properties.clone(),
+                    metrics: n.metrics.clone(),
+                    updated_at: n.updated_at,
+                    dirty_metrics: BTreeMap::new(),
+                },
+            )
+        })
+        .collect()
+}
+
+struct ZSetExecState<'a> {
+    nodes: &'a mut BTreeMap<Uuid, MemNode>,
+    links: &'a BTreeMap<Uuid, MemLink>,
+    now_rfc: &'a str,
+    pending: BTreeMap<(String, String), Vec<ZSetNodeDelta>>,
+    result: ZSetRollupResult,
+    stats: FourPathExecStats,
+}
+
+fn apply_zset_four_path_deltas(
+    doc: &SchemaDoc,
+    nodes: &mut BTreeMap<Uuid, MemNode>,
+    links: &BTreeMap<Uuid, MemLink>,
+    deltas: &[ZSetNodeDelta],
+    now_rfc: &str,
+) -> ZSetRollupResult {
+    let mut weight_records = Vec::new();
+    let mut pending: BTreeMap<(String, String), Vec<ZSetNodeDelta>> = BTreeMap::new();
+    for delta in deltas {
+        weight_records.extend(build_zset_weight_records(delta));
+        pending
+            .entry((delta.type_name.clone(), delta.metric.clone()))
+            .or_default()
+            .push(delta.clone());
+    }
+
+    let plan = FourPathDependencyPlan::from_schema(doc);
+    let mut state = ZSetExecState {
+        nodes,
+        links,
+        now_rfc,
+        pending,
+        result: ZSetRollupResult {
+            weight_records,
+            affected_parents: BTreeSet::new(),
+            updated_metrics: 0,
+        },
+        stats: FourPathExecStats::default(),
+    };
+
+    for step in &plan.steps {
+        match step {
+            FourPathRuleStep::NodeAgg {
+                parent_type,
+                rule,
+                path_kind: PropagationPathKind::VertexToVertex,
+            } => apply_zset_v2v_step(parent_type, rule, &mut state),
+            FourPathRuleStep::NodeDerived {
+                type_name,
+                target_metric,
+                expression,
+                ..
+            } => apply_zset_derived_step(type_name, target_metric, expression, &mut state),
+            _ => {}
+        }
+    }
+
+    state.result
+}
+
+fn filter_passes_snapshot(
+    filter_ast: Option<&Expr>,
+    metric: &str,
+    val: Option<f64>,
+    props: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let Some(ast) = filter_ast else {
+        return true;
+    };
+    let mut metrics = BTreeMap::new();
+    if let Some(v) = val.filter(|f| f.is_finite()) {
+        metrics.insert(String::from(metric), v);
+    }
+    let mut env = EvalEnv::default();
+    add_runtime_scope(&mut env, "self", &metrics, props, true);
+    matches!(eval_expr(ast, &env).value, ExprValue::Bool(true))
+}
+
+fn compute_zset_contribution(
+    op: AggFn,
+    weight_by_link: bool,
+    link_weight: f64,
+    val: Option<f64>,
+    filter_ok: bool,
+) -> f64 {
+    if !filter_ok {
+        return 0.0;
+    }
+    let Some(v) = val.filter(|f| f.is_finite()) else {
+        return 0.0;
+    };
+    match op {
+        AggFn::Sum => {
+            let eff_w = if weight_by_link && link_weight.is_finite() {
+                link_weight
+            } else {
+                1.0
+            };
+            v * eff_w
+        }
+        AggFn::Count => 1.0,
+        _ => 0.0,
+    }
+}
+
+fn apply_zset_v2v_step(parent_type: &str, rule: &AggRuleSpec, state: &mut ZSetExecState<'_>) {
+    let child_deltas = state
+        .pending
+        .get(&(rule.source_type_name.clone(), rule.source_metric.clone()))
+        .cloned()
+        .unwrap_or_default();
+    if child_deltas.is_empty() {
+        return;
+    }
+
+    let filter_ast = rule
+        .filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|f| parse_expr(f).ok());
+
+    let delta_by_child: BTreeMap<Uuid, &ZSetNodeDelta> =
+        child_deltas.iter().map(|d| (d.node_id, d)).collect();
+    let mut parent_adjustments: BTreeMap<Uuid, f64> = BTreeMap::new();
+    let mut touched_parents: BTreeSet<Uuid> = BTreeSet::new();
+
+    for link in state.links.values() {
+        if link.link_type != rule.via_link_type {
+            continue;
+        }
+        let (parent_id, child_id) = match rule.direction {
+            LinkDirection::Out => (link.src_node_id, link.dst_node_id),
+            LinkDirection::In => (link.dst_node_id, link.src_node_id),
+        };
+        let Some(delta) = delta_by_child.get(&child_id) else {
+            continue;
+        };
+        if state
+            .nodes
+            .get(&parent_id)
+            .is_none_or(|p| p.type_name != parent_type)
+        {
+            continue;
+        }
+        touched_parents.insert(parent_id);
+
+        if matches!(rule.op, AggFn::Sum | AggFn::Count) {
+            let old_ok = filter_passes_snapshot(
+                filter_ast.as_ref(),
+                &rule.source_metric,
+                delta.old_value,
+                &delta.old_properties,
+            );
+            let new_ok = filter_passes_snapshot(
+                filter_ast.as_ref(),
+                &rule.source_metric,
+                delta.new_value,
+                &delta.new_properties,
+            );
+            let old_contrib = compute_zset_contribution(
+                rule.op,
+                rule.weight_by_link,
+                link.weight,
+                delta.old_value,
+                old_ok,
+            );
+            let new_contrib = compute_zset_contribution(
+                rule.op,
+                rule.weight_by_link,
+                link.weight,
+                delta.new_value,
+                new_ok,
+            );
+            let entry = parent_adjustments.entry(parent_id).or_insert(0.0);
+            *entry += new_contrib - old_contrib;
+        }
+    }
+
+    for pid in touched_parents {
+        let new_val_opt = if matches!(rule.op, AggFn::Sum | AggFn::Count) {
+            let adj = parent_adjustments.get(&pid).copied().unwrap_or(0.0);
+            let prev = state
+                .nodes
+                .get(&pid)
+                .and_then(|n| n.metrics.get(&rule.target_metric).copied())
+                .unwrap_or(0.0);
+            Some(prev + adj)
+        } else {
+            eval_v2v_for_node(pid, rule, filter_ast.as_ref(), state.nodes, state.links)
+        };
+        if let Some(new_val) = new_val_opt {
+            record_zset_parent_update(pid, &rule.target_metric, new_val, "AGGREGATION", state);
+        }
+    }
+}
+
+fn apply_zset_derived_step(
+    type_name: &str,
+    target_metric: &str,
+    expression: &str,
+    state: &mut ZSetExecState<'_>,
+) {
+    let Ok(ast) = parse_expr(expression) else {
+        return;
+    };
+    let (ref_metrics, _ref_props) = collect_references(&ast);
+    let candidate_ids: BTreeSet<Uuid> = ref_metrics
+        .iter()
+        .filter_map(|m| state.pending.get(&(String::from(type_name), m.clone())))
+        .flat_map(|list| list.iter().map(|d| d.node_id))
+        .collect();
+    if candidate_ids.is_empty() {
+        return;
+    }
+
+    for nid in candidate_ids {
+        let computed = state.nodes.get(&nid).and_then(|n| {
+            if n.type_name != type_name {
+                return None;
+            }
+            let mut env = EvalEnv::default();
+            add_runtime_scope(&mut env, "self", &n.metrics, &n.properties, true);
+            match eval_expr(&ast, &env).value {
+                ExprValue::Number(v) if v.is_finite() => Some(v),
+                _ => None,
+            }
+        });
+        if let Some(val) = computed {
+            record_zset_parent_update(nid, target_metric, val, "DERIVED", state);
+        }
+    }
+}
+
+fn record_zset_parent_update(
+    node_id: Uuid,
+    target_metric: &str,
+    raw_val: f64,
+    tag: &'static str,
+    state: &mut ZSetExecState<'_>,
+) {
+    let Some(node) = state.nodes.get_mut(&node_id) else {
+        return;
+    };
+    let val = normalize_zero(raw_val);
+    let old = node.metrics.get(target_metric).copied();
+    if values_effectively_equal(old, Some(val)) {
+        return;
+    }
+    let old_props = node.properties.clone();
+    update_mem_node_metric(
+        node,
+        target_metric,
+        val,
+        tag,
+        state.now_rfc,
+        &mut state.stats,
+    );
+    let new_props = node.properties.clone();
+    state.result.affected_parents.insert(node_id);
+    state.result.updated_metrics = state.result.updated_metrics.saturating_add(1);
+    state
+        .pending
+        .entry((node.type_name.clone(), String::from(target_metric)))
+        .or_default()
+        .push(ZSetNodeDelta {
+            node_id,
+            type_name: node.type_name.clone(),
+            metric: String::from(target_metric),
+            old_value: old,
+            new_value: Some(val),
+            old_properties: old_props,
+            new_properties: new_props,
+        });
+}
+
+impl PgStore {
+    /// Applies incremental Z-Set `SUM`/`COUNT` `FourPath` deltas in PostgreSQL under `acquire_tenant_agg_xact_lock`,
+    /// touching only affected ancestor nodes and emitting `NodeMetricsChanged` outbox events (`04-STEP50` §50.0).
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] if loading schema, nodes, links, or persisting updates fails.
+    pub async fn apply_zset_cdc_rollup(
+        &self,
+        tenant_id: &str,
+        subgraph_slug: &str,
+        deltas: &[ZSetNodeDelta],
+    ) -> Result<ZSetRollupResult, AppError> {
+        if deltas.is_empty() {
+            return Ok(ZSetRollupResult::default());
+        }
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        acquire_tenant_agg_xact_lock(&mut tx, tenant_id).await?;
+
+        let doc = crate::studio_repo::load_schema_doc_tx(&mut tx, tenant_id, subgraph_slug).await?;
+        let plan = FourPathDependencyPlan::from_schema(&doc);
+        if plan.steps.is_empty() {
+            tx.commit()
+                .await
+                .map_err(|err| AppError::Database(format!("commit empty zset rollup tx: {err}")))?;
+            return Ok(ZSetRollupResult::default());
+        }
+
+        let mut nodes = load_subgraph_mem_nodes_tx(&mut tx, tenant_id, subgraph_slug).await?;
+        let links = load_subgraph_mem_links_tx(&mut tx, tenant_id, subgraph_slug).await?;
+        let now = Utc::now();
+        let now_rfc = now.to_rfc3339();
+        let mut state = ZSetExecState {
+            nodes: &mut nodes,
+            links: &links,
+            now_rfc: &now_rfc,
+            pending: BTreeMap::new(),
+            result: ZSetRollupResult {
+                weight_records: deltas.iter().flat_map(build_zset_weight_records).collect(),
+                affected_parents: BTreeSet::new(),
+                updated_metrics: 0,
+            },
+            stats: FourPathExecStats::default(),
+        };
+        for d in deltas {
+            state
+                .pending
+                .entry((d.type_name.clone(), d.metric.clone()))
+                .or_default()
+                .push(d.clone());
+        }
+        for step in &plan.steps {
+            match step {
+                FourPathRuleStep::NodeAgg {
+                    parent_type,
+                    rule,
+                    path_kind: PropagationPathKind::VertexToVertex,
+                } => apply_zset_v2v_step(parent_type, rule, &mut state),
+                FourPathRuleStep::NodeDerived {
+                    type_name,
+                    target_metric,
+                    expression,
+                    ..
+                } => apply_zset_derived_step(type_name, target_metric, expression, &mut state),
+                _ => {}
+            }
+        }
+        let result = state.result;
+        let mut exec_stats = state.stats;
+        persist_dirty_mem_nodes_tx(&mut tx, tenant_id, now, &nodes, &mut exec_stats).await?;
+
+        if !result.affected_parents.is_empty() {
+            let node_ids: Vec<Uuid> = result.affected_parents.iter().copied().collect();
+            let metrics: Vec<String> = exec_stats.changed_node_metrics.iter().cloned().collect();
+            let ev = NewOutboxEvent {
+                topic: OutboxTopic::NodeMetricsChanged,
+                payload: serde_json::json!({
+                    "node_ids": node_ids,
+                    "metrics": metrics,
+                    "origin": "ZSET_INCREMENTAL",
+                }),
+            };
+            let _ = insert_outbox_tx(&mut tx, tenant_id, &ev).await?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit apply_zset_cdc_rollup tx: {err}")))?;
+        Ok(result)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2833,5 +3429,141 @@ mod tests {
         assert!(values_effectively_equal(Some(100.0), Some(100.0 + 1e-13)));
         assert!(!values_effectively_equal(Some(100.0), Some(100.001)));
         assert!(!values_effectively_equal(Some(0.0), None));
+    }
+
+    #[test]
+    fn zset_incremental_sum_and_count_update_only_affected_ancestors_and_reconcile() {
+        let doc = build_zset_test_schema();
+        let now = Utc::now();
+        let (r1, _r2, w1, _w2, s1) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let (r2, w2, s2, s3) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let mk_node = |id: Uuid, ty: &str, key: &str, qty: Option<f64>| {
+            let mut metrics = BTreeMap::new();
+            if let Some(v) = qty {
+                metrics.insert(String::from("qty"), v);
+            }
+            ZSetNodeSnapshot {
+                id,
+                type_name: String::from(ty),
+                node_key: String::from(key),
+                properties: serde_json::Map::new(),
+                metrics,
+                updated_at: now,
+            }
+        };
+        let mk_link = |lt: &str, src: Uuid, dst: Uuid| ZSetLinkSnapshot {
+            id: Uuid::new_v4(),
+            link_type: String::from(lt),
+            src_node_id: src,
+            dst_node_id: dst,
+            weight: 1.0,
+        };
+        let nodes = vec![
+            mk_node(r1, "Region", "R1", None),
+            mk_node(r2, "Region", "R2", None),
+            mk_node(w1, "Warehouse", "W1", None),
+            mk_node(w2, "Warehouse", "W2", None),
+            mk_node(s1, "Sku", "S1", Some(10.0)),
+            mk_node(s2, "Sku", "S2", Some(20.0)),
+            mk_node(s3, "Sku", "S3", Some(50.0)),
+        ];
+        let links = vec![
+            mk_link("HAS_WH", r1, w1),
+            mk_link("HAS_WH", r2, w2),
+            mk_link("STORES", w1, s1),
+            mk_link("STORES", w1, s2),
+            mk_link("STORES", w2, s3),
+        ];
+
+        let delta = ZSetNodeDelta {
+            node_id: s1,
+            type_name: String::from("Sku"),
+            metric: String::from("qty"),
+            old_value: Some(10.0),
+            new_value: Some(35.0),
+            old_properties: serde_json::Map::new(),
+            new_properties: serde_json::Map::new(),
+        };
+        let report = reconcile_zset_vs_full_in_memory(&doc, &nodes, &links, &[delta]);
+        assert_eq!(report.incremental.weight_records.len(), 2);
+        assert_eq!(
+            report.incremental.weight_records.first().map(|r| r.weight),
+            Some(-1)
+        );
+        assert_eq!(
+            report.incremental.weight_records.get(1).map(|r| r.weight),
+            Some(1)
+        );
+        assert_eq!(
+            report.incremental.affected_parents,
+            BTreeSet::from([w1, r1])
+        );
+        assert_eq!(report.zset_metrics, report.full_metrics);
+    }
+
+    fn build_zset_test_schema() -> SchemaDoc {
+        use axpoint_domain::enums::DesignMaturity;
+        use axpoint_domain::studio::NodeTypeSpec;
+
+        let make_agg =
+            |target: &str, op: AggFn, via: &str, src_type: &str, src_m: &str| AggRuleSpec {
+                target_metric: String::from(target),
+                op,
+                via_link_type: String::from(via),
+                direction: LinkDirection::Out,
+                source_type_name: String::from(src_type),
+                source_metric: String::from(src_m),
+                filter: None,
+                weight_by_link: false,
+                maturity: DesignMaturity::Confirmed,
+            };
+        SchemaDoc {
+            node_types: vec![
+                NodeTypeSpec {
+                    name: String::from("Region"),
+                    agg_rules: vec![
+                        make_agg(
+                            "total_stock",
+                            AggFn::Sum,
+                            "HAS_WH",
+                            "Warehouse",
+                            "stock_sum",
+                        ),
+                        make_agg(
+                            "active_wh_total",
+                            AggFn::Sum,
+                            "HAS_WH",
+                            "Warehouse",
+                            "sku_cnt",
+                        ),
+                    ],
+                    ..NodeTypeSpec::default()
+                },
+                NodeTypeSpec {
+                    name: String::from("Warehouse"),
+                    agg_rules: vec![
+                        make_agg("stock_sum", AggFn::Sum, "STORES", "Sku", "qty"),
+                        make_agg("sku_cnt", AggFn::Count, "STORES", "Sku", "qty"),
+                    ],
+                    ..NodeTypeSpec::default()
+                },
+                NodeTypeSpec {
+                    name: String::from("Sku"),
+                    ..NodeTypeSpec::default()
+                },
+            ],
+            ..SchemaDoc::default()
+        }
     }
 }

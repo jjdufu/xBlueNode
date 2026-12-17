@@ -40,6 +40,7 @@ pub(crate) struct ChannelFixedAction {
 pub(crate) struct ChannelEdge {
     pub(crate) src_chan: usize,
     pub(crate) dst_chan: usize,
+    pub(crate) edge_type: String,
     pub(crate) mode: InterventionMode,
     pub(crate) gain: f64,
     pub(crate) delay_steps: u32,
@@ -333,6 +334,7 @@ fn discover_reachable_channels(
             edges.push(ChannelEdge {
                 src_chan,
                 dst_chan,
+                edge_type: ce.edge_type.clone(),
                 mode: ce.mode,
                 gain: ce.gain,
                 delay_steps: ce.delay_steps,

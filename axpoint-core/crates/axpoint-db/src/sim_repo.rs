@@ -2,22 +2,29 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use std::str::FromStr;
+
 use axpoint_domain::AppError;
 use axpoint_domain::axhub::PaginatedList;
-use axpoint_domain::enums::{AuditAction, InterventionMode, MetricSourceTag, OutboxTopic};
+use axpoint_domain::enums::{
+    AuditAction, CausalRunKind, FmiVersion, InterventionMode, MetricSourceTag, OptimizeSolverKind,
+    OptimizeStatus, OutboxTopic,
+};
 use axpoint_domain::geo_ops::{GeoShapeDto, validate_geo_point, validate_geo_shape};
 use axpoint_domain::graph::{GeoPoint, TraversalDirection};
 use axpoint_domain::platform::NewOutboxEvent;
 use axpoint_domain::ports::{SimPreflightPort, SimRepository};
 use axpoint_domain::sim::{
-    Checkpoint, CreateDecisionRequest, CreateOverlayLinkRequest, CreateOverlayNodeRequest,
-    CreateScenarioRequest, CreateSimReplayRequest, DEFAULT_SANDBOX_MAX_NODES, DecisionChangeInput,
-    DecisionChangeItem, DecisionConflictItem, DecisionRecord, DecisionStatus, ImpactListQuery,
-    ImpactRow, MAX_SANDBOX_SCOPE_DEPTH, PanelReplaySpec, PatchOverlayLinkRequest,
-    PatchOverlayNodeRequest, PropagationSpec, RefreshBaseResponse, SandboxGraphLink,
+    CausalRunRecord, Checkpoint, CreateDecisionRequest, CreateOverlayLinkRequest,
+    CreateOverlayNodeRequest, CreateScenarioRequest, CreateSimReplayRequest,
+    DEFAULT_SANDBOX_MAX_NODES, DecisionChangeInput, DecisionChangeItem, DecisionConflictItem,
+    DecisionRecord, DecisionStatus, FmuModelRecord, ImpactListQuery, ImpactRow,
+    MAX_SANDBOX_SCOPE_DEPTH, PanelReplaySpec, PatchOverlayLinkRequest, PatchOverlayNodeRequest,
+    PropagationSpec, RefreshBaseResponse, RegisterFmuModelRequest, SandboxGraphLink,
     SandboxGraphNode, SandboxGraphResponse, SandboxScope, SandboxStatus, ScenarioRecord,
     ScenarioStatus, ScenarioSummary, ScopeBoundaryEdgeGroup, ScopeInducedEdgeGroup,
-    ScopePreflightSlice, SimGraph, SimLink, SimNode, SimReplayRecord, SimResult,
+    ScopePreflightSlice, SimGraph, SimLink, SimNode, SimOptimizationRecord, SimReplayRecord,
+    SimResult,
 };
 use axpoint_domain::studio::{LinkDirection, SchemaDoc};
 use axpoint_domain::topology::{
@@ -3965,6 +3972,271 @@ impl SimRepository for PgStore {
     async fn delete_sim_replay(&self, tenant_id: &str, replay_id: Uuid) -> Result<bool, AppError> {
         delete_sim_replay_impl(self, tenant_id, replay_id).await
     }
+
+    async fn save_sim_optimization(
+        &self,
+        tenant_id: &str,
+        record: &SimOptimizationRecord,
+    ) -> Result<SimOptimizationRecord, AppError> {
+        let proposed_json = serde_json::to_value(&record.proposed_actions).map_err(|err| {
+            AppError::Database(format!("serialize optimization proposed_actions: {err}"))
+        })?;
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let row = sqlx::query(
+            "INSERT INTO ax_sim_optimizations (
+                 id, tenant_id, sandbox_id, name, solver_kind, status,
+                 spec_json, proposed_actions, objective_value, optimality_gap,
+                 diagnostics_json, linked_scenario_id, duration_ms, created_by,
+                 created_at, completed_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+             ON CONFLICT (id) DO UPDATE SET
+                 status = EXCLUDED.status,
+                 proposed_actions = EXCLUDED.proposed_actions,
+                 objective_value = EXCLUDED.objective_value,
+                 optimality_gap = EXCLUDED.optimality_gap,
+                 diagnostics_json = EXCLUDED.diagnostics_json,
+                 linked_scenario_id = EXCLUDED.linked_scenario_id,
+                 duration_ms = EXCLUDED.duration_ms,
+                 completed_at = EXCLUDED.completed_at
+             RETURNING id, sandbox_id, name, solver_kind, status, spec_json,
+                       proposed_actions, objective_value, optimality_gap,
+                       diagnostics_json, linked_scenario_id, duration_ms,
+                       created_by, created_at, completed_at",
+        )
+        .bind(record.id)
+        .bind(tenant_id)
+        .bind(record.sandbox_id)
+        .bind(&record.name)
+        .bind(record.solver_kind.as_str())
+        .bind(record.status.as_str())
+        .bind(&record.spec_json)
+        .bind(proposed_json)
+        .bind(record.objective_value)
+        .bind(record.optimality_gap)
+        .bind(&record.diagnostics_json)
+        .bind(record.linked_scenario_id)
+        .bind(record.duration_ms)
+        .bind(record.created_by)
+        .bind(record.created_at)
+        .bind(record.completed_at)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("save ax_sim_optimizations failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit save_sim_optimization tx failed: {err}"))
+        })?;
+        decode_sim_optimization_row(&row)
+    }
+
+    async fn list_sim_optimizations(
+        &self,
+        tenant_id: &str,
+        sandbox_id: Uuid,
+        limit: u32,
+    ) -> Result<Vec<SimOptimizationRecord>, AppError> {
+        let capped = i64::from(limit.clamp(1, 200));
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let rows = sqlx::query(
+            "SELECT id, sandbox_id, name, solver_kind, status, spec_json,
+                    proposed_actions, objective_value, optimality_gap,
+                    diagnostics_json, linked_scenario_id, duration_ms,
+                    created_by, created_at, completed_at
+               FROM ax_sim_optimizations
+              WHERE tenant_id = $1 AND sandbox_id = $2
+              ORDER BY created_at DESC, id DESC
+              LIMIT $3",
+        )
+        .bind(tenant_id)
+        .bind(sandbox_id)
+        .bind(capped)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("list ax_sim_optimizations failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit list_sim_optimizations tx failed: {err}"))
+        })?;
+        rows.iter().map(decode_sim_optimization_row).collect()
+    }
+
+    async fn save_causal_run(
+        &self,
+        tenant_id: &str,
+        record: &CausalRunRecord,
+    ) -> Result<CausalRunRecord, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let row = sqlx::query(
+            "INSERT INTO ax_causal_runs (
+                 id, tenant_id, subgraph_slug, run_kind, status,
+                 spec_json, result_json, proposed_draft_id, duration_ms,
+                 created_by, created_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             ON CONFLICT (id) DO UPDATE SET
+                 status = EXCLUDED.status,
+                 result_json = EXCLUDED.result_json,
+                 proposed_draft_id = EXCLUDED.proposed_draft_id,
+                 duration_ms = EXCLUDED.duration_ms
+             RETURNING id, subgraph_slug, run_kind, status, spec_json,
+                       result_json, proposed_draft_id, duration_ms,
+                       created_by, created_at",
+        )
+        .bind(record.id)
+        .bind(tenant_id)
+        .bind(&record.subgraph_slug)
+        .bind(record.run_kind.as_str())
+        .bind(&record.status)
+        .bind(&record.spec_json)
+        .bind(&record.result_json)
+        .bind(record.proposed_draft_id)
+        .bind(record.duration_ms)
+        .bind(record.created_by)
+        .bind(record.created_at)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("save ax_causal_runs failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit save_causal_run tx failed: {err}"))
+        })?;
+        decode_causal_run_row(&row)
+    }
+
+    async fn list_causal_runs(
+        &self,
+        tenant_id: &str,
+        subgraph_slug: &str,
+        limit: u32,
+    ) -> Result<Vec<CausalRunRecord>, AppError> {
+        let clean_slug = normalize_opt_subgraph(subgraph_slug);
+        let capped = i64::from(limit.clamp(1, 200));
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let rows = sqlx::query(
+            "SELECT id, subgraph_slug, run_kind, status, spec_json,
+                    result_json, proposed_draft_id, duration_ms,
+                    created_by, created_at
+               FROM ax_causal_runs
+              WHERE tenant_id = $1 AND subgraph_slug = $2
+              ORDER BY created_at DESC, id DESC
+              LIMIT $3",
+        )
+        .bind(tenant_id)
+        .bind(clean_slug)
+        .bind(capped)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("list ax_causal_runs failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit list_causal_runs tx failed: {err}"))
+        })?;
+        rows.iter().map(decode_causal_run_row).collect()
+    }
+
+    async fn register_fmu_model(
+        &self,
+        tenant_id: &str,
+        actor_user_id: Option<Uuid>,
+        req: RegisterFmuModelRequest,
+    ) -> Result<FmuModelRecord, AppError> {
+        let clean_slug = normalize_opt_subgraph(&req.subgraph_slug);
+        let model_slug = req.slug.trim();
+        let display_name = req.display_name.trim();
+        let rel_path = req.storage_rel_path.trim();
+        let sha_hex = req.sha256_hex.trim();
+        validate_fmu_registration_fields(model_slug, display_name, rel_path, sha_hex)?;
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let row = sqlx::query(
+            "INSERT INTO ax_sim_fmu_models (
+                 tenant_id, subgraph_slug, slug, display_name, fmi_version,
+                 storage_rel_path, sha256_hex, input_vars_json, output_vars_json, created_by
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             ON CONFLICT (tenant_id, subgraph_slug, slug) DO UPDATE SET
+                 display_name = EXCLUDED.display_name,
+                 fmi_version = EXCLUDED.fmi_version,
+                 storage_rel_path = EXCLUDED.storage_rel_path,
+                 sha256_hex = EXCLUDED.sha256_hex,
+                 input_vars_json = EXCLUDED.input_vars_json,
+                 output_vars_json = EXCLUDED.output_vars_json
+             RETURNING id, subgraph_slug, slug, display_name, fmi_version,
+                       storage_rel_path, sha256_hex, input_vars_json,
+                       output_vars_json, created_by, created_at",
+        )
+        .bind(tenant_id)
+        .bind(clean_slug)
+        .bind(model_slug)
+        .bind(display_name)
+        .bind(req.fmi_version.as_str())
+        .bind(rel_path)
+        .bind(sha_hex)
+        .bind(&req.input_vars_json)
+        .bind(&req.output_vars_json)
+        .bind(actor_user_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("register ax_sim_fmu_models failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit register_fmu_model tx failed: {err}"))
+        })?;
+        decode_fmu_model_row(&row)
+    }
+
+    async fn list_fmu_models(
+        &self,
+        tenant_id: &str,
+        subgraph_slug: &str,
+    ) -> Result<Vec<FmuModelRecord>, AppError> {
+        let clean_slug = normalize_opt_subgraph(subgraph_slug);
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let rows = sqlx::query(
+            "SELECT id, subgraph_slug, slug, display_name, fmi_version,
+                    storage_rel_path, sha256_hex, input_vars_json,
+                    output_vars_json, created_by, created_at
+               FROM ax_sim_fmu_models
+              WHERE tenant_id = $1 AND subgraph_slug = $2
+              ORDER BY created_at DESC, slug ASC",
+        )
+        .bind(tenant_id)
+        .bind(clean_slug)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("list ax_sim_fmu_models failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit list_fmu_models tx failed: {err}"))
+        })?;
+        rows.iter().map(decode_fmu_model_row).collect()
+    }
+
+    async fn get_fmu_model(
+        &self,
+        tenant_id: &str,
+        subgraph_slug: &str,
+        slug: &str,
+    ) -> Result<Option<FmuModelRecord>, AppError> {
+        let clean_slug = normalize_opt_subgraph(subgraph_slug);
+        let model_slug = slug.trim();
+        if model_slug.is_empty() {
+            return Ok(None);
+        }
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let row_opt = sqlx::query(
+            "SELECT id, subgraph_slug, slug, display_name, fmi_version,
+                    storage_rel_path, sha256_hex, input_vars_json,
+                    output_vars_json, created_by, created_at
+               FROM ax_sim_fmu_models
+              WHERE tenant_id = $1 AND subgraph_slug = $2 AND slug = $3",
+        )
+        .bind(tenant_id)
+        .bind(clean_slug)
+        .bind(model_slug)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("get ax_sim_fmu_models failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit get_fmu_model tx failed: {err}")))?;
+        row_opt.as_ref().map(decode_fmu_model_row).transpose()
+    }
 }
 
 fn decode_sim_replay_row(row: &sqlx::postgres::PgRow) -> Result<SimReplayRecord, AppError> {
@@ -4516,6 +4788,120 @@ impl SimPreflightPort for PgStore {
             schema_doc,
         })
     }
+}
+
+fn normalize_opt_subgraph(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() { "main" } else { trimmed }
+}
+
+fn validate_fmu_registration_fields(
+    slug: &str,
+    display_name: &str,
+    rel_path: &str,
+    sha_hex: &str,
+) -> Result<(), AppError> {
+    if slug.is_empty()
+        || slug.len() > 64
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "FMU slug must match ^[A-Za-z0-9_-]{1,64}$",
+        ));
+    }
+    if display_name.is_empty() || display_name.chars().count() > 120 {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "FMU display_name must be between 1 and 120 characters",
+        ));
+    }
+    if rel_path.is_empty()
+        || rel_path.starts_with('/')
+        || rel_path.starts_with('\\')
+        || rel_path.contains("..")
+        || rel_path.contains('\\')
+        || !std::path::Path::new(rel_path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("fmu"))
+    {
+        return Err(AppError::bad(
+            "PATH_TRAVERSAL_REJECTED",
+            "FMU storage_rel_path must be a tenant-relative .fmu path without traversal segments",
+        ));
+    }
+    if sha_hex.len() != 64 || !sha_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "FMU sha256_hex must be a 64-character hexadecimal SHA-256 digest",
+        ));
+    }
+    Ok(())
+}
+
+fn decode_sim_optimization_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<SimOptimizationRecord, AppError> {
+    let solver_kind = OptimizeSolverKind::from_str(&row.get::<String, _>("solver_kind"))?;
+    let status = OptimizeStatus::from_str(&row.get::<String, _>("status"))?;
+    let proposed_actions: Vec<AxSimAction> = serde_json::from_value(row.get("proposed_actions"))
+        .map_err(|err| {
+            AppError::Database(format!(
+                "decode ax_sim_optimizations.proposed_actions: {err}"
+            ))
+        })?;
+    Ok(SimOptimizationRecord {
+        id: row.get("id"),
+        sandbox_id: row.get("sandbox_id"),
+        name: row.get("name"),
+        solver_kind,
+        status,
+        spec_json: row.get("spec_json"),
+        proposed_actions,
+        objective_value: row.get("objective_value"),
+        optimality_gap: row.get("optimality_gap"),
+        diagnostics_json: row.get("diagnostics_json"),
+        linked_scenario_id: row.get("linked_scenario_id"),
+        duration_ms: row.get("duration_ms"),
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+        completed_at: row.get("completed_at"),
+    })
+}
+
+fn decode_causal_run_row(row: &sqlx::postgres::PgRow) -> Result<CausalRunRecord, AppError> {
+    let run_kind = CausalRunKind::from_str(&row.get::<String, _>("run_kind"))?;
+    Ok(CausalRunRecord {
+        id: row.get("id"),
+        subgraph_slug: row.get("subgraph_slug"),
+        run_kind,
+        status: row.get("status"),
+        spec_json: row.get("spec_json"),
+        result_json: row.get("result_json"),
+        proposed_draft_id: row.get("proposed_draft_id"),
+        duration_ms: row.get("duration_ms"),
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+    })
+}
+
+fn decode_fmu_model_row(row: &sqlx::postgres::PgRow) -> Result<FmuModelRecord, AppError> {
+    let fmi_version = FmiVersion::from_str(&row.get::<String, _>("fmi_version"))?;
+    Ok(FmuModelRecord {
+        id: row.get("id"),
+        subgraph_slug: row.get("subgraph_slug"),
+        slug: row.get("slug"),
+        display_name: row.get("display_name"),
+        fmi_version,
+        storage_rel_path: row.get("storage_rel_path"),
+        sha256_hex: row.get("sha256_hex"),
+        input_vars_json: row.get("input_vars_json"),
+        output_vars_json: row.get("output_vars_json"),
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+    })
 }
 
 async fn persist_decision_conflict_tx(

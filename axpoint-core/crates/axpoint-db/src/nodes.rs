@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use axpoint_domain::AppError;
 use axpoint_domain::enums::{GeoPredicateOp, JobKind, OutboxTopic};
 use axpoint_domain::geo_ops::{
-    GeoShapeDto, matches_spatial_filter, shape_vertices, spatial_filter_bbox, validate_geo_shape,
+    GeoShapeDto, geo_to_h3_i64, matches_spatial_filter, shape_vertices, spatial_filter_bbox,
+    validate_geo_shape,
 };
 use axpoint_domain::graph::{
     BulkLinkInput, BulkNodeInput, BulkNodesRequest, BulkNodesResponse, EntityCandidatesResponse,
@@ -618,7 +619,7 @@ fn build_list_nodes_query_as_of(
     qb
 }
 
-fn append_pg_row_policy_case(
+pub(crate) fn append_pg_row_policy_case(
     qb: &mut QueryBuilder<Postgres>,
     policies: &BTreeMap<String, NodeTypePolicySpec>,
 ) {
@@ -703,13 +704,15 @@ impl GraphStorePort for PgStore {
             .map_err(|err| AppError::bad("INVALID_ARGUMENT", format!("invalid metrics: {err}")))?;
         let geo_lng = req.geo.map(|g| g.lng);
         let geo_lat = req.geo.map(|g| g.lat);
+        let h3_res7 = req.geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 7).ok());
+        let h3_res9 = req.geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 9).ok());
 
         let row = sqlx::query(
             "INSERT INTO xb_nodes (
                  tenant_id, type_name, node_key, title, properties, metrics,
-                 geo_lng, geo_lat, geo_shape
+                 geo_lng, geo_lat, geo_shape, h3_res7, h3_res9
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
              ON CONFLICT (tenant_id, subgraph_slug, type_name, node_key) DO UPDATE SET
                  title = EXCLUDED.title,
                  properties = EXCLUDED.properties,
@@ -717,6 +720,8 @@ impl GraphStorePort for PgStore {
                  geo_lng = COALESCE(EXCLUDED.geo_lng, xb_nodes.geo_lng),
                  geo_lat = COALESCE(EXCLUDED.geo_lat, xb_nodes.geo_lat),
                  geo_shape = COALESCE(EXCLUDED.geo_shape, xb_nodes.geo_shape),
+                 h3_res7 = COALESCE(EXCLUDED.h3_res7, xb_nodes.h3_res7),
+                 h3_res9 = COALESCE(EXCLUDED.h3_res9, xb_nodes.h3_res9),
                  row_version = xb_nodes.row_version + 1,
                  updated_at = NOW()
              RETURNING id, type_name, node_key, title, properties, metrics,
@@ -732,6 +737,8 @@ impl GraphStorePort for PgStore {
         .bind(geo_lng)
         .bind(geo_lat)
         .bind(shape_json)
+        .bind(h3_res7)
+        .bind(h3_res9)
         .fetch_one(&mut *tx)
         .await
         .map_err(|err| AppError::Database(format!("upsert xb_nodes failed: {err}")))?;
@@ -801,6 +808,8 @@ impl GraphStorePort for PgStore {
 
         let (new_title, props_json, metrics_json, new_geo, shape_json, metrics_changed) =
             prepare_patched_node_fields(current, req)?;
+        let patch_h3_res7 = new_geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 7).ok());
+        let patch_h3_res9 = new_geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 9).ok());
 
         let updated_row = sqlx::query(
             "UPDATE xb_nodes
@@ -810,6 +819,8 @@ impl GraphStorePort for PgStore {
                     geo_lng = $5,
                     geo_lat = $6,
                     geo_shape = $7,
+                    h3_res7 = $8,
+                    h3_res9 = $9,
                     row_version = row_version + 1,
                     updated_at = NOW()
               WHERE id = $1 AND subgraph_slug = 'main'
@@ -824,6 +835,8 @@ impl GraphStorePort for PgStore {
         .bind(new_geo.map(|g| g.lng))
         .bind(new_geo.map(|g| g.lat))
         .bind(shape_json)
+        .bind(patch_h3_res7)
+        .bind(patch_h3_res9)
         .fetch_one(&mut *tx)
         .await
         .map_err(|err| AppError::Database(format!("patch xb_nodes failed: {err}")))?;
@@ -1694,6 +1707,8 @@ async fn bulk_upsert_nodes_tx(
     let mut col_metrics = Vec::with_capacity(cap);
     let mut col_lngs: Vec<Option<f64>> = Vec::with_capacity(cap);
     let mut col_lats: Vec<Option<f64>> = Vec::with_capacity(cap);
+    let mut col_h3_res7: Vec<Option<i64>> = Vec::with_capacity(cap);
+    let mut col_h3_res9: Vec<Option<i64>> = Vec::with_capacity(cap);
     let mut col_shapes: Vec<Option<serde_json::Value>> = Vec::with_capacity(cap);
     let mut col_ds_ids: Vec<Option<Uuid>> = Vec::with_capacity(cap);
     let mut col_row_keys: Vec<Option<String>> = Vec::with_capacity(cap);
@@ -1717,6 +1732,8 @@ async fn bulk_upsert_nodes_tx(
         );
         col_lngs.push(final_p.2.map(|g| g.lng));
         col_lats.push(final_p.2.map(|g| g.lat));
+        col_h3_res7.push(final_p.2.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 7).ok()));
+        col_h3_res9.push(final_p.2.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 9).ok()));
         col_shapes.push(shape_json);
         col_ds_ids.push(final_p.3);
         col_row_keys.push(final_p.4);
@@ -1725,22 +1742,28 @@ async fn bulk_upsert_nodes_tx(
     let returned = sqlx::query(
         "INSERT INTO xb_nodes (
              tenant_id, type_name, node_key, title, properties, metrics,
-             geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key
+             geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key,
+             h3_res7, h3_res9
          )
          SELECT $1, u.type_name, u.node_key, u.title, u.properties, u.metrics,
-                u.geo_lng, u.geo_lat, u.geo_shape, u.source_dataset_id, u.source_row_key
+                u.geo_lng, u.geo_lat, u.geo_shape, u.source_dataset_id, u.source_row_key,
+                u.h3_res7, u.h3_res9
            FROM UNNEST(
                $2::text[], $3::text[], $4::text[], $5::jsonb[], $6::jsonb[],
-               $7::float8[], $8::float8[], $9::jsonb[], $10::uuid[], $11::text[]
+               $7::float8[], $8::float8[], $9::jsonb[], $10::uuid[], $11::text[],
+               $12::bigint[], $13::bigint[]
            ) AS u(
                type_name, node_key, title, properties, metrics,
-               geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key
+               geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key,
+               h3_res7, h3_res9
            )
          ON CONFLICT (tenant_id, subgraph_slug, type_name, node_key) DO UPDATE SET
              title = EXCLUDED.title, properties = EXCLUDED.properties, metrics = EXCLUDED.metrics,
              geo_lng = COALESCE(EXCLUDED.geo_lng, xb_nodes.geo_lng),
              geo_lat = COALESCE(EXCLUDED.geo_lat, xb_nodes.geo_lat),
              geo_shape = COALESCE(EXCLUDED.geo_shape, xb_nodes.geo_shape),
+             h3_res7 = COALESCE(EXCLUDED.h3_res7, xb_nodes.h3_res7),
+             h3_res9 = COALESCE(EXCLUDED.h3_res9, xb_nodes.h3_res9),
              source_dataset_id = COALESCE(EXCLUDED.source_dataset_id, xb_nodes.source_dataset_id),
              source_row_key = COALESCE(EXCLUDED.source_row_key, xb_nodes.source_row_key),
              row_version = xb_nodes.row_version + 1, updated_at = NOW()
@@ -1757,6 +1780,8 @@ async fn bulk_upsert_nodes_tx(
     .bind(&col_shapes)
     .bind(&col_ds_ids)
     .bind(&col_row_keys)
+    .bind(&col_h3_res7)
+    .bind(&col_h3_res9)
     .fetch_all(&mut **tx)
     .await
     .map_err(|err| AppError::Database(format!("bulk UNNEST xb_nodes failed: {err}")))?;

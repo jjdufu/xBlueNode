@@ -7,6 +7,7 @@ pub mod graph;
 pub mod preflight;
 pub mod replay;
 pub mod scc;
+pub mod sensitivity;
 pub mod steady;
 pub mod stepped;
 pub mod uncertainty;
@@ -47,6 +48,7 @@ pub use replay::{
     summarize_cohort_runs,
 };
 pub use scc::{SccGraph, is_cyclic_component, tarjan_scc_topo};
+pub use sensitivity::{analyze_sensitivity, analyze_sensitivity_indexed};
 
 /// Default maximum node count permitted when cloning an `AxSim` sandbox without explicit truncation.
 pub const DEFAULT_SANDBOX_MAX_NODES: usize = 50_000;
