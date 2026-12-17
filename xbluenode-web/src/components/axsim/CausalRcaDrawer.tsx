@@ -82,6 +82,29 @@ const DEFAULT_INFLUENCE_SPEC = {
   ],
 };
 
+function canReach(
+  adj: ReadonlyMap<string, ReadonlySet<string>>,
+  start: string,
+  goal: string
+): boolean {
+  const visited = new Set<string>([start]);
+  const stack: string[] = [start];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur) continue;
+    const nexts = adj.get(cur);
+    if (!nexts) continue;
+    for (const nxt of nexts) {
+      if (nxt === goal) return true;
+      if (!visited.has(nxt)) {
+        visited.add(nxt);
+        stack.push(nxt);
+      }
+    }
+  }
+  return false;
+}
+
 function deriveDagEdgesFromSandbox(
   nodes: SandboxGraphNode[],
   links: SandboxGraphLink[]
@@ -91,6 +114,7 @@ function deriveDagEdgesFromSandbox(
     labelById.set(n.id, n.node_key || n.title || n.id);
   }
   const seen = new Set<string>();
+  const adj = new Map<string, Set<string>>();
   const edges: CausalDagEdge[] = [];
   for (const link of links) {
     const src = labelById.get(link.src_node_id);
@@ -98,10 +122,16 @@ function deriveDagEdgesFromSandbox(
     if (!src || !dst || src === dst) continue;
     const key = `${src}->${dst}`;
     if (seen.has(key)) continue;
+    // Maintain strict DAG acyclicity required by DoWhy-GCM
+    if (canReach(adj, dst, src)) continue;
     seen.add(key);
+    const set = adj.get(src) ?? new Set<string>();
+    set.add(dst);
+    adj.set(src, set);
     edges.push({ src, dst });
+    if (edges.length >= 32) break;
   }
-  if (edges.length > 0) return edges.slice(0, 32);
+  if (edges.length > 0) return edges;
   return [
     { src: "A", dst: "B" },
     { src: "B", dst: "C" },
@@ -115,19 +145,23 @@ function buildSampleSnapshots(dagNodes: readonly string[]): {
 } {
   const keys = dagNodes.length > 0 ? dagNodes : ["A", "B", "C", "D"];
   const baseline: Array<Record<string, number>> = [];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 16; i += 1) {
     const row: Record<string, number> = {};
     keys.forEach((k, idx) => {
-      row[k] = Number((10 + idx * 2 + ((i % 3) - 1) * 0.4).toFixed(2));
+      const wave =
+        Math.sin((i + 1) * (0.65 + idx * 0.17)) * 1.4 +
+        (((i * (idx + 3)) % 5) - 2) * 0.25;
+      row[k] = Number((10 + idx * 2 + wave).toFixed(3));
     });
     baseline.push(row);
   }
   const anomaly: Array<Record<string, number>> = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 6; i += 1) {
     const row: Record<string, number> = {};
     keys.forEach((k, idx) => {
       const shift = idx === 0 ? 6.0 : idx === keys.length - 1 ? 9.5 : 4.2;
-      row[k] = Number((10 + idx * 2 + shift + i * 0.2).toFixed(2));
+      const jitter = Math.cos((i + 1) * (0.5 + idx * 0.2)) * 0.35;
+      row[k] = Number((10 + idx * 2 + shift + i * 0.2 + jitter).toFixed(3));
     });
     anomaly.push(row);
   }
