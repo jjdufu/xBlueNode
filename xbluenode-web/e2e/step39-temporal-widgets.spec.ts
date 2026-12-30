@@ -760,7 +760,7 @@ async function installStep39Mocks(
         body: JSON.stringify(
           pathname.endsWith("/info")
             ? {
-                version: "0.5.0",
+                version: "0.7.0",
                 env: "test",
                 tenant_id: "default",
                 uptime_s: 120,
@@ -772,7 +772,7 @@ async function installStep39Mocks(
               ? { lag_s: 0, pending: 0 }
               : {
                   database: { ok: true, latency_ms: 1, replication_lag_s: null },
-                  parser: { ok: true, version: "0.5.0" },
+                  parser: { ok: true, version: "0.7.0" },
                   lake: { ok: true, snapshot_id: 1 },
                   llm: { ok: true, provider: "mock" },
                   embed: { ok: true, provider: "mock" },
@@ -785,7 +785,7 @@ async function installStep39Mocks(
                   },
                   outbox: { lag_s: 0, pending: 0 },
                   migrations: { ok: true, current: 22, pending: 0 },
-                  version: "0.5.0",
+                  version: "0.7.0",
                 }
         ),
       });

@@ -409,7 +409,7 @@ async function installV5Mocks(
         contentType: "application/json",
         body: JSON.stringify({
           database: { ok: true, latency_ms: 2, replication_lag_s: 0 },
-          parser: { ok: true, version: "0.5.0" },
+          parser: { ok: true, version: "0.7.0" },
           lake: { ok: true, snapshot_id: 6 },
           llm: { ok: true, provider: "cassette" },
           embed: { ok: true },
@@ -417,7 +417,7 @@ async function installV5Mocks(
           jobs: { pending: 0, running: 0, failed_24h: 0, oldest_pending_s: 0 },
           outbox: { lag_s: 0, pending: 0 },
           migrations: { ok: true, current: 27, pending: 0 },
-          version: "0.5.0",
+          version: "0.7.0",
         }),
       });
       return;
@@ -456,7 +456,7 @@ async function installV5Mocks(
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          version: "0.5.0",
+          version: "0.7.0",
           env: "development",
           tenant_id: "default",
           uptime_s: 3600,
