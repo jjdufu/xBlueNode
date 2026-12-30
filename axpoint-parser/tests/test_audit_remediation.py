@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import socket
 import subprocess
 import sys
 import types
@@ -71,6 +72,19 @@ def test_hive_connector_does_not_mutate_global_krb5ccname(
         return subprocess.CompletedProcess(cmd, 0, stdout=b'{"ok": true}\n', stderr=b"")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda _host, port, *_args, **_kwargs: [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                ("10.0.0.10", int(port or 10000)),
+            )
+        ],
+    )
 
     conn = HiveConnector(
         {
@@ -361,6 +375,19 @@ def test_typed_cursor_ordering_and_graphql_max_cursor(
     mixed_c = max_cursor_value(["3", 20, "2026-01-01T00:00:00Z"])
     assert mixed_a == mixed_b == mixed_c
 
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda _host, port, *_args, **_kwargs: [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                ("93.184.216.34", int(port or 443)),
+            )
+        ],
+    )
     conn = GraphqlConnector(
         {"endpoint": "https://api.example.com/graphql"},
         {},

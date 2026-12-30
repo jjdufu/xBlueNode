@@ -416,10 +416,9 @@ def _build_pandapower_net(spec: Mapping[str, Any]) -> Any:
 
 
 def _run_pandapower_ac_pf(req: IndustryPhysicsRequest, t0: float) -> IndustryPhysicsResponse:
-    import pandapower as pp
-
     spec = req.spec_json
     net = _build_pandapower_net(spec)
+    import pandapower as pp
     converged = True
     try:
         pp.runpp(net)
@@ -514,9 +513,8 @@ def _run_pandapower_ac_pf(req: IndustryPhysicsRequest, t0: float) -> IndustryPhy
 
 
 def _run_pandapower_dc_opf(req: IndustryPhysicsRequest, t0: float) -> IndustryPhysicsResponse:
-    import pandapower as pp
-
     net = _build_pandapower_net(req.spec_json)
+    import pandapower as pp
     if len(net.ext_grid) > 0:
         if "min_p_mw" not in net.ext_grid.columns:
             net.ext_grid["min_p_mw"] = -1000.0

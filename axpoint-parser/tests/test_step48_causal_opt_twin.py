@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import math
 import shutil
 import subprocess
@@ -622,10 +623,14 @@ async def test_optimize_solvers_all_kinds_and_infeasible(
                 },
             },
         )
-        assert resp_scip.status_code == 200, resp_scip.text
-        scip_data = resp_scip.json()
-        assert scip_data["status"] == "OPTIMAL"
-        assert math.isclose(scip_data["proposed_actions"][0]["value"], 3.0, abs_tol=1e-4)
+        if importlib.util.find_spec("pyscipopt") is None:
+            assert resp_scip.status_code == 501, resp_scip.text
+            assert resp_scip.json()["error_code"] == "ENGINE_NOT_INSTALLED"
+        else:
+            assert resp_scip.status_code == 200, resp_scip.text
+            scip_data = resp_scip.json()
+            assert scip_data["status"] == "OPTIMAL"
+            assert math.isclose(scip_data["proposed_actions"][0]["value"], 3.0, abs_tol=1e-4)
 
         # 6. CASADI_NMPC horizon control
         resp_nmpc = await client.post(
@@ -843,6 +848,7 @@ async def test_fmu_sandbox_security_and_simulation(
     monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
     monkeypatch.delenv("AXPOINT_LAKE_CATALOG_DSN", raising=False)
 
+    pytest.importorskip("fmpy", reason="optional full-tier engine 'fmpy' not installed")
     tenant_id = "tenant_fmu"
     fmu_dir = tmp_path / "tenants" / tenant_id / "fmu"
     fmu_file = fmu_dir / "firstorder.fmu"
@@ -1097,11 +1103,15 @@ async def test_industry_physics_pack_gating_and_engines(
                 "spec_json": grid_spec,
             },
         )
-        assert r_ac.status_code == 200, r_ac.text
-        ac_res = r_ac.json()
-        assert ac_res["converged"] is True
-        assert len(ac_res["result_json"]["bus_vm_pu"]) == 3
-        assert len(ac_res["result_json"]["n_minus_1_contingencies"]) == 3
+        if importlib.util.find_spec("pandapower") is None:
+            assert r_ac.status_code == 501, r_ac.text
+            assert r_ac.json()["error_code"] == "ENGINE_NOT_INSTALLED"
+        else:
+            assert r_ac.status_code == 200, r_ac.text
+            ac_res = r_ac.json()
+            assert ac_res["converged"] is True
+            assert len(ac_res["result_json"]["bus_vm_pu"]) == 3
+            assert len(ac_res["result_json"]["n_minus_1_contingencies"]) == 3
 
         # 5. PANDAPOWER_DC_OPF dispatches cheaper gen at bus 1
         r_opf = await client.post(
@@ -1113,10 +1123,14 @@ async def test_industry_physics_pack_gating_and_engines(
                 "spec_json": grid_spec,
             },
         )
-        assert r_opf.status_code == 200, r_opf.text
-        opf_res = r_opf.json()
-        assert opf_res["converged"] is True
-        assert opf_res["result_json"]["gen_p_mw"][0] >= 29.0
+        if importlib.util.find_spec("pandapower") is None:
+            assert r_opf.status_code == 501, r_opf.text
+            assert r_opf.json()["error_code"] == "ENGINE_NOT_INSTALLED"
+        else:
+            assert r_opf.status_code == 200, r_opf.text
+            opf_res = r_opf.json()
+            assert opf_res["converged"] is True
+            assert opf_res["result_json"]["gen_p_mw"][0] >= 29.0
 
         # 6. PYSD_ODE stock-flow integration
         r_sd = await client.post(
@@ -1141,10 +1155,16 @@ async def test_industry_physics_pack_gating_and_engines(
                 },
             },
         )
-        assert r_sd.status_code == 200, r_sd.text
-        sd_res = r_sd.json()
-        assert sd_res["converged"] is True
-        assert math.isclose(sd_res["result_json"]["final_values"]["Inventory"], 80.0, abs_tol=1e-4)
+        if importlib.util.find_spec("pysd") is None:
+            assert r_sd.status_code == 501, r_sd.text
+            assert r_sd.json()["error_code"] == "ENGINE_NOT_INSTALLED"
+        else:
+            assert r_sd.status_code == 200, r_sd.text
+            sd_res = r_sd.json()
+            assert sd_res["converged"] is True
+            assert math.isclose(
+                sd_res["result_json"]["final_values"]["Inventory"], 80.0, abs_tol=1e-4
+            )
 
         # 7. SIMPY_DES discrete-event queue bottleneck detection
         r_des = await client.post(
@@ -1164,11 +1184,15 @@ async def test_industry_physics_pack_gating_and_engines(
                 },
             },
         )
-        assert r_des.status_code == 200, r_des.text
-        des_res = r_des.json()
-        assert des_res["converged"] is True
-        assert des_res["result_json"]["completed_jobs"] > 20
-        assert des_res["result_json"]["bottleneck_station"] == "bottleneck_etch"
+        if importlib.util.find_spec("simpy") is None:
+            assert r_des.status_code == 501, r_des.text
+            assert r_des.json()["error_code"] == "ENGINE_NOT_INSTALLED"
+        else:
+            assert r_des.status_code == 200, r_des.text
+            des_res = r_des.json()
+            assert des_res["converged"] is True
+            assert des_res["result_json"]["completed_jobs"] > 20
+            assert des_res["result_json"]["bottleneck_station"] == "bottleneck_etch"
 
 
 @pytest.mark.asyncio
@@ -1287,54 +1311,59 @@ TIME STEP = 0.001
                 "spec_json": {"vensim_mdl": valid_customer_mdl},
             },
         )
-        assert r_base.status_code == 200, r_base.text
-        base_inv = r_base.json()["result_json"]["final_values"]["Inventory"]
+        if importlib.util.find_spec("pysd") is None:
+            assert r_base.status_code == 501, r_base.text
+            assert r_base.json()["error_code"] == "ENGINE_NOT_INSTALLED"
+        else:
+            assert r_base.status_code == 200, r_base.text
+            base_inv = r_base.json()["result_json"]["final_values"]["Inventory"]
 
-        r_ok = await client.post(
-            "/twin/industry/run",
-            headers=sd_hdrs,
-            json={
-                "pack_id": "semi_supply",
-                "engine_kind": "PYSD_ODE",
-                "spec_json": {"vensim_mdl": valid_customer_mdl, "params": {"Base Target": 14}},
-            },
-        )
-        assert r_ok.status_code == 200, r_ok.text
-        ok_body = r_ok.json()
-        assert ok_body["converged"] is True
-        assert ok_body["result_json"]["timestamps"][-1] == 10.0
-        assert ok_body["result_json"]["final_values"]["Inventory"] > base_inv
+            r_ok = await client.post(
+                "/twin/industry/run",
+                headers=sd_hdrs,
+                json={
+                    "pack_id": "semi_supply",
+                    "engine_kind": "PYSD_ODE",
+                    "spec_json": {"vensim_mdl": valid_customer_mdl, "params": {"Base Target": 14}},
+                },
+            )
+            assert r_ok.status_code == 200, r_ok.text
+            ok_body = r_ok.json()
+            assert ok_body["converged"] is True
+            assert ok_body["result_json"]["timestamps"][-1] == 10.0
+            assert ok_body["result_json"]["final_values"]["Inventory"] > base_inv
 
-        # 3. External file read via GET XLS DATA rejected before execution
-        r_xls = await client.post(
-            "/twin/industry/run",
-            headers=sd_hdrs,
-            json={
-                "pack_id": "semi_supply",
-                "engine_kind": "PYSD_ODE",
-                "spec_json": {"vensim_mdl": xls_exfil_mdl},
-            },
-        )
-        assert r_xls.status_code == 400
-        assert r_xls.json()["error_code"] == "INVALID_ARGUMENT"
+            # 3. External file read via GET XLS DATA rejected before execution
+            r_xls = await client.post(
+                "/twin/industry/run",
+                headers=sd_hdrs,
+                json={
+                    "pack_id": "semi_supply",
+                    "engine_kind": "PYSD_ODE",
+                    "spec_json": {"vensim_mdl": xls_exfil_mdl},
+                },
+            )
+            assert r_xls.status_code == 400
+            assert r_xls.json()["error_code"] == "INVALID_ARGUMENT"
 
-        # 4. Raw vensim_mdl step-count DoS rejected
-        r_dos = await client.post(
-            "/twin/industry/run",
-            headers=sd_hdrs,
-            json={
-                "pack_id": "semi_supply",
-                "engine_kind": "PYSD_ODE",
-                "spec_json": {"vensim_mdl": dos_mdl},
-            },
-        )
-        assert r_dos.status_code == 400
-        assert r_dos.json()["error_code"] == "INVALID_ARGUMENT"
+            # 4. Raw vensim_mdl step-count DoS rejected
+            r_dos = await client.post(
+                "/twin/industry/run",
+                headers=sd_hdrs,
+                json={
+                    "pack_id": "semi_supply",
+                    "engine_kind": "PYSD_ODE",
+                    "spec_json": {"vensim_mdl": dos_mdl},
+                },
+            )
+            assert r_dos.status_code == 400
+            assert r_dos.json()["error_code"] == "INVALID_ARGUMENT"
 
         # 5. pandapower preset allowlist rejects non-allowlisted symbols & accepts case4gs
         pg_hdrs = _auth_headers(
             extra={"X-AxPoint-Pack-Enabled": "true", "X-AxPoint-Enabled-Pack": "power_grid"}
         )
+        has_pandapower = importlib.util.find_spec("pandapower") is not None
         for bad_preset in ("sorted_from_json", "__init__", "os"):
             r_bad_pp = await client.post(
                 "/twin/industry/run",
@@ -1345,8 +1374,12 @@ TIME STEP = 0.001
                     "spec_json": {"preset": bad_preset},
                 },
             )
-            assert r_bad_pp.status_code == 400
-            assert r_bad_pp.json()["error_code"] == "INVALID_ARGUMENT"
+            if has_pandapower:
+                assert r_bad_pp.status_code == 400
+                assert r_bad_pp.json()["error_code"] == "INVALID_ARGUMENT"
+            else:
+                assert r_bad_pp.status_code == 501, r_bad_pp.text
+                assert r_bad_pp.json()["error_code"] == "ENGINE_NOT_INSTALLED"
 
         r_ok_pp = await client.post(
             "/twin/industry/run",
@@ -1357,5 +1390,9 @@ TIME STEP = 0.001
                 "spec_json": {"preset": "case4gs"},
             },
         )
-        assert r_ok_pp.status_code == 200, r_ok_pp.text
-        assert r_ok_pp.json()["converged"] is True
+        if has_pandapower:
+            assert r_ok_pp.status_code == 200, r_ok_pp.text
+            assert r_ok_pp.json()["converged"] is True
+        else:
+            assert r_ok_pp.status_code == 501, r_ok_pp.text
+            assert r_ok_pp.json()["error_code"] == "ENGINE_NOT_INSTALLED"
