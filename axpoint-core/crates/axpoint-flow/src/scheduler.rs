@@ -1,7 +1,7 @@
 //! Cron expression parsing, timezone offset resolution, minute-slot deduplication,
 //! and periodic `AxFlow` cron + overdue-approval scheduler (`07-STEP07-08` §07.5).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,7 +10,7 @@ use axpoint_domain::AppError;
 use axpoint_domain::enums::{Environment, TriggerType};
 use axpoint_domain::flow::StartRunParams;
 use axpoint_domain::ports::{DatasetRepository, FlowRepository};
-use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, Offset as _, Timelike as _, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, Timelike as _, Utc};
 use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
 
@@ -167,76 +167,131 @@ where
 
         let scheduled = self.repo.list_scheduled_flows().await?;
         if scheduled.is_empty() {
+            let mut guard = self
+                .last_checked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.clear();
             return Ok(0);
         }
 
+        let active_keys: HashSet<(String, Uuid)> = scheduled
+            .iter()
+            .map(|item| (item.tenant_id.clone(), item.flow_id))
+            .collect();
         let mut tenant_tz_cache: HashMap<String, String> = HashMap::new();
         let mut started_count: usize = 0;
 
-        for item in scheduled {
-            let Some(cron_expr) = item
-                .trigger_cfg
-                .cron
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            else {
-                continue;
-            };
+        for item in &scheduled {
+            started_count = started_count.saturating_add(
+                self.evaluate_scheduled_item(item, now_utc, &mut tenant_tz_cache)
+                    .await,
+            );
+        }
 
-            let tz_name = resolve_item_timezone(
+        {
+            let mut guard = self
+                .last_checked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.retain(|k, _| active_keys.contains(k));
+        }
+
+        Ok(started_count)
+    }
+
+    async fn evaluate_scheduled_item(
+        &self,
+        item: &axpoint_domain::flow::ScheduledFlowItem,
+        now_utc: DateTime<Utc>,
+        tenant_tz_cache: &mut HashMap<String, String>,
+    ) -> usize {
+        let Some(cron_expr) = item
+            .trigger_cfg
+            .cron
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return 0;
+        };
+
+        let tz_name = resolve_item_timezone(
+            &*self.repo,
+            &item.tenant_id,
+            item.trigger_cfg.timezone.as_deref(),
+            tenant_tz_cache,
+        )
+        .await;
+        let tz_offset = match parse_timezone_offset(&tz_name) {
+            Ok(offset) => offset,
+            Err(err) => {
+                tracing::warn!(
+                    tenant_id = %item.tenant_id,
+                    flow_id = %item.flow_id,
+                    timezone = %tz_name,
+                    error = %err,
+                    "skipping scheduled flow with invalid or unsupported timezone"
+                );
+                return 0;
+            }
+        };
+
+        let key = (item.tenant_id.clone(), item.flow_id);
+        let prev_utc = {
+            let guard = self
+                .last_checked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .get(&key)
+                .copied()
+                .or(item.last_run_at)
+                .unwrap_or_else(|| now_utc - ChronoDuration::seconds(60))
+        };
+
+        let catch_up = item.trigger_cfg.catch_up.unwrap_or(false);
+        let Ok(slots) = due_cron_slots(cron_expr, tz_offset, prev_utc, now_utc, catch_up) else {
+            return 0;
+        };
+
+        let mut started_count: usize = 0;
+        let mut all_slots_ok = true;
+        for slot_utc in slots {
+            match trigger_cron_slot(
                 &*self.repo,
                 &item.tenant_id,
-                item.trigger_cfg.timezone.as_deref(),
-                &mut tenant_tz_cache,
+                item.flow_id,
+                item.version,
+                slot_utc,
             )
-            .await;
-            let tz_offset = parse_timezone_offset(&tz_name)
-                .or_else(|_| FixedOffset::east_opt(8 * 3_600).ok_or(()))
-                .unwrap_or_else(|()| Utc.fix());
-
-            let key = (item.tenant_id.clone(), item.flow_id);
-            let prev_utc = {
-                let guard = self
-                    .last_checked
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard
-                    .get(&key)
-                    .copied()
-                    .or(item.last_run_at)
-                    .unwrap_or_else(|| now_utc - ChronoDuration::seconds(60))
-            };
-
-            let catch_up = item.trigger_cfg.catch_up.unwrap_or(false);
-            let Ok(slots) = due_cron_slots(cron_expr, tz_offset, prev_utc, now_utc, catch_up)
-            else {
-                continue;
-            };
-
+            .await
             {
-                let mut guard = self
-                    .last_checked
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.insert(key, now_utc);
-            }
-
-            for slot_utc in slots {
-                if trigger_cron_slot(
-                    &*self.repo,
-                    &item.tenant_id,
-                    item.flow_id,
-                    item.version,
-                    slot_utc,
-                )
-                .await
-                {
+                Ok(true) => {
                     started_count = started_count.saturating_add(1);
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    all_slots_ok = false;
+                    tracing::warn!(
+                        tenant_id = %item.tenant_id,
+                        flow_id = %item.flow_id,
+                        slot_utc = %slot_utc.to_rfc3339(),
+                        error = %err,
+                        "scheduled cron flow start_flow_run failed; deferring last_checked advance"
+                    );
                 }
             }
         }
 
-        Ok(started_count)
+        if all_slots_ok {
+            let mut guard = self
+                .last_checked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.insert(key, now_utc);
+        }
+
+        started_count
     }
 
     /// Runs the scheduler loop until `shutdown_rx` signals `true`.
@@ -326,7 +381,7 @@ async fn trigger_cron_slot<R: FlowRepository>(
     flow_id: Uuid,
     version: i32,
     slot_utc: DateTime<Utc>,
-) -> bool {
+) -> Result<bool, AppError> {
     let idem_key = cron_idempotency_key(slot_utc);
     match repo
         .start_flow_run(
@@ -345,16 +400,8 @@ async fn trigger_cron_slot<R: FlowRepository>(
         )
         .await
     {
-        Ok((_run, false)) => true,
-        Ok((_run, true)) => false,
-        Err(err) => {
-            tracing::warn!(
-                tenant_id = %tenant_id,
-                flow_id = %flow_id,
-                error = %err,
-                "scheduled cron flow start_flow_run failed"
-            );
-            false
-        }
+        Ok((_run, false)) => Ok(true),
+        Ok((_run, true)) => Ok(false),
+        Err(err) => Err(err),
     }
 }

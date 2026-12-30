@@ -3,6 +3,25 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
+
+RESTART_TARGET=""
+if [[ "${1:-}" == "--restart" ]]; then
+  if [[ $# -ne 2 ]]; then
+    echo "usage: $0 [--restart core|parser]" >&2
+    exit 2
+  fi
+  case "$2" in
+    core|parser) RESTART_TARGET="$2" ;;
+    *)
+      echo "usage: $0 [--restart core|parser]" >&2
+      exit 2
+      ;;
+  esac
+elif [[ $# -ne 0 ]]; then
+  echo "usage: $0 [--restart core|parser]" >&2
+  exit 2
+fi
+
 set -a
 # shellcheck disable=SC1091
 source "$ROOT/.env.test"
@@ -32,9 +51,28 @@ start_core() {
 }
 
 stop() {
-  if [[ -f "$ROOT/.gate/pids/$1" ]]; then
-    kill "$(cat "$ROOT/.gate/pids/$1")" 2>/dev/null || true
-    rm -f "$ROOT/.gate/pids/$1"
+  local pid_file="$ROOT/.gate/pids/$1"
+  if [[ -f "$pid_file" ]]; then
+    local pid
+    pid="$(cat "$pid_file" 2>/dev/null || true)"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      local waited=0
+      while kill -0 "$pid" 2>/dev/null; do
+        if (( waited >= 50 )); then
+          kill -9 "$pid" 2>/dev/null || true
+          local kill_wait=0
+          while kill -0 "$pid" 2>/dev/null && (( kill_wait < 20 )); do
+            sleep 0.1
+            kill_wait=$((kill_wait + 1))
+          done
+          break
+        fi
+        sleep 0.1
+        waited=$((waited + 1))
+      done
+    fi
+    rm -f "$pid_file"
   fi
 }
 
@@ -47,9 +85,9 @@ wait_http() {
   exit 1
 }
 
-if [[ "${1:-}" == "--restart" ]]; then
-  stop "$2"
-  "start_$2"
+if [[ -n "$RESTART_TARGET" ]]; then
+  stop "$RESTART_TARGET"
+  "start_$RESTART_TARGET"
 else
   stop parser
   stop core

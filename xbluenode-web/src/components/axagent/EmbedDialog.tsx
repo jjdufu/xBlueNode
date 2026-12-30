@@ -242,7 +242,6 @@ export function EmbedDialog({
                     type="checkbox"
                     checked={selectedPermissions.includes(perm)}
                     onChange={() => togglePerm(perm)}
-                    className="accent-[#2563eb]"
                   />
                   <span>{tEnum(perm)}</span>
                 </label>

@@ -505,7 +505,7 @@ export function ExportDialog({
                 type="checkbox"
                 checked={watermarkEnabled}
                 onChange={(e) => setWatermarkEnabled(e.target.checked)}
-                className="h-4 w-4 accent-[#2563eb] cursor-pointer"
+                className="h-4 w-4 cursor-pointer"
                 data-testid="export-watermark-toggle"
               />
             </label>
@@ -578,7 +578,7 @@ export function ExportDialog({
                   type="checkbox"
                   checked={csvBom}
                   onChange={(e) => setCsvBom(e.target.checked)}
-                  className="h-4 w-4 accent-[#2563eb] cursor-pointer"
+                  className="h-4 w-4 cursor-pointer"
                   data-testid="export-csv-bom-toggle"
                 />
               </label>

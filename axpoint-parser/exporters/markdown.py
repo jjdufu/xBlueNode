@@ -34,6 +34,7 @@ def has_charts(doc: ExportDocument) -> bool:
 def _render_markdown_and_charts(
     doc: ExportDocument,
     *,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> tuple[str, list[tuple[str, bytes]]]:
     lines: list[str] = [f"# {doc.title}", ""]
@@ -113,7 +114,7 @@ def _render_markdown_and_charts(
             lines.append(f"| {separators} |")
 
             total_rows = 0
-            for raw_row in iter_table_rows(section, data_root=data_root):
+            for raw_row in iter_table_rows(section, tenant_id=tenant_id, data_root=data_root):
                 if total_rows < MARKDOWN_MAX_TABLE_ROWS:
                     cells_md = " | ".join(
                         _escape_md_cell(
@@ -153,10 +154,13 @@ def export(
     doc: ExportDocument,
     out_path: Path,
     *,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> ExportResult:
     """Export `ExportDocument` to `.md` (no charts) or `.zip` (`report.md` + `charts/*.svg`)."""
-    markdown_str, chart_files = _render_markdown_and_charts(doc, data_root=data_root)
+    markdown_str, chart_files = _render_markdown_and_charts(
+        doc, tenant_id=tenant_id, data_root=data_root
+    )
 
     if not chart_files:
         def _write_md(part_path: Path) -> None:

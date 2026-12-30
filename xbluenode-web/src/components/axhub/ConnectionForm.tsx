@@ -779,8 +779,31 @@ export function ConnectionForm({
             ? `${tx("编辑连接", "Edit Connection")} · ${editingConn.name}`
             : tx("新建数据源连接", "New Data Connection")
         }
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setFormOpen(false);
+                setEditingConn(null);
+              }}
+            >
+              {tx("取消", "Cancel")}
+            </Button>
+            <Button
+              type="submit"
+              form="connection-modal-form"
+              disabled={submitting || !canDataAdmin}
+              data-testid="connection-submit-btn"
+            >
+              {submitting ? tx("保存中…", "Saving…") : tx("保存", "Save")}
+            </Button>
+          </>
+        }
       >
         <form
+          id="connection-modal-form"
           onSubmit={(e) => void handleSubmit(e)}
           className="space-y-4"
           data-testid="connection-form"
@@ -791,7 +814,7 @@ export function ConnectionForm({
               <label className="text-xs font-medium block">
                 {tx("连接器类型", "Connector Type")}
               </label>
-              <div className="space-y-2.5 max-h-56 overflow-y-auto rounded border border-border bg-background p-2.5">
+              <div className="space-y-2.5 max-h-64 overflow-y-auto rounded border border-border bg-background p-3">
                 {groupedSpecs.map(([cat, catSpecs]) => (
                   <div key={cat} className="space-y-1">
                     <div className="text-[11px] font-medium text-muted-foreground">
@@ -1080,25 +1103,6 @@ export function ConnectionForm({
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-border">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setFormOpen(false);
-                setEditingConn(null);
-              }}
-            >
-              {tx("取消", "Cancel")}
-            </Button>
-            <Button
-              type="submit"
-              disabled={submitting || !canDataAdmin}
-              data-testid="connection-submit-btn"
-            >
-              {submitting ? tx("保存中…", "Saving…") : tx("保存", "Save")}
-            </Button>
-          </div>
         </form>
       </Modal>
 
@@ -1206,6 +1210,7 @@ export function ConnectionForm({
                           onChange={(e) =>
                             setNewDatasetSyncMode(e.target.value as SyncMode)
                           }
+                          className="w-full"
                         >
                           {(["SNAPSHOT", "APPEND", "UPSERT"] as const).map(
                             (m) => (
@@ -1224,6 +1229,7 @@ export function ConnectionForm({
                           onChange={(e) =>
                             setNewDatasetPolicy(e.target.value as SchemaPolicy)
                           }
+                          className="w-full"
                         >
                           <option value="ADDITIVE">{tEnum("ADDITIVE")}</option>
                           <option value="STRICT">{tEnum("STRICT")}</option>

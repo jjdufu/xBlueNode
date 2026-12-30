@@ -261,7 +261,7 @@ export function StudioAgentPackModal({
                       checked={checked}
                       onChange={() => toggleNode(nt.name)}
                       data-testid={`pack-agent-node-${nt.name}`}
-                      className="h-3.5 w-3.5 accent-[#2563eb]"
+                      className="h-3.5 w-3.5"
                     />
                     <span className="truncate">
                       {nt.display_name || nt.name}{" "}
@@ -298,7 +298,7 @@ export function StudioAgentPackModal({
                       checked={checked}
                       onChange={() => toggleMetric(m.name)}
                       data-testid={`pack-agent-metric-${m.name}`}
-                      className="h-3.5 w-3.5 accent-[#2563eb]"
+                      className="h-3.5 w-3.5"
                     />
                     <span className="truncate">
                       {m.display_name || m.name}{" "}

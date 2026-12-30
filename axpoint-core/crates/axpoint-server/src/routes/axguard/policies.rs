@@ -210,6 +210,77 @@ pub(super) async fn simulate_policy_handler(
     )))
 }
 
+async fn resolve_row_policy_allowed_fields(
+    state: &AppState,
+    tenant_id: &str,
+    target_kind: PolicyTargetKind,
+    clean_ref: &str,
+) -> Result<BTreeSet<String>, AppError> {
+    match target_kind {
+        PolicyTargetKind::Dataset => {
+            let ds = if let Ok(ds_uuid) = Uuid::parse_str(clean_ref) {
+                state.store.get_dataset(tenant_id, ds_uuid).await?
+            } else {
+                state
+                    .store
+                    .get_dataset_by_name(tenant_id, clean_ref)
+                    .await?
+            };
+            if let Some(found) = ds {
+                let cols = state.store.list_columns(tenant_id, found.id).await?;
+                Ok(cols
+                    .iter()
+                    .map(|c| c.column_name.to_ascii_lowercase())
+                    .collect())
+            } else {
+                Ok(BTreeSet::new())
+            }
+        }
+        PolicyTargetKind::NodeType => {
+            let published = state.store.get_published_schema(tenant_id, "main").await?;
+            if let Some(nt) = published
+                .doc
+                .node_types
+                .iter()
+                .find(|n| n.name.eq_ignore_ascii_case(clean_ref))
+            {
+                let mut set: BTreeSet<String> = nt
+                    .properties
+                    .iter()
+                    .map(|p| p.name.to_ascii_lowercase())
+                    .collect();
+                for builtin in ["node_key", "title", "type_name", "updated_at"] {
+                    set.insert(String::from(builtin));
+                }
+                Ok(set)
+            } else {
+                Ok(BTreeSet::new())
+            }
+        }
+        PolicyTargetKind::EdgeType => {
+            let published = state.store.get_published_schema(tenant_id, "main").await?;
+            if let Some(et) = published
+                .doc
+                .edge_types
+                .iter()
+                .find(|e| e.name.eq_ignore_ascii_case(clean_ref))
+            {
+                let mut set: BTreeSet<String> = et
+                    .properties
+                    .iter()
+                    .map(|p| p.name.to_ascii_lowercase())
+                    .collect();
+                for builtin in ["link_type", "weight", "updated_at"] {
+                    set.insert(String::from(builtin));
+                }
+                Ok(set)
+            } else {
+                Ok(BTreeSet::new())
+            }
+        }
+    }
+}
+
 async fn validate_row_policy_target(
     state: &AppState,
     tenant_id: &str,
@@ -222,70 +293,16 @@ async fn validate_row_policy_target(
             "target_ref cannot be empty",
         ));
     }
-    let ttl_field = req.ttl_timestamp_field.as_deref();
-    let ttl_hours = req.ttl_max_age_hours;
-
-    match req.target_kind {
-        PolicyTargetKind::Dataset => {
-            let ds = if let Ok(ds_uuid) = Uuid::parse_str(clean_ref) {
-                state.store.get_dataset(tenant_id, ds_uuid).await?
-            } else {
-                state
-                    .store
-                    .get_dataset_by_name(tenant_id, clean_ref)
-                    .await?
-            };
-            let allowed_set = if let Some(found) = ds {
-                let cols = state.store.list_columns(tenant_id, found.id).await?;
-                cols.iter()
-                    .map(|c| c.column_name.to_ascii_lowercase())
-                    .collect()
-            } else {
-                BTreeSet::new()
-            };
-            let allowed_opt = (!allowed_set.is_empty()).then_some(&allowed_set);
-            validate_predicate_syntax_for_target(
-                &req.predicate,
-                PolicyTargetKind::Dataset,
-                allowed_opt,
-            )?;
-            validate_ttl_config(PolicyTargetKind::Dataset, ttl_field, ttl_hours, allowed_opt)
-        }
-        PolicyTargetKind::NodeType => {
-            let published = state.store.get_published_schema(tenant_id, "main").await?;
-            let allowed_set = if let Some(nt) = published
-                .doc
-                .node_types
-                .iter()
-                .find(|n| n.name.eq_ignore_ascii_case(clean_ref))
-            {
-                let mut set: BTreeSet<String> = nt
-                    .properties
-                    .iter()
-                    .map(|p| p.name.to_ascii_lowercase())
-                    .collect();
-                set.insert(String::from("node_key"));
-                set.insert(String::from("title"));
-                set.insert(String::from("type_name"));
-                set.insert(String::from("updated_at"));
-                set
-            } else {
-                BTreeSet::new()
-            };
-            let allowed_opt = (!allowed_set.is_empty()).then_some(&allowed_set);
-            validate_predicate_syntax_for_target(
-                &req.predicate,
-                PolicyTargetKind::NodeType,
-                allowed_opt,
-            )?;
-            validate_ttl_config(
-                PolicyTargetKind::NodeType,
-                ttl_field,
-                ttl_hours,
-                allowed_opt,
-            )
-        }
-    }
+    let allowed_set =
+        resolve_row_policy_allowed_fields(state, tenant_id, req.target_kind, clean_ref).await?;
+    let allowed_opt = (!allowed_set.is_empty()).then_some(&allowed_set);
+    validate_predicate_syntax_for_target(&req.predicate, req.target_kind, allowed_opt)?;
+    validate_ttl_config(
+        req.target_kind,
+        req.ttl_timestamp_field.as_deref(),
+        req.ttl_max_age_hours,
+        allowed_opt,
+    )
 }
 
 pub(super) async fn list_row_policies_handler(

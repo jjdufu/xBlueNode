@@ -1,4 +1,5 @@
 import { requestJson, requestMultipart } from "./client";
+import type { ParserEngine } from "./enums";
 
 export type RecallChannel =
   | "vector"
@@ -32,6 +33,7 @@ export interface IngestResponse {
   edge_count: number;
   embedding_model: string;
   embedding_dim: number;
+  engine_used?: string | null;
 }
 
 export interface FusedHit {
@@ -137,9 +139,15 @@ export interface DocumentChunksResponse {
 }
 
 /** Uploads a document via `POST /api/documents/upload` with Bearer authorization. */
-export async function uploadDocument(file: File): Promise<IngestResponse> {
+export async function uploadDocument(
+  file: File,
+  parserEngine?: ParserEngine
+): Promise<IngestResponse> {
   const form = new FormData();
   form.append("file", file);
+  if (parserEngine) {
+    form.append("parser_engine", parserEngine);
+  }
   return requestMultipart<IngestResponse>("/api/documents/upload", form);
 }
 
@@ -175,8 +183,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }),
-  uploadFile: (file: File): Promise<IngestResponse> => uploadDocument(file),
-  uploadDocument: (file: File): Promise<IngestResponse> => uploadDocument(file),
+  uploadFile: (file: File, parserEngine?: ParserEngine): Promise<IngestResponse> =>
+    uploadDocument(file, parserEngine),
+  uploadDocument: (
+    file: File,
+    parserEngine?: ParserEngine
+  ): Promise<IngestResponse> => uploadDocument(file, parserEngine),
   chatQuery: (payload: ChatQueryRequest) =>
     requestJson<ChatQueryResponse>("/api/chat/query", {
       method: "POST",

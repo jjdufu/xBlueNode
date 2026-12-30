@@ -55,7 +55,7 @@ PW_PORT_LIVE="$(( PW_PORT_STUB + 1 ))"
 # 5. C104 & D27：核验 104 项能力与 27 类数据源完整溯源
 C_CNT=$(grep -cE '^\| C[0-9]{2,3} ' "$ROOT/docs/standards/A7-REQUIREMENTS-TRACEABILITY.md")
 D_CNT=$(grep -cE '^\| D[0-9]{2} ' "$ROOT/docs/standards/A7-REQUIREMENTS-TRACEABILITY.md")
-[[ "$C_CNT" -eq 104 && "$D_CNT" -eq 27 ]] || _fail "traceability-104-ok" "expected 104 C-items and 27 D-items, got C=$C_CNT D=$D_CNT"
+[[ "$C_CNT" -ge 104 && "$D_CNT" -ge 27 ]] || _fail "traceability-104-ok" "expected >=104 C-items and >=27 D-items, got C=$C_CNT D=$D_CNT"
 python3 "$ROOT/scripts/check_traceability.py" \
   "$ROOT/docs/standards/A7-REQUIREMENTS-TRACEABILITY.md" \
   "$ROOT/scripts/gate"

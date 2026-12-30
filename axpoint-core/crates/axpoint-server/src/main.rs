@@ -69,7 +69,7 @@ async fn main() -> Result<(), AppError> {
     let max_upload_bytes = parse_max_upload_bytes()?;
     let state = assemble_runtime_state(&database_url, parser_base_url, data_root).await?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    background::spawn_background_workers(&state, &shutdown_rx);
+    let worker_handles = background::spawn_background_workers(&state, &shutdown_rx);
     let shutdown_audit = state.audit.clone();
 
     let app = spa::build_app(state, &web_dist_dir, max_upload_bytes);
@@ -83,6 +83,16 @@ async fn main() -> Result<(), AppError> {
         .with_graceful_shutdown(shutdown_signal(shutdown_tx))
         .await
         .map_err(|err| AppError::Config(format!("server error: {err}")))?;
+
+    if tokio::time::timeout(
+        Duration::from_secs(10),
+        futures::future::join_all(worker_handles),
+    )
+    .await
+    .is_err()
+    {
+        tracing::warn!("timed out waiting 10s for background workers to drain");
+    }
 
     if let Err(err) = shutdown_audit.flush().await {
         tracing::warn!(error = %err, "shutdown audit flush failed");
@@ -347,11 +357,14 @@ async fn assemble_runtime_state(
     let keyring = Arc::new(CredentialKeyring::from_env()?);
     let guard = load_guard_services()?;
     let sidecar = Arc::new(HttpSidecarClient::new(&parser_base_url, http.clone()));
-    let analytics_pool = Arc::new(SessionPool::new(load_analytics_config(
-        &data_root,
-        database_url,
-        (*keyring).clone(),
-    )?));
+    let analytics_pool = Arc::new(
+        SessionPool::new(load_analytics_config(
+            &data_root,
+            database_url,
+            (*keyring).clone(),
+        )?)
+        .with_mask_keys(Arc::clone(&guard.mask_keys)),
+    );
 
     let pool = PgPoolOptions::new()
         .max_connections(16)
@@ -367,13 +380,26 @@ async fn assemble_runtime_state(
     let authenticator =
         Arc::new(Authenticator::from_env(store.clone())?.with_jwt(Arc::clone(&guard.jwt_keys)));
     let audit = AuditWriter::new(store.clone());
-    let llm_router = build_llm_router(&store, &keyring, llm_cfg.clone(), embed_cfg.clone());
+    let llm_router = build_llm_router(
+        &store,
+        &keyring,
+        &guard.mask_keys,
+        llm_cfg.clone(),
+        embed_cfg.clone(),
+    );
     let ai = AiGateway::new(llm_cfg, embed_cfg).with_router(Arc::clone(&llm_router));
     let sim_port: Arc<dyn axpoint_domain::ports::SimExecutionPort> =
         Arc::new(routes::axsim::ServerSimPort {
             store: store.clone(),
         });
-    let axagent = build_axagent_services(&store, &llm_router, &keyring, &audit, Some(sim_port));
+    let axagent = build_axagent_services(
+        &store,
+        &llm_router,
+        &keyring,
+        &guard.mask_keys,
+        &audit,
+        Some(sim_port),
+    );
     let view = Arc::new(axpoint_server::view::ViewServices::new(
         store.clone(),
         Arc::clone(&analytics_pool),
@@ -470,13 +496,26 @@ mod tests {
             configured_dim: Some(64),
         };
         let keyring = Arc::new(CredentialKeyring::ephemeral()?);
-        let llm_router = build_llm_router(&store, &keyring, llm_cfg.clone(), embed_cfg.clone());
+        let llm_router = build_llm_router(
+            &store,
+            &keyring,
+            &mask_keys,
+            llm_cfg.clone(),
+            embed_cfg.clone(),
+        );
         let ai = AiGateway::new(llm_cfg, embed_cfg).with_router(Arc::clone(&llm_router));
         let sim_port: Arc<dyn axpoint_domain::ports::SimExecutionPort> =
             Arc::new(crate::routes::axsim::ServerSimPort {
                 store: store.clone(),
             });
-        let axagent = build_axagent_services(&store, &llm_router, &keyring, &audit, Some(sim_port));
+        let axagent = build_axagent_services(
+            &store,
+            &llm_router,
+            &keyring,
+            &mask_keys,
+            &audit,
+            Some(sim_port),
+        );
         let http = reqwest::Client::new();
         let parser_base_url = String::from("http://127.0.0.1:8001");
         let sidecar = Arc::new(HttpSidecarClient::new(&parser_base_url, http.clone()));

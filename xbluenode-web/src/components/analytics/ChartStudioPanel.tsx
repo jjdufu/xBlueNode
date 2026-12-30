@@ -772,7 +772,7 @@ export function ChartStudioPanel({
           <Select
             value={activeChartId}
             onChange={(e) => handleSelectSavedChart(e.target.value)}
-            className="h-8 w-48 text-xs"
+            className="h-8 w-40 text-xs shrink-0"
             data-testid="chart-studio-saved-select"
           >
             <option value="">{tx("图表资产库", "Saved Charts")}</option>
@@ -810,8 +810,8 @@ export function ChartStudioPanel({
           <Input
             value={chartName}
             onChange={(e) => setChartName(e.target.value)}
-            placeholder={tx("各状态订单金额分布图", "Orders by Status")}
-            className="h-8 max-w-xs text-xs"
+            placeholder={tx("图表标题", "Chart Title")}
+            className="h-8 min-w-[150px] flex-1 max-w-xs text-xs"
             data-testid="chart-studio-name-input"
           />
 
@@ -881,7 +881,7 @@ export function ChartStudioPanel({
               <span className="font-mono-tech text-[10px]">16</span>
             </div>
             <div
-              className="grid grid-cols-4 gap-1.5"
+              className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-4 gap-1.5"
               data-testid="chart-studio-type-grid"
             >
               {STUDIO_CHART_TYPES.map((item) => {

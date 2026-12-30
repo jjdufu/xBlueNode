@@ -22,6 +22,7 @@ export type AxOpsTabKey =
   | "retention"
   | "backups"
   | "templates"
+  | "registry"
   | "demo"
   | "work_items";
 

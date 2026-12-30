@@ -75,6 +75,7 @@ def _build_table_block(
     table: ExportTable,
     *,
     tz_name: str,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> _PdfRenderBlock:
     columns = table.columns
@@ -84,7 +85,7 @@ def _build_table_block(
     total_rows = 0
     row_kinds = table.row_kinds
 
-    for raw_row in iter_table_rows(table, data_root=data_root):
+    for raw_row in iter_table_rows(table, tenant_id=tenant_id, data_root=data_root):
         if total_rows < PDF_MAX_TABLE_ROWS:
             kind = (
                 row_kinds[total_rows].upper()
@@ -133,6 +134,7 @@ def _build_table_block(
 def render_report_html(
     doc: ExportDocument,
     *,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> str:
     """Render `ExportDocument` into standalone HTML string ready for WeasyPrint."""
@@ -176,7 +178,9 @@ def render_report_html(
             )
         elif isinstance(section, ExportTable):
             blocks.append(
-                _build_table_block(section, tz_name=doc.timezone, data_root=data_root)
+                _build_table_block(
+                    section, tz_name=doc.timezone, tenant_id=tenant_id, data_root=data_root
+                )
             )
 
     template = _JINJA_ENV.get_template("report.html.j2")
@@ -202,10 +206,11 @@ def export(
     doc: ExportDocument,
     out_path: Path,
     *,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> ExportResult:
     """Export `ExportDocument` to a `.pdf` file via Jinja2 + WeasyPrint."""
-    html_str = render_report_html(doc, data_root=data_root)
+    html_str = render_report_html(doc, tenant_id=tenant_id, data_root=data_root)
 
     def _write_pdf(part_path: Path) -> None:
         weasyprint.HTML(string=html_str).write_pdf(str(part_path))

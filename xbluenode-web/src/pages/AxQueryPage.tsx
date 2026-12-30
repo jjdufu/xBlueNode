@@ -23,6 +23,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { isEnterSubmit } from "@/lib/keyboard";
 import { MODULE_META } from "@/modules/meta";
 import {
   analyticsApi,
@@ -58,11 +59,13 @@ import {
 import { ResultGrid } from "@/components/analytics/ResultGrid";
 import type { WidgetKind } from "@/lib/api/enums";
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
   IconButton,
   PageHeader,
+  SegmentedControl,
   Textarea,
 } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
@@ -656,7 +659,7 @@ export function AxQueryPage({
           if (scopeBarRef.current?.handleMentionKeyDown(e)) {
             return;
           }
-          if (e.key === "Enter" && !e.shiftKey) {
+          if (isEnterSubmit(e)) {
             e.preventDefault();
             void handleAsk();
           }
@@ -667,35 +670,20 @@ export function AxQueryPage({
       {/* Embedded Bottom Toolbar: Left Mode Switcher + Live Hint, Right Brand-Blue Send Button */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <div
-            role="tablist"
-            data-testid="axquery-mode-switcher"
-            className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted/50 p-0.5"
-          >
-            {(["AUTO", "DOC", "DATA"] as const).map((mKey) => {
-              const active = mode === mKey;
-              const Icon = modeMeta[mKey].icon;
-              return (
-                <button
-                  key={mKey}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  title={modeMeta[mKey].hint}
-                  data-testid={`axquery-mode-${mKey}`}
-                  onClick={() => setMode(mKey)}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors cursor-pointer",
-                    active
-                      ? "bg-xblue-soft text-xblue font-semibold border border-xblue/30 shadow-2xs"
-                      : "font-medium text-muted-foreground hover:text-foreground border border-transparent"
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{modeMeta[mKey].label}</span>
-                </button>
-              );
-            })}
+          <div data-testid="axquery-mode-switcher" className="max-w-full">
+            <SegmentedControl<ChatQueryMode>
+              value={mode}
+              onChange={setMode}
+              items={(["AUTO", "DOC", "DATA"] as const).map((mKey) => {
+                const Icon = modeMeta[mKey].icon;
+                return {
+                  key: mKey,
+                  label: modeMeta[mKey].label,
+                  icon: <Icon className="h-3.5 w-3.5 shrink-0" />,
+                  testId: `axquery-mode-${mKey}`,
+                };
+              })}
+            />
           </div>
 
           <span className="hidden md:inline text-[11px] text-muted-foreground truncate">
@@ -727,19 +715,18 @@ export function AxQueryPage({
       data-testid="axquery-page"
     >
       {embedded ? (
-        <div className="shrink-0 flex items-center justify-between gap-2">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
           <div>
             {sessionId && (
               <Badge
                 variant="outline"
                 data-testid="axquery-session-badge"
-                title={sessionId}
               >
                 {tx("会话", "Session")} {sessionId.slice(0, 8)}
               </Badge>
             )}
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
               variant="ghost"
@@ -793,7 +780,7 @@ export function AxQueryPage({
             ) : undefined
           }
           actions={
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 type="button"
                 variant="ghost"
@@ -835,9 +822,9 @@ export function AxQueryPage({
       )}
 
       {/* Main Conversational Body: Optional Collapsible Session Sidebar + Chat Canvas */}
-      <div className="flex flex-1 min-h-0 gap-3 overflow-hidden">
+      <div className="flex flex-col md:flex-row flex-1 min-h-0 gap-3 overflow-hidden">
         {historySidebarOpen && (
-          <aside className="w-64 shrink-0 rounded-md border border-border bg-card flex flex-col overflow-hidden">
+          <aside className="w-full md:w-64 max-h-56 md:max-h-none shrink-0 rounded-md border border-border bg-card flex flex-col overflow-hidden">
             <div className="flex items-center justify-between border-b border-border px-3 py-2 text-xs">
               <span className="font-semibold flex items-center gap-1.5">
                 <History className="h-3.5 w-3.5 text-xblue" />
@@ -864,8 +851,16 @@ export function AxQueryPage({
                   return (
                     <div
                       key={sess.id}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleSelectStoredSession(sess);
+                        }
+                      }}
                       className={cn(
-                        "group flex items-center justify-between gap-1.5 rounded-md px-2.5 py-2 transition-colors cursor-pointer",
+                        "group flex items-center justify-between gap-1.5 rounded-md px-2.5 py-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45",
                         active
                           ? "bg-xblue-soft text-xblue font-medium"
                           : "hover:bg-hover-bg text-foreground"
@@ -874,19 +869,19 @@ export function AxQueryPage({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="truncate">{sess.title}</div>
-                        <div className="text-[10px] font-mono-tech text-muted-foreground">
+                        <div className="text-[10px] font-mono-tech tabular-nums text-muted-foreground">
                           {sess.turns.length} {tx("轮", "turns")} ·{" "}
                           {fmtTime(sess.updatedAt, true)}
                         </div>
                       </div>
                       <IconButton
-                        size="sm"
+                        size="xs"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleDeleteStoredSession(sess.id);
                         }}
                         aria-label={tx("删除会话", "Delete session")}
-                        className="opacity-0 group-hover:opacity-100 h-6 w-6 hover:text-red-600"
+                        className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:text-[var(--status-err-fg)]"
                       >
                         <Trash2 className="h-3 w-3" />
                       </IconButton>
@@ -928,12 +923,12 @@ export function AxQueryPage({
                 </div>
 
                 {error && (
-                  <Card className="p-3 border-red-500/30 bg-red-500/5 text-xs">
-                    <span className="font-semibold text-red-600 dark:text-red-400">
+                  <AlertBanner variant="error" className="p-3">
+                    <span className="font-semibold">
                       {tx("请求失败：", "Request failed: ")}
                     </span>
                     <span>{error}</span>
-                  </Card>
+                  </AlertBanner>
                 )}
 
                 {renderComposerBox(3)}
@@ -1045,7 +1040,7 @@ export function AxQueryPage({
                   return (
                     <div
                       key={turn.localId}
-                      className="space-y-4 rounded-md border border-border bg-card/50 p-4"
+                      className="space-y-3.5 rounded-xl bg-muted/25 p-3.5 sm:p-4"
                       data-testid={`axquery-turn-${turnIndex}`}
                     >
                       {/* Question Header & Intent Badge */}
@@ -1573,11 +1568,19 @@ export function AxQueryPage({
                                 <Card
                                   key={`${cit.para_id}-${idx}`}
                                   id={`citation-${turn.localId}-${idx}`}
+                                  role="button"
+                                  tabIndex={0}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      scrollToCitation(turn.localId, idx);
+                                    }
+                                  }}
                                   onClick={() =>
                                     scrollToCitation(turn.localId, idx)
                                   }
                                   data-testid={`axquery-citation-${idx}`}
-                                  className={`p-3 space-y-1.5 transition-colors cursor-pointer ${
+                                  className={`p-3 space-y-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 ${
                                     highlighted
                                       ? "border-xblue bg-xblue-soft/30"
                                       : "hover:bg-hover-bg"
@@ -1613,11 +1616,19 @@ export function AxQueryPage({
                                 <Card
                                   key={hit.para_id}
                                   id={`citation-${turn.localId}-${idx}`}
+                                  role="button"
+                                  tabIndex={0}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      scrollToCitation(turn.localId, idx);
+                                    }
+                                  }}
                                   onClick={() =>
                                     scrollToCitation(turn.localId, idx)
                                   }
                                   data-testid={`axquery-hit-${idx}`}
-                                  className={`p-3 space-y-2 transition-colors cursor-pointer ${
+                                  className={`p-3 space-y-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 ${
                                     highlighted
                                       ? "border-xblue bg-xblue-soft/30"
                                       : "hover:bg-hover-bg"
@@ -1697,12 +1708,12 @@ export function AxQueryPage({
                 )}
 
                 {error && (
-                  <Card className="p-3 border-red-500/30 bg-red-500/5 text-xs">
-                    <span className="font-semibold text-red-600 dark:text-red-400">
+                  <AlertBanner variant="error" className="p-3">
+                    <span className="font-semibold">
                       {tx("请求失败：", "Request failed: ")}
                     </span>
                     <span>{error}</span>
-                  </Card>
+                  </AlertBanner>
                 )}
 
                 <div ref={streamEndRef} />

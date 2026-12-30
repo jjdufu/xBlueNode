@@ -1365,6 +1365,197 @@ pub fn is_pack_allowed_by_env(pack_id: &str, raw_env: Option<&str>) -> bool {
         .any(|allowed| allowed == pack_id)
 }
 
+/// Request payload for `POST /api/axops/templates/export` (`04-STEP44` §44.0).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackExportRequest {
+    /// Source subgraph slug (`"main"` or department/sandbox slug).
+    #[serde(default = "default_main_subgraph")]
+    pub subgraph_slug: String,
+    /// Whether to include masked sample rows for referenced datasets.
+    #[serde(default)]
+    pub include_sample_rows: bool,
+    /// Max sample rows per dataset (`1..=5_000`, default `200`).
+    #[serde(default = "default_pack_sample_rows")]
+    pub max_sample_rows: u32,
+}
+
+const fn default_pack_sample_rows() -> u32 {
+    200
+}
+
+fn default_main_subgraph() -> String {
+    String::from("main")
+}
+
+/// Symbolic connection slot declared inside `.axpack.zip/manifest.json` (`04-STEP44` §44.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackConnectionSlotSpec {
+    /// Symbolic slot identifier (e.g., `"slot_postgres_1"`).
+    pub slot_name: String,
+    /// Expected `ConnectorType` string.
+    pub connector_type: String,
+    /// Referenced dataset or live object names.
+    #[serde(default)]
+    pub required_tables: Vec<String>,
+}
+
+/// Integrity entry for a single archived file inside `.axpack.zip/manifest.json` (`04-STEP44` §44.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackArchiveFileEntry {
+    /// Archive-relative path.
+    pub path: String,
+    /// Lowercase hex SHA-256 checksum.
+    pub sha256: String,
+    /// Uncompressed byte length.
+    pub bytes: usize,
+}
+
+/// Root manifest structure serialized as `manifest.json` inside `.axpack.zip` (`04-STEP44` §44.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackArchiveManifest {
+    /// Archive format version (`1`).
+    pub format_version: u32,
+    /// Source subgraph slug.
+    pub subgraph_slug: String,
+    /// Source published schema version.
+    pub schema_version: i32,
+    /// Export timestamp.
+    pub exported_at: DateTime<Utc>,
+    /// Symbolic connection slots stripped of all credentials.
+    #[serde(default)]
+    pub connection_slots: Vec<PackConnectionSlotSpec>,
+    /// Manifest of bundled files and SHA-256 digests.
+    #[serde(default)]
+    pub files: Vec<PackArchiveFileEntry>,
+}
+
+/// Response returned by `POST /api/axops/templates/import` (`04-STEP44` §44.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackImportResponse {
+    /// Whether executed in `dry_run` preview mode.
+    pub dry_run: bool,
+    /// Target subgraph slug where assets were planned/installed.
+    pub target_subgraph_slug: String,
+    /// Parsed archive manifest.
+    pub manifest: PackArchiveManifest,
+    /// Number of node types planned/imported.
+    pub node_types_count: usize,
+    /// Number of edge types planned/imported.
+    pub edge_types_count: usize,
+    /// Number of mappings planned/imported.
+    pub mappings_count: usize,
+    /// Number of saved queries / metrics / data APIs planned/imported.
+    pub analytics_assets_count: usize,
+    /// Number of flows planned/imported.
+    pub flows_count: usize,
+    /// Number of dashboards / charts planned/imported.
+    pub views_count: usize,
+    /// Number of agents planned/imported.
+    pub agents_count: usize,
+}
+
+/// Persisted Capability Registry listing (`ax_shared_listings`, `04-STEP44` §44.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedListingRecord {
+    /// Listing UUID.
+    pub id: Uuid,
+    /// Publishing tenant identifier.
+    pub publisher_tenant_id: String,
+    /// Tenant-unique slug.
+    pub slug: String,
+    /// Asset kind (`APP_PACK`, `LIVE_AGENT`, `KNOWLEDGE_BASE`).
+    pub asset_kind: crate::enums::SharedAssetKind,
+    /// Source asset reference (`subgraph_slug`, `agent_id`, or document scope).
+    pub target_ref: String,
+    /// Locked version integer.
+    pub target_version: i32,
+    /// Visibility tier (`TENANT` or `PLATFORM`).
+    pub visibility: crate::enums::SharedVisibility,
+    /// Governance status (`PENDING_REVIEW`, `APPROVED`, `SUSPENDED`, `UNLISTED`).
+    pub review_status: crate::enums::SharedReviewStatus,
+    /// Human-readable title.
+    pub title: String,
+    /// Listing summary.
+    pub summary: String,
+    /// Public metadata manifest (strictly zero credentials).
+    pub manifest_json: serde_json::Value,
+    /// Optional `.axpack.zip` SHA-256 digest when `asset_kind == APP_PACK`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_sha256: Option<String>,
+    /// Last updated timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Request payload for `POST /api/axops/registry/listings` (`04-STEP44` §44.0).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateSharedListingRequest {
+    /// Listing slug (`^[a-z][a-z0-9_-]{2,62}$`).
+    pub slug: String,
+    /// Asset kind (`APP_PACK`, `LIVE_AGENT`, `KNOWLEDGE_BASE`).
+    pub asset_kind: crate::enums::SharedAssetKind,
+    /// Source asset reference (`subgraph_slug`, `agent_id`, or `"*"` / doc prefix).
+    pub target_ref: String,
+    /// Visibility tier (`TENANT` or `PLATFORM`).
+    #[serde(default)]
+    pub visibility: crate::enums::SharedVisibility,
+    /// Display title.
+    pub title: String,
+    /// Summary description.
+    #[serde(default)]
+    pub summary: String,
+}
+
+/// Request payload for `POST /api/axops/registry/listings/{id}/status` (`04-STEP44` §44.0).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateSharedListingStatusRequest {
+    /// Target review/circuit-breaker status (`APPROVED`, `SUSPENDED`, `UNLISTED`).
+    pub review_status: crate::enums::SharedReviewStatus,
+}
+
+/// Persisted Capability Registry subscription (`ax_shared_subscriptions`, `04-STEP44` §44.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSubscriptionRecord {
+    /// Subscription UUID.
+    pub id: Uuid,
+    /// Subscribing tenant identifier.
+    pub tenant_id: String,
+    /// Subscribed listing UUID.
+    pub listing_id: Uuid,
+    /// Local tool/resource alias slug.
+    pub alias_slug: String,
+    /// Whether active.
+    pub enabled: bool,
+    /// Optional hydrated listing metadata (`None` when listing was suspended/unlisted!).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing: Option<SharedListingRecord>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Request payload for `POST /api/axops/registry/listings/{id}/subscribe` (`04-STEP44` §44.0).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubscribeSharedListingRequest {
+    /// Optional local alias slug override.
+    #[serde(default)]
+    pub alias_slug: Option<String>,
+    /// Optional target trial subgraph slug when cloning an `APP_PACK`.
+    #[serde(default)]
+    pub clone_subgraph_slug: Option<String>,
+}
+
+/// Subscribed zero-copy knowledge recall hit (`04-STEP44` §44.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscribedKnowledgeHit {
+    /// Citation tag (`[文1]`, `[文2]`, ...).
+    pub citation: String,
+    /// Source document title.
+    pub doc_title: String,
+    /// Paragraph sequence number.
+    pub seq_no: i32,
+    /// PII-masked paragraph excerpt.
+    pub content: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

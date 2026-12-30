@@ -1,9 +1,14 @@
 //! Rule-first + LLM-fallback intent classifier for NL2SQL and `AxQuery` (`05-STEP04` §04.6.2, §04.8).
 
+use std::collections::BTreeSet;
+
 use axpoint_domain::AppError;
-use axpoint_domain::analytics::AskIntent;
+use axpoint_domain::analytics::{AskIntent, LogicalFormPlan, LogicalFormStep, LogicalFormStepKind};
+use axpoint_domain::enums::Purpose;
+use axpoint_domain::json_schema::JsonSchemaSpec;
 use axpoint_domain::ports::AiPort;
 use serde::Deserialize;
+use serde_json::json;
 
 const NUMERIC_KEYWORDS: &[&str] = &[
     "多少",
@@ -224,4 +229,263 @@ pub(crate) fn extract_json_object(raw: &str) -> Option<&str> {
         return None;
     }
     raw.get(start..=end)
+}
+
+const LOGICAL_FORM_SYSTEM_PROMPT: &str = "你是确定性查询规划器。将复杂自然语言问题编译为有序步骤列表 `steps`，每步 `kind` 只能取 `RETRIEVE_DOCS`、`GRAPH_TRAVERSE`、`METRIC_AGG`、`SIM_QUERY` 之一，禁止 LLM 心算中间结果。只输出严格符合 JSON Schema 的 JSON 对象。";
+
+const GRAPH_KEYWORDS: &[&str] = &[
+    "路径",
+    "最短",
+    "几跳",
+    "上游",
+    "下游",
+    "供应链",
+    "关联",
+    "关系图",
+    "图谱",
+    "传导",
+    "reachable",
+    "shortest",
+    "traverse",
+    "hop",
+];
+
+const SIM_KEYWORDS: &[&str] = &[
+    "仿真",
+    "模拟",
+    "推演",
+    "沙盘",
+    "what-if",
+    "what if",
+    "假设",
+    "场景",
+    "scenario",
+    "simulate",
+    "simulation",
+];
+
+/// Maximum number of deterministic steps allowed in a [`LogicalFormPlan`].
+pub const MAX_LOGICAL_FORM_STEPS: usize = 12;
+
+/// Returns the strict Draft 2020-12 [`JsonSchemaSpec`] constraining [`LogicalFormPlan`] output
+/// so compound questions decompose into deterministic ordered tool steps without mental arithmetic.
+#[must_use]
+pub fn logical_form_plan_json_schema() -> JsonSchemaSpec {
+    JsonSchemaSpec::new_strict(
+        "logical_form_plan",
+        "Deterministic multi-step logical form tool execution plan",
+        json!({
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_LOGICAL_FORM_STEPS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "step_id": { "type": "string", "minLength": 1 },
+                            "kind": {
+                                "type": "string",
+                                "enum": ["RETRIEVE_DOCS", "GRAPH_TRAVERSE", "METRIC_AGG", "SIM_QUERY"]
+                            },
+                            "args": {
+                                "type": "object",
+                                "properties": {
+                                    "query": { "type": "string" },
+                                    "hop_limit": { "type": "integer" },
+                                    "metric": { "type": "string" },
+                                    "scenario": { "type": "string" }
+                                }
+                            }
+                        }
+                    }
+                },
+                "synthesis_template": { "type": ["string", "null"] }
+            }
+        }),
+    )
+}
+
+/// Deterministically compiles `question` into an ordered [`LogicalFormPlan`] without invoking
+/// an LLM, chaining `RETRIEVE_DOCS` -> `GRAPH_TRAVERSE` -> `METRIC_AGG` -> `SIM_QUERY` as signals appear.
+#[must_use]
+pub fn compile_logical_form_plan_by_rules(question: &str, has_schema_hit: bool) -> LogicalFormPlan {
+    let trimmed = question.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let want_doc = DOC_KEYWORDS.iter().any(|kw| lower.contains(kw));
+    let want_graph = GRAPH_KEYWORDS.iter().any(|kw| lower.contains(kw));
+    let want_sim = SIM_KEYWORDS.iter().any(|kw| lower.contains(kw));
+    let want_metric =
+        has_numeric_signal(&lower) || (has_schema_hit && !want_doc && !want_graph && !want_sim);
+
+    let mut steps = Vec::new();
+    let mut seq: usize = 0;
+
+    if want_doc {
+        seq = seq.saturating_add(1);
+        steps.push(LogicalFormStep {
+            step_id: format!("step_{seq}"),
+            kind: LogicalFormStepKind::RetrieveDocs,
+            args: json!({ "query": trimmed }),
+        });
+    }
+    if want_graph {
+        seq = seq.saturating_add(1);
+        steps.push(LogicalFormStep {
+            step_id: format!("step_{seq}"),
+            kind: LogicalFormStepKind::GraphTraverse,
+            args: json!({ "query": trimmed, "hop_limit": 3 }),
+        });
+    }
+    if want_metric || (has_schema_hit && (want_graph || want_sim || want_doc)) {
+        seq = seq.saturating_add(1);
+        steps.push(LogicalFormStep {
+            step_id: format!("step_{seq}"),
+            kind: LogicalFormStepKind::MetricAgg,
+            args: json!({ "query": trimmed }),
+        });
+    }
+    if want_sim {
+        seq = seq.saturating_add(1);
+        steps.push(LogicalFormStep {
+            step_id: format!("step_{seq}"),
+            kind: LogicalFormStepKind::SimQuery,
+            args: json!({ "scenario": trimmed }),
+        });
+    }
+    if steps.is_empty() {
+        let fallback_kind = if has_schema_hit {
+            LogicalFormStepKind::MetricAgg
+        } else {
+            LogicalFormStepKind::RetrieveDocs
+        };
+        steps.push(LogicalFormStep {
+            step_id: String::from("step_1"),
+            kind: fallback_kind,
+            args: json!({ "query": trimmed }),
+        });
+    }
+
+    let synthesis_template = (steps.len() > 1).then(|| {
+        let refs: Vec<String> = steps
+            .iter()
+            .map(|s| format!("{{{{{}}}}}", s.step_id))
+            .collect();
+        format!(
+            "Combine grounded outputs from {} without unverified arithmetic.",
+            refs.join(", ")
+        )
+    });
+
+    LogicalFormPlan {
+        steps,
+        synthesis_template,
+    }
+}
+
+/// Validates structural invariants of a [`LogicalFormPlan`].
+///
+/// # Errors
+/// Returns `AppError::BadRequest("SQL_REJECTED")` if `steps` is empty, exceeds
+/// [`MAX_LOGICAL_FORM_STEPS`], contains duplicate/empty `step_id`, or has non-object `args`.
+pub fn validate_logical_form_plan(plan: &LogicalFormPlan) -> Result<(), AppError> {
+    if plan.steps.is_empty() || plan.steps.len() > MAX_LOGICAL_FORM_STEPS {
+        return Err(AppError::bad(
+            "SQL_REJECTED",
+            format!(
+                "LogicalFormPlan must contain 1..={MAX_LOGICAL_FORM_STEPS} steps, got {}",
+                plan.steps.len()
+            ),
+        ));
+    }
+    let mut seen_ids = BTreeSet::new();
+    for step in &plan.steps {
+        let sid = step.step_id.trim();
+        if sid.is_empty() || !seen_ids.insert(sid.to_string()) {
+            return Err(AppError::bad(
+                "SQL_REJECTED",
+                format!(
+                    "duplicate or empty step_id '{}' in LogicalFormPlan",
+                    step.step_id
+                ),
+            ));
+        }
+        if !step.args.is_object() {
+            return Err(AppError::bad(
+                "SQL_REJECTED",
+                format!("step '{}' args must be a JSON object", step.step_id),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Plans a compound query into a validated [`LogicalFormPlan`], using structured LLM schema
+/// generation when multiple intents are not already cleanly captured, with deterministic rule fallback.
+///
+/// # Errors
+/// Returns [`AppError`] only if internal validation fails unexpectedly.
+pub async fn plan_logical_form<A: AiPort>(
+    ai: &A,
+    question: &str,
+    has_schema_hit: bool,
+) -> Result<LogicalFormPlan, AppError> {
+    let trimmed = question.trim();
+    if trimmed.is_empty() {
+        return Ok(compile_logical_form_plan_by_rules("", has_schema_hit));
+    }
+    let schema = logical_form_plan_json_schema();
+    if let Ok(val) = ai
+        .chat_structured(
+            Purpose::Nl2Sql,
+            LOGICAL_FORM_SYSTEM_PROMPT,
+            trimmed,
+            &schema,
+        )
+        .await
+        && let Ok(plan) = serde_json::from_value::<LogicalFormPlan>(val)
+        && validate_logical_form_plan(&plan).is_ok()
+    {
+        return Ok(plan);
+    }
+    let fallback = compile_logical_form_plan_by_rules(trimmed, has_schema_hit);
+    validate_logical_form_plan(&fallback)?;
+    Ok(fallback)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compound_question_compiles_ordered_logical_form_steps() -> Result<(), AppError> {
+        let plan = compile_logical_form_plan_by_rules(
+            "依据风控规定，沿供应链上游路径统计近30天总金额并仿真断供推演",
+            true,
+        );
+        validate_logical_form_plan(&plan)?;
+        let kinds: Vec<LogicalFormStepKind> = plan.steps.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                LogicalFormStepKind::RetrieveDocs,
+                LogicalFormStepKind::GraphTraverse,
+                LogicalFormStepKind::MetricAgg,
+                LogicalFormStepKind::SimQuery,
+            ]
+        );
+        assert!(plan.synthesis_template.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn logical_form_schema_is_strict_and_validates() {
+        let schema = logical_form_plan_json_schema();
+        assert_eq!(schema.name, "logical_form_plan");
+        assert_eq!(
+            schema.schema.get("additionalProperties"),
+            Some(&json!(false))
+        );
+    }
 }

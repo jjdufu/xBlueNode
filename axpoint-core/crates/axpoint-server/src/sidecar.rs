@@ -5,24 +5,35 @@ use std::time::Duration;
 
 use axpoint_domain::AppError;
 use axpoint_domain::analytics::{
-    MaterializeRequest, SidecarScoreEvaluateRequest, SidecarScoreEvaluateResponse,
-    SidecarScoreTrainRequest, SidecarScoreTrainResponse,
+    ForecastRunRequest, ForecastRunResponse, MaterializeRequest, SidecarScoreEvaluateRequest,
+    SidecarScoreEvaluateResponse, SidecarScoreTrainRequest, SidecarScoreTrainResponse,
 };
 use axpoint_domain::axhub::{
-    CommitStagingRequest, ConnectionTestResult, ConnectorSpecDto, DiscoveredObject,
-    LakeMaintenanceRequest, LakeMaintenanceResult, LakePreviewRequest, LakeSnapshotInfo,
-    PreviewResponse, SidecarConnectorRequest, SidecarPreviewRequest, SidecarSyncRequest,
-    SidecarSyncResult, UnifiedParseResponse,
+    CommitStagingRequest, ConnectionTestResult, ConnectorSpecDto, DecomposePreviewResponse,
+    DiscoveredObject, LakeMaintenanceRequest, LakeMaintenanceResult, LakePreviewRequest,
+    LakeSnapshotInfo, PreviewResponse, SidecarConnectorRequest, SidecarDecomposePreviewRequest,
+    SidecarParseByPathRequest, SidecarPreviewRequest, SidecarSyncRequest, SidecarSyncResult,
+    UnifiedParseResponse,
 };
 use axpoint_domain::enums::ExportFormat;
 use axpoint_domain::export::{RenderChartRequest, SidecarExportRequest, SidecarExportResponse};
+use axpoint_domain::graph::{SidecarGraphScienceRequest, SidecarGraphScienceResponse};
 use axpoint_domain::guard::{
     PiiAnalyzeRequest, PiiAnalyzeResponse, PiiAnonymizeRequest, PiiAnonymizeResponse,
 };
 use axpoint_domain::ports::SidecarPort;
+use axpoint_domain::sim::{
+    CausalDiscoverRequest, CausalDiscoverResponse, CausalRcaRequest, CausalRcaResponse,
+    FmuSimulateRequest, FmuSimulateResponse, IndustryPhysicsRequest, IndustryPhysicsResponse,
+    InfluenceDiagramRequest, InfluenceDiagramResponse, OptimizeSolveRequest, OptimizeSolveResponse,
+};
+use axpoint_domain::studio::{
+    OntologyExportRequest, OntologyExportResponse, OntologyImportRequest, OntologyImportResponse,
+    SidecarErLinkRequest, SidecarErLinkResponse,
+};
 use reqwest::StatusCode;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::telemetry::outbound_traceparent;
 
@@ -30,6 +41,9 @@ const SIDECAR_CHART_TIMEOUT: Duration = Duration::from_secs(30);
 const SIDECAR_EXPORT_TIMEOUT: Duration = Duration::from_secs(180);
 const SIDECAR_PII_TIMEOUT: Duration = Duration::from_secs(30);
 const SIDECAR_SCORING_TIMEOUT: Duration = Duration::from_secs(120);
+const SIDECAR_SCIENCE_TIMEOUT: Duration = Duration::from_secs(120);
+const SIDECAR_PARSE_PATH_TIMEOUT: Duration = Duration::from_mins(30);
+const SIDECAR_COMMIT_STAGING_TIMEOUT: Duration = Duration::from_mins(30);
 
 #[derive(Debug, Deserialize)]
 struct SidecarErrorEnvelope {
@@ -72,6 +86,33 @@ impl HttpSidecarClient {
         let raw_text = resp.text().await.unwrap_or_default();
         Err(map_sidecar_error(status, &raw_text))
     }
+
+    async fn post_json<Req: Serialize + Sync, Resp: DeserializeOwned>(
+        &self,
+        path: &str,
+        tenant_id: &str,
+        timeout: Duration,
+        extra_headers: &[(&str, &str)],
+        req: &Req,
+    ) -> Result<Resp, AppError> {
+        let mut builder = self
+            .http
+            .post(self.endpoint(path))
+            .header("X-AxPoint-Tenant", tenant_id)
+            .header("traceparent", outbound_traceparent())
+            .timeout(timeout);
+        for &(k, v) in extra_headers {
+            builder = builder.header(k, v);
+        }
+        let resp = builder.json(req).send().await.map_err(|err| {
+            if err.is_timeout() {
+                AppError::Timeout("UPSTREAM_TIMEOUT")
+            } else {
+                AppError::Parser(format!("sidecar {path} failed: {err}"))
+            }
+        })?;
+        Self::decode_response(resp).await
+    }
 }
 
 fn map_sidecar_error(status: StatusCode, raw_body: &str) -> AppError {
@@ -90,6 +131,8 @@ fn map_sidecar_error(status: StatusCode, raw_body: &str) -> AppError {
         StatusCode::BAD_REQUEST => match code {
             "SCHEMA_INVALID" => AppError::bad("SCHEMA_INVALID", msg),
             "SSRF_BLOCKED" => AppError::bad("SSRF_BLOCKED", msg),
+            "PATH_TRAVERSAL_REJECTED" => AppError::bad("PATH_TRAVERSAL_REJECTED", msg),
+            "EMBARGO_REQUIRED" => AppError::bad("EMBARGO_REQUIRED", msg),
             _ => AppError::bad("INVALID_ARGUMENT", msg),
         },
         StatusCode::UNAUTHORIZED => AppError::Unauthorized("SIDECAR_UNAUTHORIZED"),
@@ -98,12 +141,15 @@ fn map_sidecar_error(status: StatusCode, raw_body: &str) -> AppError {
             "PACK_DISABLED" => AppError::Forbidden("PACK_DISABLED"),
             _ => AppError::Forbidden("PERMISSION_DENIED"),
         },
-        StatusCode::NOT_FOUND => AppError::NotFound("RESOURCE_NOT_FOUND"),
+        StatusCode::NOT_FOUND => match code {
+            "DATASET_NOT_FOUND" => AppError::NotFound("DATASET_NOT_FOUND"),
+            _ => AppError::NotFound("RESOURCE_NOT_FOUND"),
+        },
         StatusCode::CONFLICT => AppError::Conflict("CONFLICT"),
         StatusCode::PAYLOAD_TOO_LARGE => AppError::PayloadTooLarge("UPLOAD_TOO_LARGE"),
         StatusCode::UNSUPPORTED_MEDIA_TYPE => AppError::Unsupported("UNSUPPORTED_FORMAT"),
         StatusCode::UNPROCESSABLE_ENTITY => match code {
-            "SCHEMA_BREAKING_CHANGE" => AppError::Unprocessable {
+            "SCHEMA_BREAKING_CHANGE" | "SCHEMA_DRIFT_BLOCKED" => AppError::Unprocessable {
                 code: "SCHEMA_BREAKING_CHANGE",
                 message: msg,
             },
@@ -115,11 +161,24 @@ fn map_sidecar_error(status: StatusCode, raw_body: &str) -> AppError {
                 code: "CONNECTOR_DRIVER_UNAVAILABLE",
                 message: msg,
             },
+            "ENGINE_NOT_INSTALLED" => AppError::Unprocessable {
+                code: "ENGINE_NOT_INSTALLED",
+                message: msg,
+            },
+            "INVALID_ARGUMENT" => AppError::Unprocessable {
+                code: "INVALID_ARGUMENT",
+                message: msg,
+            },
             _ => AppError::Unprocessable {
                 code: "PARSE_FAILED",
                 message: msg,
             },
         },
+        StatusCode::NOT_IMPLEMENTED => AppError::Unsupported(if code == "ENGINE_NOT_INSTALLED" {
+            "ENGINE_NOT_INSTALLED"
+        } else {
+            "SIDECAR_NOT_IMPLEMENTED"
+        }),
         StatusCode::TOO_MANY_REQUESTS => AppError::RateLimited,
         StatusCode::GATEWAY_TIMEOUT => AppError::Timeout("UPSTREAM_TIMEOUT"),
         _ => AppError::Parser(format!("sidecar HTTP {status}: {msg}")),
@@ -209,6 +268,40 @@ impl SidecarPort for HttpSidecarClient {
             .send()
             .await
             .map_err(|err| AppError::Parser(format!("sidecar /parse/unified failed: {err}")))?;
+
+        Self::decode_response(resp).await
+    }
+
+    async fn parse_unified_by_path(
+        &self,
+        tenant_id: &str,
+        timezone: &str,
+        relative_path: &str,
+        filename: &str,
+        options: &BTreeMap<String, String>,
+    ) -> Result<UnifiedParseResponse, AppError> {
+        let req_body = SidecarParseByPathRequest {
+            relative_path: relative_path.to_owned(),
+            filename: filename.to_owned(),
+            options: options.clone(),
+        };
+        let resp = self
+            .http
+            .post(self.endpoint("/parse/unified_by_path"))
+            .header("X-AxPoint-Tenant", tenant_id)
+            .header("X-AxPoint-Timezone", timezone)
+            .header("traceparent", outbound_traceparent())
+            .timeout(SIDECAR_PARSE_PATH_TIMEOUT)
+            .json(&req_body)
+            .send()
+            .await
+            .map_err(|err| {
+                if err.is_timeout() {
+                    AppError::Timeout("SIDECAR_PARSE_TIMEOUT")
+                } else {
+                    AppError::Parser(format!("sidecar /parse/unified_by_path failed: {err}"))
+                }
+            })?;
 
         Self::decode_response(resp).await
     }
@@ -330,11 +423,16 @@ impl SidecarPort for HttpSidecarClient {
             .header("X-AxPoint-Tenant", tenant_id)
             .header("X-AxPoint-Timezone", timezone)
             .header("traceparent", outbound_traceparent())
+            .timeout(SIDECAR_COMMIT_STAGING_TIMEOUT)
             .json(req)
             .send()
             .await
             .map_err(|err| {
-                AppError::Parser(format!("sidecar /lake/commit_staging failed: {err}"))
+                if err.is_timeout() {
+                    AppError::Timeout("SIDECAR_COMMIT_TIMEOUT")
+                } else {
+                    AppError::Parser(format!("sidecar /lake/commit_staging failed: {err}"))
+                }
             })?;
 
         Self::decode_response(resp).await
@@ -428,6 +526,40 @@ impl SidecarPort for HttpSidecarClient {
             .send()
             .await
             .map_err(|err| AppError::Parser(format!("sidecar /lake/materialize failed: {err}")))?;
+
+        Self::decode_response(resp).await
+    }
+
+    async fn list_reference_catalog(
+        &self,
+    ) -> Result<Vec<axpoint_domain::axhub::ReferenceDatasetSpec>, AppError> {
+        let resp = self
+            .http
+            .get(self.endpoint("/reference/catalog"))
+            .header("traceparent", outbound_traceparent())
+            .send()
+            .await
+            .map_err(|err| AppError::Parser(format!("sidecar /reference/catalog failed: {err}")))?;
+
+        Self::decode_response(resp).await
+    }
+
+    async fn install_reference_dataset(
+        &self,
+        tenant_id: &str,
+        timezone: &str,
+        req: &axpoint_domain::axhub::InstallReferenceSidecarRequest,
+    ) -> Result<SidecarSyncResult, AppError> {
+        let resp = self
+            .http
+            .post(self.endpoint("/reference/install"))
+            .header("X-AxPoint-Tenant", tenant_id)
+            .header("X-AxPoint-Timezone", timezone)
+            .header("traceparent", outbound_traceparent())
+            .json(req)
+            .send()
+            .await
+            .map_err(|err| AppError::Parser(format!("sidecar /reference/install failed: {err}")))?;
 
         Self::decode_response(resp).await
     }
@@ -594,5 +726,187 @@ impl SidecarPort for HttpSidecarClient {
             })?;
 
         Self::decode_response(resp).await
+    }
+
+    async fn decompose_lake_preview(
+        &self,
+        tenant_id: &str,
+        req: &SidecarDecomposePreviewRequest,
+    ) -> Result<DecomposePreviewResponse, AppError> {
+        let resp = self
+            .http
+            .post(self.endpoint("/lake/decompose_preview"))
+            .header("X-AxPoint-Tenant", tenant_id)
+            .header("traceparent", outbound_traceparent())
+            .timeout(SIDECAR_SCORING_TIMEOUT)
+            .json(req)
+            .send()
+            .await
+            .map_err(|err| {
+                if err.is_timeout() {
+                    AppError::Timeout("UPSTREAM_TIMEOUT")
+                } else {
+                    AppError::Parser(format!("sidecar /lake/decompose_preview failed: {err}"))
+                }
+            })?;
+
+        Self::decode_response(resp).await
+    }
+
+    async fn run_er_link(
+        &self,
+        tenant_id: &str,
+        req: &SidecarErLinkRequest,
+    ) -> Result<SidecarErLinkResponse, AppError> {
+        self.post_json("/er/link", tenant_id, SIDECAR_SCIENCE_TIMEOUT, &[], req)
+            .await
+    }
+
+    async fn export_ontology(
+        &self,
+        tenant_id: &str,
+        req: &OntologyExportRequest,
+    ) -> Result<OntologyExportResponse, AppError> {
+        self.post_json(
+            "/ontology/export",
+            tenant_id,
+            SIDECAR_SCIENCE_TIMEOUT,
+            &[],
+            req,
+        )
+        .await
+    }
+
+    async fn import_ontology(
+        &self,
+        tenant_id: &str,
+        req: &OntologyImportRequest,
+    ) -> Result<OntologyImportResponse, AppError> {
+        self.post_json(
+            "/ontology/import",
+            tenant_id,
+            SIDECAR_SCIENCE_TIMEOUT,
+            &[],
+            req,
+        )
+        .await
+    }
+
+    async fn run_forecast(
+        &self,
+        tenant_id: &str,
+        req: &ForecastRunRequest,
+    ) -> Result<ForecastRunResponse, AppError> {
+        self.post_json(
+            "/forecast/run",
+            tenant_id,
+            SIDECAR_SCIENCE_TIMEOUT,
+            &[],
+            req,
+        )
+        .await
+    }
+
+    async fn run_science_graph_algo(
+        &self,
+        tenant_id: &str,
+        req: &SidecarGraphScienceRequest,
+    ) -> Result<SidecarGraphScienceResponse, AppError> {
+        self.post_json(
+            "/graph/science/run",
+            tenant_id,
+            SIDECAR_SCIENCE_TIMEOUT,
+            &[],
+            req,
+        )
+        .await
+    }
+
+    async fn run_causal_discover(
+        &self,
+        tenant_id: &str,
+        req: &CausalDiscoverRequest,
+    ) -> Result<CausalDiscoverResponse, AppError> {
+        self.post_json(
+            "/causal/discover",
+            tenant_id,
+            SIDECAR_SCIENCE_TIMEOUT,
+            &[],
+            req,
+        )
+        .await
+    }
+
+    async fn run_causal_rca(
+        &self,
+        tenant_id: &str,
+        req: &CausalRcaRequest,
+    ) -> Result<CausalRcaResponse, AppError> {
+        self.post_json("/causal/rca", tenant_id, SIDECAR_SCIENCE_TIMEOUT, &[], req)
+            .await
+    }
+
+    async fn run_causal_influence(
+        &self,
+        tenant_id: &str,
+        req: &InfluenceDiagramRequest,
+    ) -> Result<InfluenceDiagramResponse, AppError> {
+        self.post_json(
+            "/causal/influence-diagram",
+            tenant_id,
+            SIDECAR_SCIENCE_TIMEOUT,
+            &[],
+            req,
+        )
+        .await
+    }
+
+    async fn run_optimize_solve(
+        &self,
+        tenant_id: &str,
+        req: &OptimizeSolveRequest,
+    ) -> Result<OptimizeSolveResponse, AppError> {
+        self.post_json(
+            "/optimize/solve",
+            tenant_id,
+            SIDECAR_SCIENCE_TIMEOUT,
+            &[],
+            req,
+        )
+        .await
+    }
+
+    async fn run_fmu_simulate(
+        &self,
+        tenant_id: &str,
+        req: &FmuSimulateRequest,
+    ) -> Result<FmuSimulateResponse, AppError> {
+        self.post_json(
+            "/twin/fmu/simulate",
+            tenant_id,
+            SIDECAR_SCIENCE_TIMEOUT,
+            &[],
+            req,
+        )
+        .await
+    }
+
+    async fn run_industry_physics(
+        &self,
+        tenant_id: &str,
+        enabled_pack: &str,
+        req: &IndustryPhysicsRequest,
+    ) -> Result<IndustryPhysicsResponse, AppError> {
+        self.post_json(
+            "/twin/industry/run",
+            tenant_id,
+            SIDECAR_SCIENCE_TIMEOUT,
+            &[
+                ("X-AxPoint-Pack-Enabled", "true"),
+                ("X-AxPoint-Enabled-Pack", enabled_pack),
+            ],
+            req,
+        )
+        .await
     }
 }

@@ -18,6 +18,7 @@ import {
   type NodeData,
 } from "@/components/graph/g6Engine";
 import { cn } from "@/lib/utils";
+import { getChartSurfaceTokens } from "@/lib/chartTheme";
 import { computeLineageClosure } from "./lineageClosure";
 
 export interface LineageAssetNodeModel {
@@ -124,6 +125,16 @@ export function LineageGraphG6Surface({
     const accentStroke = isDark ? "#3b82f6" : "#2563eb";
     const idleStroke = isDark ? "#71717a" : "#94a3b8";
 
+    const shortenViaLabel = (raw: string | undefined): string | undefined => {
+      if (!raw) return undefined;
+      const trimmed = raw.trim();
+      if (!trimmed) return undefined;
+      // Shorten `transform:<uuid>` or long UUID suffixes so edge labels never collide with adjacent node cards
+      const uuidColon = /^([a-zA-Z0-9_-]+):([0-9a-f]{8})-[0-9a-f-]{27}$/i.exec(trimmed);
+      if (uuidColon) return `${uuidColon[1]}:${uuidColon[2]}`;
+      return trimmed.length > 20 ? `${trimmed.slice(0, 18)}…` : trimmed;
+    };
+
     const g6Edges: EdgeData[] = edges.map((e) => {
       const curClosure = closureRef.current;
       const inClosure = curClosure ? curClosure.edgeIds.has(e.id) : false;
@@ -137,9 +148,14 @@ export function LineageGraphG6Surface({
           lineWidth: inClosure ? 2.2 : 1.4,
           strokeOpacity: dimmed ? 0.25 : 0.9,
           endArrow: true,
-          labelText: e.viaLabel || undefined,
+          labelText: shortenViaLabel(e.viaLabel),
           labelFontSize: 9.5,
-          labelFill: isDark ? "#a1a1aa" : "#64748b",
+          labelFill: getChartSurfaceTokens(isDark).subtext,
+          labelBackground: true,
+          labelBackgroundFill: getChartSurfaceTokens(isDark).tooltipBg,
+          labelBackgroundOpacity: 0.9,
+          labelBackgroundRadius: 3,
+          labelPadding: [1, 4],
         },
       };
     });
@@ -150,12 +166,12 @@ export function LineageGraphG6Surface({
       height,
       animation: false,
       autoFit: nodes.length > 1 ? "view" : "center",
-      padding: [20, 24, 20, 24],
+      padding: [20, 28, 20, 28],
       layout: {
         type: "antv-dagre",
         rankdir: "LR",
-        nodesep: 28,
-        ranksep: 96,
+        nodesep: 32,
+        ranksep: 140,
       },
       data: {
         nodes: g6Nodes,

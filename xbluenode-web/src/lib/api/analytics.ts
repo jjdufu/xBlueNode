@@ -1,14 +1,18 @@
 import { z } from "zod";
 import type { ColumnMeta, Dataset, PaginatedList } from "./axhub";
-import { requestJson } from "./client.ts";
+import { requestBlob, requestJson } from "./client.ts";
 import type {
   AggFn,
+  AxqlExecutionBackend,
   ConnectorType,
   DataType,
   DesignMaturity,
+  ForecastModelKind,
+  ForecastReconciliation,
   GroundingMode,
   PiiCategory,
   RollupGrain,
+  SyncMode,
   WidgetKind,
 } from "./enums";
 
@@ -465,6 +469,10 @@ export interface TransformDraft {
   sql_text: string;
   preview: TransformPreview;
   target_dataset_name: string;
+  sync_mode?: SyncMode;
+  cursor_column?: string | null;
+  primary_key?: string[];
+  schedule_cron?: string | null;
   status: TransformDraftStatus;
   dataset_id: string | null;
   created_at: string;
@@ -475,6 +483,72 @@ export interface CreateTransformDraftRequest {
   sql_text?: string;
   source_datasets: string[];
   target_dataset_name: string;
+  sync_mode?: SyncMode;
+  cursor_column?: string;
+  primary_key?: string[];
+  schedule_cron?: string;
+}
+
+export interface DataApiEndpoint {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  sql_template: string;
+  params_schema: QueryParamSpec[];
+  rate_limit_rpm: number;
+  max_rows: number;
+  enabled: boolean;
+  call_count: number;
+  last_called_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateDataApiRequest {
+  slug: string;
+  name: string;
+  description?: string;
+  sql_template: string;
+  params_schema?: QueryParamSpec[];
+  rate_limit_rpm?: number;
+  max_rows?: number;
+  enabled?: boolean;
+}
+
+export interface UpdateDataApiRequest {
+  name?: string;
+  description?: string;
+  sql_template?: string;
+  params_schema?: QueryParamSpec[];
+  rate_limit_rpm?: number;
+  max_rows?: number;
+  enabled?: boolean;
+}
+
+export interface DataApiCallLog {
+  id: number;
+  api_id: string;
+  caller_user_id: string | null;
+  format: "json" | "csv" | "geojson" | string;
+  status_code: number;
+  row_count: number;
+  duration_ms: number;
+  params_json: Record<string, unknown>;
+  error_code: string | null;
+  created_at: string;
+}
+
+export interface DataApiInvokeJsonResponse {
+  api: string;
+  name: string;
+  format: "json";
+  columns: QueryColumn[];
+  rows: Record<string, unknown>[];
+  row_count: number;
+  truncated: boolean;
+  duration_ms: number;
 }
 
 export interface ApplyTransformResponse {
@@ -675,6 +749,66 @@ export const analyticsApi = {
     );
     return PromoteScoreModelResponseSchema.parse(raw);
   },
+
+  listDataApis: () => requestJson<DataApiEndpoint[]>("/api/analytics/data-apis"),
+
+  createDataApi: (payload: CreateDataApiRequest) =>
+    jsonPost<DataApiEndpoint>("/api/analytics/data-apis", payload),
+
+  updateDataApi: (id: string, payload: UpdateDataApiRequest) =>
+    jsonPatch<DataApiEndpoint>(
+      `/api/analytics/data-apis/${encodeURIComponent(id)}`,
+      payload
+    ),
+
+  deleteDataApi: (id: string) =>
+    requestJson<{ deleted: boolean }>(
+      `/api/analytics/data-apis/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    ),
+
+  listDataApiCalls: (id: string, limit = 30) =>
+    requestJson<DataApiCallLog[]>(
+      `/api/analytics/data-apis/${encodeURIComponent(id)}/calls?limit=${limit}`
+    ),
+
+  testDataApiJson: (
+    id: string,
+    params: Record<string, unknown>,
+    limit?: number
+  ) =>
+    jsonPost<DataApiInvokeJsonResponse>(
+      `/api/analytics/data-apis/${encodeURIComponent(id)}/test`,
+      {
+        params,
+        format: "json",
+        ...(limit !== undefined ? { limit } : {}),
+      }
+    ),
+
+  downloadDataApiExport: (
+    id: string,
+    format: "csv" | "geojson",
+    params: Record<string, unknown>,
+    limit?: number
+  ) =>
+    requestBlob(`/api/analytics/data-apis/${encodeURIComponent(id)}/test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        params,
+        format,
+        ...(limit !== undefined ? { limit } : {}),
+      }),
+    }),
+
+  runForecast: (payload: ForecastRunRequest) =>
+    jsonPost<ForecastRunResponse>("/api/analytics/forecast/run", payload),
+
+  listForecastRuns: (limit = 50) =>
+    requestJson<ForecastRunRecord[]>(
+      `/api/analytics/forecast/runs?limit=${encodeURIComponent(String(limit))}`
+    ),
 };
 
 export const ScoreModelRecordSchema = z.object({
@@ -791,8 +925,110 @@ export interface AxqlCompilePlan {
   dedup_entities: string[];
   knowledge_recall_nodes: number;
   fanout_protected: boolean;
+  referenced_views?: string[];
+  federated_live_sources?: string[];
+  returns_graph?: boolean;
+  execution_backend?: AxqlExecutionBackend;
+}
+
+export interface AxqlGraphNode {
+  id: string;
+  type_name: string;
+  node_key: string;
+  title: string;
+  alias: string;
+}
+
+export interface AxqlGraphLink {
+  source: string;
+  target: string;
+  link_type: string;
+}
+
+export interface AxqlGraphPayload {
+  nodes: AxqlGraphNode[];
+  links: AxqlGraphLink[];
 }
 
 export interface AxqlQueryResponse extends QueryResult {
   plan: AxqlCompilePlan;
+  graph?: AxqlGraphPayload;
+}
+
+// ============================================================================
+// Phase 7 (Step 47~52): Logical Form Plan & Conformal Hierarchical Forecasting
+// ============================================================================
+
+export type LogicalFormStepKind =
+  | "RETRIEVE_DOCS"
+  | "GRAPH_TRAVERSE"
+  | "METRIC_AGG"
+  | "SIM_QUERY";
+
+export interface LogicalFormStep {
+  step_id: string;
+  kind: LogicalFormStepKind;
+  args?: Record<string, unknown>;
+}
+
+export interface LogicalFormPlan {
+  steps: LogicalFormStep[];
+  synthesis_template?: string | null;
+}
+
+export interface ForecastHierarchyEdge {
+  parent_id: string;
+  child_id: string;
+}
+
+export interface ForecastRunRequest {
+  dataset_name: string;
+  time_col: string;
+  entity_col: string;
+  value_col: string;
+  model_kind?: ForecastModelKind;
+  reconciliation?: ForecastReconciliation;
+  horizon_steps: number;
+  embargo_steps?: number;
+  conformal_alpha?: number | null;
+  hierarchy_edges?: ForecastHierarchyEdge[];
+  season_length?: number | null;
+  output_dataset?: string | null;
+  random_seed?: number;
+}
+
+export interface ForecastPoint {
+  entity_id: string;
+  step: string;
+  y_hat: number;
+  pred_lower?: number | null;
+  pred_upper?: number | null;
+}
+
+export interface ForecastRunResponse {
+  run_id?: string | null;
+  model_kind: ForecastModelKind;
+  reconciliation: ForecastReconciliation;
+  empirical_coverage?: number | null;
+  max_reconciliation_error: number;
+  points: ForecastPoint[];
+  metrics_json: Record<string, unknown>;
+  output_dataset?: string | null;
+  duration_ms: number;
+}
+
+export interface ForecastRunRecord {
+  id: string;
+  dataset_name: string;
+  model_kind: ForecastModelKind;
+  reconciliation: ForecastReconciliation;
+  horizon_steps: number;
+  embargo_steps: number;
+  conformal_alpha?: number | null;
+  status: string;
+  spec_json: Record<string, unknown>;
+  metrics_json: Record<string, unknown>;
+  output_dataset?: string | null;
+  created_by?: string | null;
+  created_at: string;
 }

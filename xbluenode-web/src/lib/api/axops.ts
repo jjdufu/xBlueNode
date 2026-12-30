@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { requestJson } from "./client";
+import { requestBlob, requestJson } from "./client";
 import type {
   AlertStatus,
   Cardinality,
@@ -9,6 +9,9 @@ import type {
   RetentionTarget,
   RuntimeCertLevel,
   Severity,
+  SharedAssetKind,
+  SharedReviewStatus,
+  SharedVisibility,
   SyncMode,
   TemplatePackKind,
 } from "./enums";
@@ -912,4 +915,160 @@ export function putExtensionPackState(
   req: PutExtensionPackStateRequest
 ): Promise<ExtensionPackSummary> {
   return axopsApi.putExtensionPackState(packId, req);
+}
+
+export interface PackExportRequest {
+  subgraph_slug: string;
+  include_sample_rows?: boolean;
+  max_sample_rows?: number;
+}
+
+export interface PackConnectionSlotSpec {
+  slot_name: string;
+  connector_type: string;
+  required_tables: string[];
+}
+
+export interface PackArchiveManifest {
+  format_version: number;
+  subgraph_slug: string;
+  schema_version: number;
+  exported_at: string;
+  connection_slots: PackConnectionSlotSpec[];
+  files: { path: string; sha256: string; bytes: number }[];
+}
+
+export interface PackImportResponse {
+  dry_run: boolean;
+  target_subgraph_slug: string;
+  manifest: PackArchiveManifest;
+  node_types_count: number;
+  edge_types_count: number;
+  mappings_count: number;
+  analytics_assets_count: number;
+  flows_count: number;
+  views_count: number;
+  agents_count: number;
+}
+
+export interface SharedListingRecord {
+  id: string;
+  publisher_tenant_id: string;
+  slug: string;
+  asset_kind: SharedAssetKind;
+  target_ref: string;
+  target_version: number;
+  visibility: SharedVisibility;
+  review_status: SharedReviewStatus;
+  title: string;
+  summary: string;
+  manifest_json: Record<string, unknown>;
+  bundle_sha256?: string | null;
+  updated_at: string;
+}
+
+export interface CreateSharedListingRequest {
+  slug: string;
+  asset_kind: SharedAssetKind;
+  target_ref: string;
+  visibility?: SharedVisibility;
+  title: string;
+  summary?: string;
+}
+
+export interface SharedSubscriptionRecord {
+  id: string;
+  tenant_id: string;
+  listing_id: string;
+  alias_slug: string;
+  enabled: boolean;
+  listing?: SharedListingRecord | null;
+  created_at: string;
+}
+
+export function exportAppPackArchive(req: PackExportRequest): Promise<Blob> {
+  return requestBlob("/api/axops/templates/export", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+}
+
+export function importAppPackArchive(
+  archiveBase64: string,
+  targetSubgraphSlug: string,
+  dryRun = false
+): Promise<PackImportResponse> {
+  return requestJson<PackImportResponse>("/api/axops/templates/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      archive_base64: archiveBase64,
+      target_subgraph_slug: targetSubgraphSlug,
+      dry_run: dryRun,
+    }),
+  });
+}
+
+export function listSharedRegistry(
+  scope: "TENANT" | "PLATFORM" = "TENANT"
+): Promise<{ items: SharedListingRecord[] }> {
+  return requestJson<{ items: SharedListingRecord[] }>(
+    `/api/axops/registry/listings?scope=${encodeURIComponent(scope)}`
+  );
+}
+
+export function publishSharedListing(
+  req: CreateSharedListingRequest
+): Promise<SharedListingRecord> {
+  return requestJson<SharedListingRecord>("/api/axops/registry/listings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+}
+
+export function updateSharedListingStatus(
+  listingId: string,
+  reviewStatus: SharedReviewStatus
+): Promise<SharedListingRecord> {
+  return requestJson<SharedListingRecord>(
+    `/api/axops/registry/listings/${encodeURIComponent(listingId)}/status`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ review_status: reviewStatus }),
+    }
+  );
+}
+
+export function listSharedSubscriptions(): Promise<{
+  items: SharedSubscriptionRecord[];
+}> {
+  return requestJson<{ items: SharedSubscriptionRecord[] }>(
+    "/api/axops/registry/subscriptions"
+  );
+}
+
+export function subscribeSharedListing(
+  listingId: string,
+  payload?: { alias_slug?: string; clone_subgraph_slug?: string }
+): Promise<SharedSubscriptionRecord> {
+  return requestJson<SharedSubscriptionRecord>(
+    `/api/axops/registry/listings/${encodeURIComponent(listingId)}/subscribe`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload ?? {}),
+    }
+  );
+}
+
+export function unsubscribeSharedListing(
+  subscriptionId: string
+): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/api/axops/registry/subscriptions/${encodeURIComponent(subscriptionId)}`,
+    { method: "DELETE" }
+  );
 }

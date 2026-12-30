@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, useSearchParams } from "react-router";
-import { Cable, FileUp } from "lucide-react";
+import { Cable, Database, FileUp } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { MODULE_META } from "@/modules/meta";
 import {
@@ -8,9 +8,14 @@ import {
   type Connection,
   type ConnectorSpec,
   type Dataset,
+  type ReferenceDatasetItem,
 } from "@/lib/api/axhub";
 import type { SourceKind } from "@/lib/api/enums";
 import {
+  AlertBanner,
+  Badge,
+  Button,
+  Card,
   PageHeader,
   SegmentedControl,
 } from "@/components/ui/primitives";
@@ -48,6 +53,8 @@ export function AxHubPage() {
   const [connectorSpecs, setConnectorSpecs] = useState<ConnectorSpec[]>([]);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
+  const [referenceItems, setReferenceItems] = useState<ReferenceDatasetItem[]>([]);
+  const [installingRefKey, setInstallingRefKey] = useState<string | null>(null);
   const [selectedDatasetId, setSelectedDatasetId] = useState<string | null>(
     null
   );
@@ -58,6 +65,21 @@ export function AxHubPage() {
     tag?: string;
     source_kind?: SourceKind;
   }>({});
+  const [connsError, setConnsError] = useState<string | null>(null);
+  const [datasetsError, setDatasetsError] = useState<string | null>(null);
+  const loadError = connsError ?? datasetsError;
+  const datasetFiltersRef = useRef(datasetFilters);
+  datasetFiltersRef.current = datasetFilters;
+  const connsReqIdRef = useRef(0);
+  const datasetsReqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setActiveView(resolveHubViewFromTab(tabParam));
@@ -75,23 +97,50 @@ export function AxHubPage() {
   };
 
   const loadConnectionsAndSpecs = useCallback(async () => {
-    const [specsRes, connsRes] = await Promise.all([
-      axhubApi.listConnectorTypes().catch(() => []),
-      axhubApi
-        .listConnections()
-        .catch(() => ({ items: [], next_cursor: null })),
+    const reqId = ++connsReqIdRef.current;
+    const [specsRes, connsRes, refsRes] = await Promise.allSettled([
+      axhubApi.listConnectorTypes(),
+      axhubApi.listConnections(),
+      axhubApi.listReferenceDatasets(),
     ]);
-    setConnectorSpecs(Array.isArray(specsRes) ? specsRes : []);
-    setConnections(Array.isArray(connsRes?.items) ? connsRes.items : []);
+    if (!mountedRef.current || reqId !== connsReqIdRef.current) return;
+
+    if (specsRes.status === "fulfilled") {
+      setConnectorSpecs(Array.isArray(specsRes.value) ? specsRes.value : []);
+    }
+    if (connsRes.status === "fulfilled") {
+      setConnections(
+        Array.isArray(connsRes.value?.items) ? connsRes.value.items : []
+      );
+    }
+    if (refsRes.status === "fulfilled") {
+      setReferenceItems(Array.isArray(refsRes.value) ? refsRes.value : []);
+    }
+
+    const firstRejected = [specsRes, connsRes, refsRes].find(
+      (r): r is PromiseRejectedResult => r.status === "rejected"
+    );
+    if (firstRejected) {
+      setConnsError(
+        firstRejected.reason instanceof Error
+          ? firstRejected.reason.message
+          : String(firstRejected.reason)
+      );
+    } else {
+      setConnsError(null);
+    }
   }, []);
 
   const loadDatasets = useCallback(
-    async (filters = datasetFilters) => {
+    async (filters = datasetFiltersRef.current) => {
+      const reqId = ++datasetsReqIdRef.current;
+      setDatasetsError(null);
       try {
         const dsRes = await axhubApi.listDatasets({
           ...filters,
           limit: 100,
         });
+        if (!mountedRef.current || reqId !== datasetsReqIdRef.current) return;
         const items = Array.isArray(dsRes?.items) ? dsRes.items : [];
         setDatasets(items);
         setSelectedDatasetId((prev) => {
@@ -100,17 +149,43 @@ export function AxHubPage() {
           }
           return null;
         });
-      } catch {
+      } catch (err) {
+        if (!mountedRef.current || reqId !== datasetsReqIdRef.current) return;
         setDatasets([]);
+        setDatasetsError(
+          err instanceof Error
+            ? err.message
+            : tx("加载数据集失败", "Failed to load datasets")
+        );
       }
     },
-    [datasetFilters]
+    [tx]
   );
+
+  const handleInstallReference = async (key: string) => {
+    setInstallingRefKey(key);
+    setDatasetsError(null);
+    try {
+      await axhubApi.installReferenceDataset(key);
+      await Promise.all([loadDatasets(), loadConnectionsAndSpecs()]);
+    } catch (err) {
+      setDatasetsError(
+        err instanceof Error
+          ? err.message
+          : tx("安装示例数据集失败", "Failed to install reference dataset")
+      );
+    } finally {
+      setInstallingRefKey(null);
+    }
+  };
 
   useEffect(() => {
     void loadConnectionsAndSpecs();
-    void loadDatasets();
-  }, [loadConnectionsAndSpecs, loadDatasets]);
+  }, [loadConnectionsAndSpecs]);
+
+  useEffect(() => {
+    void loadDatasets(datasetFilters);
+  }, [datasetFilters, loadDatasets]);
 
   useEffect(() => {
     if (!datasetParam || datasets.length === 0) return;
@@ -138,7 +213,6 @@ export function AxHubPage() {
     source_kind?: SourceKind;
   }) => {
     setDatasetFilters(nextFilters);
-    await loadDatasets(nextFilters);
   };
 
   const handleOpenDatasetDetail = (
@@ -193,6 +267,28 @@ export function AxHubPage() {
         }
       />
 
+      {loadError && (
+        <AlertBanner
+          variant="error"
+          data-testid="axhub-load-error-banner"
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void loadConnectionsAndSpecs();
+                void loadDatasets();
+              }}
+            >
+              {tx("重试", "Retry")}
+            </Button>
+          }
+        >
+          {loadError}
+        </AlertBanner>
+      )}
+
       {activeView === "workspace" && (
         <div className="space-y-3.5">
           <ConnectionForm
@@ -202,6 +298,52 @@ export function AxHubPage() {
             onChanged={loadConnectionsAndSpecs}
             onDatasetCreated={() => loadDatasets()}
           />
+
+          {referenceItems.length > 0 && (
+            <Card className="p-3 space-y-2" data-testid="reference-datasets-bar">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Database className="h-3.5 w-3.5 text-xblue" />
+                  {tx("内置公共标准维表（一键入湖）", "Built-in Standard Reference Dimensions")}
+                </div>
+                <span className="text-[11px] text-muted-foreground">
+                  {tx("支持 SQL / 增量建模 / Data API 直接 JOIN", "Ready for SQL, Transforms & Data API joins")}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                {referenceItems.map((ref) => (
+                  <div
+                    key={ref.key}
+                    className="flex items-center justify-between gap-2 rounded border border-border/70 bg-background/60 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium truncate">{ref.display_name}</span>
+                        <Badge variant={ref.installed ? "success" : "outline"}>
+                          {ref.installed ? tx("已入湖", "Installed") : `${ref.row_count} rows`}
+                        </Badge>
+                      </div>
+                      <div className="font-mono-tech text-[11px] text-muted-foreground truncate">
+                        {ref.dataset_name}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant={ref.installed ? "ghost" : "primary"}
+                      disabled={installingRefKey !== null}
+                      onClick={() => void handleInstallReference(ref.key)}
+                    >
+                      {installingRefKey === ref.key
+                        ? tx("入湖中…", "Installing…")
+                        : ref.installed
+                          ? tx("刷新", "Refresh")
+                          : tx("一键安装", "Install")}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
 
           <DatasetTable
             datasets={datasets}

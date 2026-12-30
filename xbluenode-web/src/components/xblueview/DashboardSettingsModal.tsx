@@ -15,6 +15,7 @@ import {
   IconButton,
   Input,
   Select,
+  Textarea,
 } from "@/components/ui/primitives";
 import { getWidgetKindLabel } from "./utils";
 
@@ -281,14 +282,15 @@ export function DashboardSettingsModal({
             <label className="text-muted-foreground block">
               {tx("描述", "Description")}
             </label>
-            <Input
+            <Textarea
+              rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder={tx(
-                "华东供应链实时态势",
-                "East China supply chain overview"
+                "业务态势监控与多维分析驾驶舱说明",
+                "Dashboard scope and analytical purpose"
               )}
-              className="h-8 text-xs"
+              className="text-xs resize-y"
               data-testid="dashboard-settings-description"
             />
           </div>
@@ -440,8 +442,7 @@ export function DashboardSettingsModal({
                                       e.target.checked
                                     )
                                   }
-                                  className="accent-[#2563eb]"
-                                />
+                                                                  />
                                 <span className="truncate">
                                   {w.title ||
                                     getWidgetKindLabel(w.widget_kind, isZh)}

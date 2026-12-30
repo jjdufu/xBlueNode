@@ -10,7 +10,6 @@ use axpoint_domain::enums::JobKind;
 use axpoint_domain::platform::NewJob;
 use axpoint_domain::ports::{DatasetRepository as _, JobQueuePort as _};
 use chrono::{FixedOffset, Utc};
-use sqlx::Row as _;
 use tokio::time::MissedTickBehavior;
 
 use crate::routes::to_six_field_cron;
@@ -39,47 +38,48 @@ pub(crate) async fn run_cron_scheduler(
     }
 }
 
-async fn resolve_tz_offset_secs(store: &PgStore, tz: &str) -> i32 {
-    let secs: Option<i64> = sqlx::query_scalar(
+async fn resolve_tz_offset_secs(store: &PgStore, tz: &str) -> Option<i32> {
+    match sqlx::query_scalar::<_, i64>(
         "SELECT EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE $1) - (NOW() AT TIME ZONE 'UTC')))::bigint",
     )
     .bind(tz)
     .fetch_optional(store.pool())
     .await
-    .ok()
-    .flatten();
-
-    secs.and_then(|s| i32::try_from(s).ok()).unwrap_or(8 * 3600)
+    {
+        Ok(Some(secs)) => match i32::try_from(secs) {
+            Ok(offset) => Some(offset),
+            Err(err) => {
+                tracing::warn!(timezone = %tz, offset_secs = secs, error = %err, "timezone offset out of i32 range");
+                None
+            }
+        },
+        Ok(None) => {
+            tracing::warn!(timezone = %tz, "resolve_tz_offset_secs returned no row");
+            None
+        }
+        Err(err) => {
+            tracing::warn!(timezone = %tz, error = %err, "resolve_tz_offset_secs DB lookup failed");
+            None
+        }
+    }
 }
 
 async fn try_tick_cron(store: &PgStore) -> Result<(), AppError> {
-    let mut conn = store
-        .pool()
-        .acquire()
-        .await
-        .map_err(|err| AppError::Database(format!("scheduler acquire conn failed: {err}")))?;
-
-    let locked: bool = sqlx::query("SELECT pg_try_advisory_lock($1)")
-        .bind(SCHEDULER_ADVISORY_LOCK_KEY)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|err| AppError::Database(format!("scheduler advisory lock failed: {err}")))?
-        .get(0);
-
-    if !locked {
+    let Some(lock_guard) = crate::workers::AdvisoryLockGuard::try_acquire_int(
+        store.pool(),
+        SCHEDULER_ADVISORY_LOCK_KEY,
+    )
+    .await?
+    else {
         return Ok(());
-    }
+    };
 
     let res = evaluate_scheduled_datasets(store).await;
     if let Err(err) = enqueue_daily_lake_maintenance(store).await {
         tracing::warn!(error = %err, "daily lake_maintenance enqueue failed");
     }
 
-    if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1)")
-        .bind(SCHEDULER_ADVISORY_LOCK_KEY)
-        .execute(&mut *conn)
-        .await
-    {
+    if let Err(err) = lock_guard.unlock().await {
         tracing::warn!(error = %err, "cron scheduler pg_advisory_unlock failed");
     }
 
@@ -103,13 +103,25 @@ async fn evaluate_scheduled_datasets(store: &PgStore) -> Result<(), AppError> {
                 .get_tenant_timezone(&item.tenant_id)
                 .await
                 .unwrap_or_else(|_| String::from("Asia/Shanghai"));
-            let secs = resolve_tz_offset_secs(store, &tz_name).await;
-            let fixed = FixedOffset::east_opt(secs)
-                .or_else(|| FixedOffset::east_opt(8 * 3600))
-                .unwrap_or_else(|| {
-                    FixedOffset::east_opt(0)
-                        .unwrap_or(FixedOffset::west_opt(0).unwrap_or_else(unreachable_utc_offset))
-                });
+            let Some(secs) = resolve_tz_offset_secs(store, &tz_name).await else {
+                tracing::warn!(
+                    tenant_id = %item.tenant_id,
+                    dataset_id = %item.dataset_id,
+                    timezone = %tz_name,
+                    "skipping scheduled dataset sync: failed to resolve timezone offset"
+                );
+                continue;
+            };
+            let Some(fixed) = FixedOffset::east_opt(secs) else {
+                tracing::warn!(
+                    tenant_id = %item.tenant_id,
+                    dataset_id = %item.dataset_id,
+                    timezone = %tz_name,
+                    offset_secs = secs,
+                    "skipping scheduled dataset sync: timezone offset out of range"
+                );
+                continue;
+            };
             tz_cache.insert(item.tenant_id.clone(), fixed);
             fixed
         };
@@ -142,13 +154,6 @@ async fn evaluate_scheduled_datasets(store: &PgStore) -> Result<(), AppError> {
     }
 
     Ok(())
-}
-
-fn unreachable_utc_offset() -> FixedOffset {
-    // FixedOffset::east_opt(0) is mathematically guaranteed to return Some;
-    // chrono::Offset::fix on Utc provides a total, panic-free fallback.
-    use chrono::Offset as _;
-    Utc.fix()
 }
 
 async fn enqueue_daily_lake_maintenance(store: &PgStore) -> Result<(), AppError> {

@@ -3,6 +3,7 @@ import type {
   ConnectorType,
   DataType,
   JobStatus,
+  ParserEngine,
   PiiCategory,
   QualityRuleKind,
   SourceKind,
@@ -216,6 +217,29 @@ export interface EnqueueUploadResponse {
   deduplicated: boolean;
 }
 
+export interface InitChunkedUploadRequest {
+  filename: string;
+  total_size_bytes?: number;
+  chunk_size_bytes?: number;
+  to_knowledge?: boolean;
+  to_datasets?: boolean;
+  dataset_prefix?: string;
+  options?: Record<string, string>;
+}
+
+export interface InitChunkedUploadResponse {
+  session_id: string;
+  upload_id: string;
+  chunk_size_bytes: number;
+}
+
+export interface UploadChunkPartResponse {
+  session_id: string;
+  part_number: number;
+  size_bytes: number;
+  sha256: string;
+}
+
 export interface ParsedTablePreview {
   table_name: string;
   origin: string;
@@ -286,6 +310,24 @@ export interface LineageEdge {
   dst_id: string;
   via: string;
   created_at: string;
+}
+
+export interface ReferenceDatasetItem {
+  key: string;
+  dataset_name: string;
+  display_name: string;
+  description: string;
+  category: string;
+  row_count: number;
+  tags: string[];
+  installed: boolean;
+  dataset_id?: string | null;
+}
+
+export interface InstallReferenceResponse {
+  dataset: Dataset;
+  rows_written: number;
+  snapshot_id: number | null;
 }
 
 export interface CredentialSummary {
@@ -375,30 +417,26 @@ export const axhubApi = {
     }),
 
   listCredentials: async (): Promise<CredentialSummary[]> => {
-    try {
-      const connPage = await requestJson<PaginatedList<Connection>>(
-        "/api/axhub/connections"
-      );
-      const list = Array.isArray(connPage?.items) ? connPage.items : [];
-      const seen = new Set<string>();
-      const out: CredentialSummary[] = [];
-      for (const c of list) {
-        if (typeof c.credential_id === "string" && c.credential_id.length > 0) {
-          if (seen.has(c.credential_id)) continue;
-          seen.add(c.credential_id);
-          out.push({
-            id: c.credential_id,
-            name: c.name,
-            connector_type: c.connector_type,
-            secret_fields_set: c.secret_fields_set,
-            updated_at: c.updated_at,
-          });
-        }
+    const connPage = await requestJson<PaginatedList<Connection>>(
+      "/api/axhub/connections"
+    );
+    const list = Array.isArray(connPage?.items) ? connPage.items : [];
+    const seen = new Set<string>();
+    const out: CredentialSummary[] = [];
+    for (const c of list) {
+      if (typeof c.credential_id === "string" && c.credential_id.length > 0) {
+        if (seen.has(c.credential_id)) continue;
+        seen.add(c.credential_id);
+        out.push({
+          id: c.credential_id,
+          name: c.name,
+          connector_type: c.connector_type,
+          secret_fields_set: c.secret_fields_set,
+          updated_at: c.updated_at,
+        });
       }
-      return out;
-    } catch {
-      return [];
     }
+    return out;
   },
 
   listDatasets: (params?: {
@@ -475,10 +513,19 @@ export const axhubApi = {
       { method: "DELETE" }
     ),
 
-  syncDataset: (id: string) =>
+  syncDataset: (
+    id: string,
+    options?: { full_refresh?: boolean; reset_cursor?: string }
+  ) =>
     requestJson<{ job_id: string; existing?: boolean }>(
       `/api/axhub/datasets/${encodeURIComponent(id)}/sync`,
-      { method: "POST" }
+      options
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(options),
+          }
+        : { method: "POST" }
     ),
 
   listSyncJobs: (id: string, limit = 20) =>
@@ -566,6 +613,39 @@ export const axhubApi = {
       body: formData,
     }),
 
+  initChunkedUpload: (payload: InitChunkedUploadRequest) =>
+    requestJson<InitChunkedUploadResponse>("/api/axhub/uploads/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  uploadChunkPart: (sessionId: string, partNumber: number, chunk: Blob) =>
+    requestJson<UploadChunkPartResponse>(
+      `/api/axhub/uploads/sessions/${encodeURIComponent(sessionId)}/parts/${partNumber}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: chunk,
+      }
+    ),
+
+  completeChunkedUpload: (sessionId: string, totalParts: number) =>
+    requestJson<EnqueueUploadResponse>(
+      `/api/axhub/uploads/sessions/${encodeURIComponent(sessionId)}/complete`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ total_parts: totalParts }),
+      }
+    ),
+
+  abortChunkedUpload: (sessionId: string) =>
+    requestJson<{ aborted: boolean }>(
+      `/api/axhub/uploads/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
+    ),
+
   previewUpload: (formData: FormData) =>
     requestJson<UnifiedParsePreviewResponse>("/api/axhub/uploads/preview", {
       method: "POST",
@@ -621,4 +701,67 @@ export const axhubApi = {
       `/api/axhub/glossary/${encodeURIComponent(id)}`,
       { method: "DELETE" }
     ),
+
+  listReferenceDatasets: () =>
+    requestJson<ReferenceDatasetItem[]>("/api/axhub/reference-datasets"),
+
+  installReferenceDataset: (key: string) =>
+    requestJson<InstallReferenceResponse>(
+      `/api/axhub/reference-datasets/${encodeURIComponent(key)}/install`,
+      { method: "POST" }
+    ),
+
+  decomposeDatasetPreview: (
+    datasetId: string,
+    payload?: DecomposePreviewRequest
+  ) =>
+    requestJson<DecomposePreviewResponse>(
+      `/api/axhub/datasets/${encodeURIComponent(datasetId)}/decompose-preview`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload ?? {}),
+      }
+    ),
 };
+
+export interface DecomposeEntitySuggestion {
+  entity_name: string;
+  key_column: string;
+  tier: "STATIC_FACT" | "EVENT_DYNAMIC";
+  columns: string[];
+  distinct_keys: number;
+  functional_purity: number;
+  derived_sql: string;
+}
+
+export interface DecomposeLinkSuggestion {
+  link_name: string;
+  src_entity: string;
+  dst_entity: string;
+  src_key_column: string;
+  fk_column: string;
+}
+
+export interface DecomposePreviewRequest {
+  sample_rows?: number;
+  purity_threshold?: number;
+}
+
+export interface DecomposePreviewResponse {
+  lake_table: string;
+  sampled_rows: number;
+  total_columns: number;
+  suggested_entities: DecomposeEntitySuggestion[];
+  suggested_links: DecomposeLinkSuggestion[];
+}
+
+export interface UploadParseOptions {
+  parser_engine?: ParserEngine;
+  ocr?: boolean;
+  log_format?: string;
+  json_explode?: boolean;
+  record_tag?: string;
+  split_by?: string;
+  parse_nested_json?: boolean;
+}

@@ -10,8 +10,9 @@ use uuid::Uuid;
 
 use crate::axhub::{ColumnMeta, Dataset};
 use crate::enums::{
-    AggFn, ConnectorType, DataType, DesignMaturity, GroundingMode, Permission, PiiCategory,
-    RollupGrain, WidgetKind,
+    AggFn, AxqlExecutionBackend, ConnectorType, DataType, DesignMaturity, ForecastModelKind,
+    ForecastReconciliation, GroundingMode, Permission, PiiCategory, RollupGrain, SyncMode,
+    WidgetKind,
 };
 
 /// Principal context passed into [`crate::ports::AnalyticsQueryPort`] methods.
@@ -1527,6 +1528,10 @@ pub struct TransformPreview {
     pub removed_columns: Vec<String>,
 }
 
+const fn default_sync_mode_snapshot() -> SyncMode {
+    SyncMode::Snapshot
+}
+
 /// AI data transformation draft stored in `an_transform_drafts` (`§04.7`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransformDraft {
@@ -1544,6 +1549,18 @@ pub struct TransformDraft {
     pub preview: TransformPreview,
     /// Target `DERIVED_VIEW` dataset name.
     pub target_dataset_name: String,
+    /// Materialization strategy (`SNAPSHOT` | `APPEND` | `UPSERT`).
+    #[serde(default = "default_sync_mode_snapshot")]
+    pub sync_mode: SyncMode,
+    /// Optional monotonic watermark column for incremental `APPEND`/`UPSERT` materialization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_column: Option<String>,
+    /// Optional merge keys for `UPSERT` materialization.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub primary_key: Vec<String>,
+    /// Optional 5-field cron schedule for automated refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_cron: Option<String>,
     /// Draft status.
     pub status: TransformDraftStatus,
     /// Created dataset UUID once applied.
@@ -1567,6 +1584,18 @@ pub struct NewTransformDraftInput {
     pub preview: TransformPreview,
     /// Target dataset name (`^[a-z][a-z0-9_]{0,62}$`).
     pub target_dataset_name: String,
+    /// Materialization strategy (`SNAPSHOT` | `APPEND` | `UPSERT`).
+    #[serde(default = "default_sync_mode_snapshot")]
+    pub sync_mode: SyncMode,
+    /// Optional monotonic watermark column for incremental materialization.
+    #[serde(default)]
+    pub cursor_column: Option<String>,
+    /// Optional merge keys for `UPSERT` materialization.
+    #[serde(default)]
+    pub primary_key: Vec<String>,
+    /// Optional 5-field cron schedule.
+    #[serde(default)]
+    pub schedule_cron: Option<String>,
 }
 
 /// Request body for `POST /api/analytics/transform/draft`.
@@ -1583,6 +1612,18 @@ pub struct CreateTransformDraftRequest {
     pub source_datasets: Vec<Uuid>,
     /// Target `DERIVED_VIEW` dataset machine name (`^[a-z][a-z0-9_]{0,62}$`).
     pub target_dataset_name: String,
+    /// Optional materialization strategy (`SNAPSHOT` default, or `APPEND` / `UPSERT` for incremental pipelines).
+    #[serde(default = "default_sync_mode_snapshot")]
+    pub sync_mode: SyncMode,
+    /// Optional monotonic watermark column in query output for incremental `APPEND`/`UPSERT`.
+    #[serde(default)]
+    pub cursor_column: Option<String>,
+    /// Optional merge key columns for `UPSERT` deduplication.
+    #[serde(default)]
+    pub primary_key: Vec<String>,
+    /// Optional 5-field cron expression for scheduled incremental refresh.
+    #[serde(default)]
+    pub schedule_cron: Option<String>,
 }
 
 /// Request body for `PATCH /api/analytics/transform/{id}`.
@@ -1604,7 +1645,7 @@ pub struct ApplyTransformResponse {
     pub job_id: Uuid,
 }
 
-/// Internal Sidecar request for `POST /lake/materialize` (`§04.7`).
+/// Internal Sidecar request for `POST /lake/materialize` (`§04.7` + incremental modeling).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MaterializeRequest {
     /// Owning tenant identifier.
@@ -1617,6 +1658,18 @@ pub struct MaterializeRequest {
     pub sql: String,
     /// Idempotent sync batch UUID string.
     pub batch_id: String,
+    /// Materialization strategy (`SNAPSHOT` | `APPEND` | `UPSERT`).
+    #[serde(default = "default_sync_mode_snapshot")]
+    pub sync_mode: SyncMode,
+    /// Optional watermark column name in derived output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_column: Option<String>,
+    /// Previous committed high-watermark value (exclusive lower bound).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_from: Option<String>,
+    /// Merge key columns used by `UPSERT` mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub primary_key: Vec<String>,
 }
 
 /// Deterministic `UUIDv5` namespace helper for `DS_COLUMN` embeddings (`UUIDv5(dataset_id, column_name)` per `§04.6.3`).
@@ -1671,13 +1724,63 @@ pub struct AxqlCompilePlan {
     /// `true` when 1:1 pre-aggregated CTE folding or `*_BY_ENTITY` deduplication was applied to prevent fanout inflation.
     #[serde(default)]
     pub fanout_protected: bool,
+    /// Parameterized `SavedQuery` / `Data API` view slugs expanded via `FROM VIEW(...)` (`02-STEP42` §42.0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_views: Vec<String>,
+    /// Attached `live.<conn>.<table>` sources bound via `FEDERATED_LIVE` mappings (`02-STEP42` §42.0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub federated_live_sources: Vec<String>,
+    /// `true` when compiled from `SELECT GRAPH FROM MATCH (...)` (`02-STEP42` §42.0).
+    #[serde(default)]
+    pub returns_graph: bool,
+    /// Graph path execution backend (`DUCKPGQ_CSR` when `duckpgq` is active, else `DUCKDB_CTE`; `03-STEP49` §49.0).
+    #[serde(default)]
+    pub execution_backend: AxqlExecutionBackend,
 }
 
-/// Combined compilation plan and masked tabular execution result returned by `POST /api/analytics/axql/run` (`05-STEP27` §27.2).
+/// Node vertex item returned inside [`AxqlGraphPayload`] for `SELECT GRAPH` queries (`02-STEP42` §42.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AxqlGraphNode {
+    /// Vertex identifier (`type_name:node_key` or `xb_nodes.id` string).
+    pub id: String,
+    /// Domain `NodeTypeSpec.name`.
+    pub type_name: String,
+    /// Business `node_key`.
+    pub node_key: String,
+    /// Masked display label.
+    pub title: String,
+    /// Matched `FROM MATCH` variable alias (e.g., `"a"`, `"b"`).
+    pub alias: String,
+}
+
+/// Directed edge item returned inside [`AxqlGraphPayload`] for `SELECT GRAPH` queries (`02-STEP42` §42.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AxqlGraphLink {
+    /// Source [`AxqlGraphNode::id`].
+    pub source: String,
+    /// Destination [`AxqlGraphNode::id`].
+    pub target: String,
+    /// Domain `EdgeTypeSpec.name`.
+    pub link_type: String,
+}
+
+/// Dual-modal graph topology payload emitted alongside tabular rows for `SELECT GRAPH FROM MATCH (...)` (`02-STEP42` §42.0).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AxqlGraphPayload {
+    /// Deduplicated matched vertices.
+    pub nodes: Vec<AxqlGraphNode>,
+    /// Deduplicated matched directed edges.
+    pub links: Vec<AxqlGraphLink>,
+}
+
+/// Combined compilation plan and masked tabular execution result returned by `POST /api/analytics/axql/run` (`05-STEP27` §27.2 & `02-STEP42` §42.0).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AxqlQueryResponse {
     /// Compilation plan metadata (`compiled_sql`, referenced ontology elements, fanout protection).
     pub plan: AxqlCompilePlan,
+    /// Optional dual-modal graph topology when `plan.returns_graph == true` (`02-STEP42` §42.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<AxqlGraphPayload>,
     /// Guarded `DuckDB` tabular result (flattened so `.columns` and `.rows` are accessible at top level as well as `.plan`).
     #[serde(flatten)]
     pub result: QueryResult,
@@ -1786,6 +1889,9 @@ pub struct SidecarScoreEvaluateRequest {
     /// Optional relative path to serialized ranker weights under `AXPOINT_DATA_ROOT`.
     #[serde(default)]
     pub artifact_relpath: String,
+    /// Optional `MAPIE` conformal significance level `alpha ∈ (0.01, 0.5)` for prediction intervals (`01-STEP47` §47.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conformal_alpha: Option<f64>,
 }
 
 /// Internal Sidecar response from `POST /scoring/evaluate` (`02-STEP37` §37.0 & `03-STEP38` §38.2).
@@ -1808,6 +1914,9 @@ pub struct SidecarScoreEvaluateResponse {
     /// Optional inferred output column profiles for `regime_output_lake_table`.
     #[serde(default)]
     pub regime_schema: Vec<crate::axhub::ColumnProfile>,
+    /// Empirical holdout conformal interval coverage when `conformal_alpha` is enabled (`01-STEP47` §47.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empirical_coverage: Option<f64>,
 }
 
 /// Internal Sidecar request for `POST /scoring/train` (`02-STEP37` §37.1).
@@ -1858,6 +1967,317 @@ pub struct SidecarScoreTrainResponse {
     pub embargo_dropped_rows: i64,
     /// Out-of-sample evaluation metrics across `validation_windows`.
     pub metrics_json: serde_json::Value,
+}
+
+/// Published parameterized SQL Data API endpoint stored in `an_data_apis`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataApiEndpoint {
+    /// Endpoint UUID.
+    pub id: Uuid,
+    /// URL slug unique per tenant (`^[a-z][a-z0-9_-]{1,62}$`).
+    pub slug: String,
+    /// Human-readable API title.
+    pub name: String,
+    /// API business description.
+    pub description: String,
+    /// Read-only parameterized `DuckDB` SQL template using `:param` placeholders.
+    pub sql_template: String,
+    /// Declared typed parameter specs (`QueryParamSpec`).
+    pub params_schema: Vec<QueryParamSpec>,
+    /// Per-caller requests-per-minute rate limit.
+    pub rate_limit_rpm: i32,
+    /// Maximum rows returned per call (`1..=50_000`).
+    pub max_rows: i32,
+    /// Whether the runtime endpoint accepts external calls.
+    pub enabled: bool,
+    /// Cumulative invocation count.
+    pub call_count: i64,
+    /// Timestamp of most recent invocation.
+    pub last_called_at: Option<DateTime<Utc>>,
+    /// Creator user UUID.
+    pub created_by: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Request body for `POST /api/analytics/data-apis`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateDataApiRequest {
+    /// URL slug (`^[a-z][a-z0-9_-]{1,62}$`).
+    pub slug: String,
+    /// Human-readable API name.
+    pub name: String,
+    /// Optional business description.
+    #[serde(default)]
+    pub description: String,
+    /// Parameterized read-only SQL template using `:param` placeholders.
+    pub sql_template: String,
+    /// Typed parameter definitions.
+    #[serde(default)]
+    pub params_schema: Vec<QueryParamSpec>,
+    /// Rate limit in requests per minute (`1..=60_000`, default `120`).
+    #[serde(default = "default_data_api_rpm")]
+    pub rate_limit_rpm: i32,
+    /// Max rows per invocation (`1..=50_000`, default `1_000`).
+    #[serde(default = "default_data_api_max_rows")]
+    pub max_rows: i32,
+    /// Whether immediately enabled (`true` default).
+    #[serde(default = "default_data_api_enabled")]
+    pub enabled: bool,
+}
+
+const fn default_data_api_rpm() -> i32 {
+    120
+}
+
+const fn default_data_api_max_rows() -> i32 {
+    1_000
+}
+
+const fn default_data_api_enabled() -> bool {
+    true
+}
+
+/// Request body for `PATCH /api/analytics/data-apis/{id}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateDataApiRequest {
+    /// Updated display name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Updated description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Updated parameterized SQL template.
+    #[serde(default)]
+    pub sql_template: Option<String>,
+    /// Updated typed parameter schema.
+    #[serde(default)]
+    pub params_schema: Option<Vec<QueryParamSpec>>,
+    /// Updated requests-per-minute limit.
+    #[serde(default)]
+    pub rate_limit_rpm: Option<i32>,
+    /// Updated max rows cap.
+    #[serde(default)]
+    pub max_rows: Option<i32>,
+    /// Updated enabled toggle.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// Metered invocation log entry from `an_data_api_calls`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataApiCallLog {
+    /// Monotonic log ID.
+    pub id: i64,
+    /// Target `an_data_apis.id`.
+    pub api_id: Uuid,
+    /// Authenticated caller user UUID.
+    pub caller_user_id: Option<Uuid>,
+    /// Output format (`json` | `csv` | `geojson`).
+    pub format: String,
+    /// HTTP status code returned.
+    pub status_code: i32,
+    /// Number of rows returned.
+    pub row_count: i32,
+    /// Execution latency in milliseconds.
+    pub duration_ms: i64,
+    /// Bound input parameters snapshot.
+    pub params_json: serde_json::Value,
+    /// Optional error code on failure.
+    pub error_code: Option<String>,
+    /// Invocation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Persistence input for recording a Data API invocation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewDataApiCallInput {
+    /// Target `an_data_apis.id`.
+    pub api_id: Uuid,
+    /// Caller user UUID.
+    pub caller_user_id: Option<Uuid>,
+    /// Output format (`json` | `csv` | `geojson`).
+    pub format: String,
+    /// HTTP status code.
+    pub status_code: i32,
+    /// Returned row count.
+    pub row_count: i32,
+    /// Execution duration in milliseconds.
+    pub duration_ms: i64,
+    /// Bound input parameters JSON.
+    pub params_json: serde_json::Value,
+    /// Optional error code.
+    pub error_code: Option<String>,
+}
+
+/// Ordered step discriminant inside a structured [`LogicalFormPlan`] (`03-STEP49` §49.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LogicalFormStepKind {
+    /// Retrieve grounded paragraphs from hypergraph document knowledge base.
+    RetrieveDocs,
+    /// Traverse typed ontology relationships via `AxQL` / `DuckPGQ`.
+    GraphTraverse,
+    /// Execute deterministic semantic metric or guarded SQL aggregation.
+    MetricAgg,
+    /// Query or run a deterministic `AxSim` scenario.
+    SimQuery,
+}
+
+/// Single deterministic tool-chain step inside a [`LogicalFormPlan`] (`03-STEP49` §49.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogicalFormStep {
+    /// Step identifier referenced by subsequent steps.
+    pub step_id: String,
+    /// Deterministic execution stage kind.
+    pub kind: LogicalFormStepKind,
+    /// Structured JSON arguments validated against step schema.
+    #[serde(default)]
+    pub args: serde_json::Value,
+}
+
+/// Constrained JSON Schema multi-step compound query plan preventing intermediate LLM arithmetic (`03-STEP49` §49.0).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogicalFormPlan {
+    /// Ordered deterministic execution steps.
+    #[serde(default)]
+    pub steps: Vec<LogicalFormStep>,
+    /// Optional final synthesis hint referencing concrete step outputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synthesis_template: Option<String>,
+}
+
+/// Parent-to-child aggregation edge defining a forecast hierarchy tree (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForecastHierarchyEdge {
+    /// Parent aggregate node/series identifier.
+    pub parent_id: String,
+    /// Child leaf/intermediate node/series identifier.
+    pub child_id: String,
+}
+
+const fn default_forecast_seed() -> u64 {
+    42
+}
+
+/// Request payload for `POST /api/analytics/forecast/run` and Sidecar `POST /forecast/run` (`01-STEP47` & `04-STEP50`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForecastRunRequest {
+    /// Source `DuckLake` time-series dataset name.
+    pub dataset_name: String,
+    /// Monotonic time step or timestamp column name.
+    pub time_col: String,
+    /// Entity / series identifier column name.
+    pub entity_col: String,
+    /// Numeric target series value column name.
+    pub value_col: String,
+    /// Forecasting model family (`AUTO_ARIMA`, `AUTO_ETS`, `AUTO_THETA`, `SEASONAL_NAIVE`, `LIGHTGBM_CONFORMAL`).
+    #[serde(default)]
+    pub model_kind: ForecastModelKind,
+    /// Hierarchical reconciliation strategy (`NONE`, `BOTTOM_UP`, `TOP_DOWN`, `MINT_SHRINK`).
+    #[serde(default)]
+    pub reconciliation: ForecastReconciliation,
+    /// Forecast horizon in steps (`1..=365`).
+    pub horizon_steps: i32,
+    /// Anti-leakage embargo gap in steps (`>= horizon_steps` mandatory for `LIGHTGBM_CONFORMAL`).
+    #[serde(default)]
+    pub embargo_steps: i32,
+    /// Optional conformal significance level `alpha ∈ (0.01, 0.5)` for `(1 - alpha)` intervals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conformal_alpha: Option<f64>,
+    /// Optional series hierarchy edges enabling `HierarchicalForecast` reconciliation.
+    #[serde(default)]
+    pub hierarchy_edges: Vec<ForecastHierarchyEdge>,
+    /// Optional seasonal period length (e.g. `7`, `12`, `24`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_length: Option<u32>,
+    /// Optional target `DuckLake` dataset name to persist reconciled predictions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_dataset: Option<String>,
+    /// Deterministic seed (default `42`).
+    #[serde(default = "default_forecast_seed")]
+    pub random_seed: u64,
+}
+
+/// Single forecasted time-series point with optional conformal interval bounds (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForecastPoint {
+    /// Series / entity identifier.
+    pub entity_id: String,
+    /// Forecast step label or timestamp string.
+    pub step: String,
+    /// Point forecast (reconciled when `reconciliation != NONE`).
+    pub y_hat: f64,
+    /// Lower conformal prediction bound, if requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pred_lower: Option<f64>,
+    /// Upper conformal prediction bound, if requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pred_upper: Option<f64>,
+}
+
+/// Response payload from `POST /api/analytics/forecast/run` and Sidecar `POST /forecast/run` (`01-STEP47` & `04-STEP50`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForecastRunResponse {
+    /// Persisted `an_forecast_runs.id`, when saved by Core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<Uuid>,
+    /// Forecasting model executed.
+    pub model_kind: ForecastModelKind,
+    /// Hierarchical reconciliation strategy applied.
+    pub reconciliation: ForecastReconciliation,
+    /// Empirical holdout coverage when conformal calibration was executed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empirical_coverage: Option<f64>,
+    /// Maximum absolute coherence discrepancy `|sum(children) - parent|` across hierarchy nodes (`< 1e-6` when coherent).
+    #[serde(default)]
+    pub max_reconciliation_error: f64,
+    /// Forecasted series points.
+    pub points: Vec<ForecastPoint>,
+    /// Summary evaluation metrics JSON (`mae`, `rmse`, `smape`, etc.).
+    #[serde(default)]
+    pub metrics_json: serde_json::Value,
+    /// Optional persisted output `DuckLake` table name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_dataset: Option<String>,
+    /// Wall-clock duration in milliseconds.
+    pub duration_ms: i32,
+}
+
+/// Persisted `an_forecast_runs` record (`02-STEP48` §48.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForecastRunRecord {
+    /// Forecast run UUID.
+    pub id: Uuid,
+    /// Source dataset name.
+    pub dataset_name: String,
+    /// Forecasting model kind.
+    pub model_kind: ForecastModelKind,
+    /// Hierarchical reconciliation strategy.
+    pub reconciliation: ForecastReconciliation,
+    /// Forecast horizon in steps.
+    pub horizon_steps: i32,
+    /// Embargo steps enforced.
+    pub embargo_steps: i32,
+    /// Optional conformal significance alpha.
+    pub conformal_alpha: Option<f64>,
+    /// Lifecycle status (`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`).
+    pub status: String,
+    /// Serialized request specification JSON.
+    pub spec_json: serde_json::Value,
+    /// Evaluation metrics JSON.
+    pub metrics_json: serde_json::Value,
+    /// Optional output dataset name.
+    pub output_dataset: Option<String>,
+    /// Creator user UUID.
+    pub created_by: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
 }
 
 #[cfg(test)]

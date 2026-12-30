@@ -481,8 +481,7 @@ export function AppCard({ endpoint, activePat = null }: AppCardProps) {
                             [field.key]: e.target.checked,
                           }))
                         }
-                        className="accent-[#2563eb]"
-                      />
+                                              />
                       <span className="text-muted-foreground">
                         {tx("启用", "Enabled")}
                       </span>
@@ -511,8 +510,7 @@ export function AppCard({ endpoint, activePat = null }: AppCardProps) {
                                   [field.key]: next,
                                 }));
                               }}
-                              className="accent-[#2563eb]"
-                            />
+                                                          />
                             {opt}
                           </label>
                         );

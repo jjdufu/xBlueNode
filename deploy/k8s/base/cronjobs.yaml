@@ -16,7 +16,15 @@ spec:
           containers:
             - name: backup
               image: pgvector/pgvector:pg16
-              command: ["/bin/bash", "/opt/axpoint/ops/backup.sh", "FULL"]
+              command:
+                - /bin/bash
+                - -c
+                - |
+                  set -euo pipefail
+                  if ! command -v rsync >/dev/null 2>&1; then
+                    apt-get update -qq && apt-get install -y -qq --no-install-recommends rsync ca-certificates && rm -rf /var/lib/apt/lists/*
+                  fi
+                  exec /bin/bash /opt/axpoint/ops/backup.sh FULL
               envFrom:
                 - configMapRef:
                     name: axpoint-config
@@ -98,6 +106,9 @@ spec:
             - -c
             - |
               set -euo pipefail
+              if ! command -v rsync >/dev/null 2>&1; then
+                apt-get update -qq && apt-get install -y -qq --no-install-recommends rsync ca-certificates && rm -rf /var/lib/apt/lists/*
+              fi
               while true; do
                 ROW=$(psql "$MIGRATION_DATABASE_URL" -Atqc "
                   WITH claimed AS (
@@ -112,7 +123,7 @@ spec:
                   RETURNING b.id || '|' || b.backup_kind;
                 " || true)
                 if [[ -n "$ROW" ]]; then
-                  bash /opt/axpoint/ops/backup.sh "${ROW##*|}" "${ROW%%|*}" || true
+                  bash /opt/axpoint/ops/backup.sh "${ROW##*|}" "${ROW%%|*}"
                 fi
                 sleep 5
               done

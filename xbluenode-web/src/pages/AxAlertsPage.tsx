@@ -55,7 +55,14 @@ import { AlertTable } from "@/components/axalerts/AlertTable";
 import { ChannelForm } from "@/components/axalerts/ChannelForm";
 import { RuleEditor } from "@/components/axalerts/RuleEditor";
 import { SilenceForm } from "@/components/axalerts/SilenceForm";
-import { Badge, Card, PageHeader, Tabs } from "@/components/ui/primitives";
+import {
+  AlertBanner,
+  Badge,
+  Button,
+  Card,
+  PageHeader,
+  Tabs,
+} from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { MODULE_META } from "@/modules/meta";
 import { usePrincipal } from "@/lib/permissions";
@@ -261,6 +268,13 @@ export function AxAlertsPage({
       }
     },
   });
+
+  const queryLoadError =
+    alertsQuery.error ??
+    summaryAlertsQuery.error ??
+    rulesQuery.error ??
+    channelsQuery.error ??
+    silencesQuery.error;
 
   const alerts: AlertRecord[] = useMemo(
     () => alertsQuery.data?.items ?? [],
@@ -846,7 +860,7 @@ export function AxAlertsPage({
             />
           </div>
           <div className="flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold font-mono-tech text-foreground">
+            <span className="text-2xl font-semibold font-mono-tech tabular-nums text-foreground">
               {fmtNum(kpiMetrics.openCount, 0)}
             </span>
             <Badge
@@ -863,10 +877,10 @@ export function AxAlertsPage({
             <CheckCircle2 className="h-3.5 w-3.5 text-xblue" />
           </div>
           <div className="flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold font-mono-tech text-foreground">
+            <span className="text-2xl font-semibold font-mono-tech tabular-nums text-foreground">
               {fmtNum(kpiMetrics.ackCount, 0)}
             </span>
-            <span className="text-[11px] font-mono-tech text-muted-foreground">
+            <span className="text-[11px] font-mono-tech tabular-nums text-muted-foreground">
               {tx("已恢复", "Resolved")} ×{fmtNum(kpiMetrics.resolvedCount, 0)}
             </span>
           </div>
@@ -878,10 +892,10 @@ export function AxAlertsPage({
             <ShieldCheck className="h-3.5 w-3.5 text-xblue" />
           </div>
           <div className="flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold font-mono-tech text-foreground">
+            <span className="text-2xl font-semibold font-mono-tech tabular-nums text-foreground">
               {fmtNum(kpiMetrics.enabledRulesCount, 0)}
             </span>
-            <span className="text-[11px] font-mono-tech text-muted-foreground">
+            <span className="text-[11px] font-mono-tech tabular-nums text-muted-foreground">
               / {fmtNum(kpiMetrics.totalRulesCount, 0)}
             </span>
           </div>
@@ -893,7 +907,7 @@ export function AxAlertsPage({
             <Send className="h-3.5 w-3.5 text-xblue" />
           </div>
           <div className="flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold font-mono-tech text-foreground">
+            <span className="text-2xl font-semibold font-mono-tech tabular-nums text-foreground">
               {fmtNum(kpiMetrics.enabledChannelsCount, 0)}
             </span>
             <Badge variant="outline">
@@ -903,22 +917,52 @@ export function AxAlertsPage({
         </Card>
       </div>
 
+      {/* Initial Load Failure Banner */}
+      {queryLoadError && (
+        <AlertBanner
+          variant="error"
+          data-testid="axalerts-load-error-banner"
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void alertsQuery.refetch();
+                void summaryAlertsQuery.refetch();
+                void rulesQuery.refetch();
+                void channelsQuery.refetch();
+                void silencesQuery.refetch();
+              }}
+            >
+              {tx("重试", "Retry")}
+            </Button>
+          }
+        >
+          {formatErrorMessage(
+            queryLoadError,
+            tx("告警数据加载失败", "Failed to load alerts data")
+          )}
+        </AlertBanner>
+      )}
+
       {/* Feedback Banners */}
       {errorMessage && (
-        <div
-          role="alert"
+        <AlertBanner
+          variant="error"
           data-testid="axalerts-error-banner"
-          className="flex items-center justify-between gap-3 rounded-md border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300"
+          action={
+            <button
+              type="button"
+              onClick={() => setErrorMessage(null)}
+              className="text-[11px] underline cursor-pointer shrink-0"
+            >
+              {tx("关闭", "Close")}
+            </button>
+          }
         >
-          <span>{errorMessage}</span>
-          <button
-            type="button"
-            onClick={() => setErrorMessage(null)}
-            className="text-[11px] underline cursor-pointer shrink-0"
-          >
-            {tx("关闭", "Close")}
-          </button>
-        </div>
+          {errorMessage}
+        </AlertBanner>
       )}
 
       {noticeMessage && (

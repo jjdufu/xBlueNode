@@ -272,7 +272,7 @@ class TextParser:
         )
 
     def _parse_html(self, text: str, stem: str, ctx: ParseContext) -> ParseResult:
-        doc = lxml_html.fromstring(text or "<html></html>")
+        doc = lxml_html.fromstring(text if text and text.strip() else "<html></html>")
         md_parts: list[str] = []
         tables: list[ExtractedTable] = []
 

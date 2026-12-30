@@ -72,10 +72,7 @@ export function FilterBar({
     <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
       <span>{f.label}</span>
       {isLocked && (
-        <span
-          className="inline-flex items-center gap-0.5 text-[10px] font-mono-tech text-xblue"
-          title={tx("筛选条件已锁定", "Locked filter")}
-        >
+        <span className="inline-flex items-center gap-0.5 text-[10px] font-mono-tech text-xblue">
           <Lock className="h-2.5 w-2.5" />
           {tx("已锁定", "Locked")}
         </span>
@@ -167,7 +164,7 @@ export function FilterBar({
                             : "cursor-pointer"
                         } ${
                           checked
-                            ? "bg-xblue text-white"
+                            ? "bg-primary text-primary-foreground"
                             : "bg-muted text-muted-foreground hover:text-foreground"
                         }`}
                       >

@@ -7,27 +7,41 @@ use axpoint_domain::graph::TraversalDirection;
 use axpoint_domain::guard::{NodeTypePolicySpec, PolicyContext};
 use axpoint_domain::ports::{SimPreflightPort as _, SimRepository as _, SimVisibilityPort};
 use axpoint_domain::sim::{
-    DEFAULT_SANDBOX_MAX_NODES, MAX_SANDBOX_SCOPE_DEPTH, RefreshBaseResponse, SandboxGraphNode,
-    SandboxGraphResponse, SandboxScope, SandboxStatus, ScopeBoundaryEdgeGroup,
+    DEFAULT_SANDBOX_MAX_NODES, MAX_SANDBOX_SCOPE_DEPTH, RefreshBaseResponse, SandboxGraphLink,
+    SandboxGraphNode, SandboxGraphResponse, SandboxScope, SandboxStatus, ScopeBoundaryEdgeGroup,
     ScopeInducedEdgeGroup, ScopePreflightSlice,
 };
 use axpoint_domain::studio::LinkDirection;
 use axpoint_domain::topology::{AxSandboxRecord, AxSimAction, AxSimResult, CreateAxSandboxRequest};
 use axpoint_security::masking::{MaskKeyRing, mask_json_properties};
+use axpoint_security::{is_edge_policy_key, strip_edge_policy_key};
+use chrono::{DateTime, Utc};
 use sqlx::{Postgres, QueryBuilder, Row as _, Transaction};
 use uuid::Uuid;
 
 use crate::PgStore;
 use crate::tenant::begin_tenant_tx;
 
+fn has_any_node_row_filter(policies: &BTreeMap<String, NodeTypePolicySpec>) -> bool {
+    policies
+        .iter()
+        .any(|(k, spec)| !is_edge_policy_key(k) && spec.pg_row_filter.is_some())
+}
+
+fn has_any_edge_row_filter(policies: &BTreeMap<String, NodeTypePolicySpec>) -> bool {
+    policies
+        .iter()
+        .any(|(k, spec)| is_edge_policy_key(k) && spec.pg_row_filter.is_some())
+}
+
 fn has_any_row_filter(policies: &BTreeMap<String, NodeTypePolicySpec>) -> bool {
-    policies.values().any(|spec| spec.pg_row_filter.is_some())
+    has_any_node_row_filter(policies) || has_any_edge_row_filter(policies)
 }
 
 fn has_any_property_masks(policies: &BTreeMap<String, NodeTypePolicySpec>) -> bool {
     policies
-        .values()
-        .any(|spec| !spec.property_masks.is_empty())
+        .iter()
+        .any(|(k, spec)| !is_edge_policy_key(k) && !spec.property_masks.is_empty())
 }
 
 fn normalize_filter_list(items: &[String]) -> Option<Vec<String>> {
@@ -44,10 +58,13 @@ fn lookup_node_policy<'a>(
     policies: &'a BTreeMap<String, NodeTypePolicySpec>,
     type_name: &str,
 ) -> Option<&'a NodeTypePolicySpec> {
+    if is_edge_policy_key(type_name) {
+        return None;
+    }
     policies.get(type_name).or_else(|| {
         policies
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(type_name))
+            .find(|(k, _)| !is_edge_policy_key(k) && k.eq_ignore_ascii_case(type_name))
             .map(|(_, v)| v)
     })
 }
@@ -59,6 +76,7 @@ fn append_policy_case_for_alias(
 ) {
     let active: Vec<(&String, &String)> = policies
         .iter()
+        .filter(|(tname, _)| !is_edge_policy_key(tname))
         .filter_map(|(tname, spec)| spec.pg_row_filter.as_ref().map(|pred| (tname, pred)))
         .collect();
     if active.is_empty() {
@@ -77,6 +95,31 @@ fn append_policy_case_for_alias(
     qb.push(" ELSE TRUE END)");
 }
 
+fn append_edge_policy_case(
+    qb: &mut QueryBuilder<Postgres>,
+    policies: &BTreeMap<String, NodeTypePolicySpec>,
+) {
+    let active: Vec<(&str, &str)> = policies
+        .iter()
+        .filter_map(|(key, spec)| {
+            let edge_name = strip_edge_policy_key(key)?;
+            spec.pg_row_filter.as_deref().map(|pred| (edge_name, pred))
+        })
+        .collect();
+    if active.is_empty() {
+        return;
+    }
+    qb.push(" AND (CASE");
+    for (ename, pred) in active {
+        qb.push(" WHEN LOWER(link_type) = LOWER(");
+        qb.push_bind(String::from(ename));
+        qb.push(") THEN (");
+        qb.push(pred);
+        qb.push(")");
+    }
+    qb.push(" ELSE TRUE END)");
+}
+
 async fn filter_visible_in_subgraph_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
@@ -87,7 +130,7 @@ async fn filter_visible_in_subgraph_tx(
     if candidate_ids.is_empty() {
         return Ok(HashSet::new());
     }
-    if !has_any_row_filter(policies) {
+    if !has_any_node_row_filter(policies) {
         return Ok(candidate_ids.iter().copied().collect());
     }
     let mut qb: QueryBuilder<Postgres> =
@@ -170,6 +213,7 @@ async fn bfs_governed_scope_walk_tx(
             &frontier,
             scope.direction,
             link_filter.as_deref(),
+            policies,
         )
         .await?;
         let unseen: Vec<Uuid> = next_candidates
@@ -215,31 +259,59 @@ async fn expand_one_hop_tx(
     frontier: &[Uuid],
     direction: TraversalDirection,
     link_filter: Option<&[String]>,
+    policies: &BTreeMap<String, NodeTypePolicySpec>,
 ) -> Result<Vec<Uuid>, AppError> {
-    let sql = match direction {
+    let mut qb: QueryBuilder<Postgres> = match direction {
         TraversalDirection::Out => {
-            "SELECT DISTINCT dst_node_id AS nid FROM xb_links
-              WHERE tenant_id = $1 AND subgraph_slug = $2 AND src_node_id = ANY($3)
-                AND ($4::text[] IS NULL OR link_type = ANY($4))"
+            let mut b = QueryBuilder::new(
+                "SELECT DISTINCT dst_node_id AS nid FROM xb_links WHERE tenant_id = ",
+            );
+            b.push_bind(String::from(tenant_id));
+            b.push(" AND subgraph_slug = ");
+            b.push_bind(String::from(subgraph_slug));
+            b.push(" AND src_node_id = ANY(");
+            b.push_bind(frontier.to_vec());
+            b.push(")");
+            b
         }
         TraversalDirection::In => {
-            "SELECT DISTINCT src_node_id AS nid FROM xb_links
-              WHERE tenant_id = $1 AND subgraph_slug = $2 AND dst_node_id = ANY($3)
-                AND ($4::text[] IS NULL OR link_type = ANY($4))"
+            let mut b = QueryBuilder::new(
+                "SELECT DISTINCT src_node_id AS nid FROM xb_links WHERE tenant_id = ",
+            );
+            b.push_bind(String::from(tenant_id));
+            b.push(" AND subgraph_slug = ");
+            b.push_bind(String::from(subgraph_slug));
+            b.push(" AND dst_node_id = ANY(");
+            b.push_bind(frontier.to_vec());
+            b.push(")");
+            b
         }
         TraversalDirection::Both => {
-            "SELECT DISTINCT CASE WHEN src_node_id = ANY($3) THEN dst_node_id ELSE src_node_id END AS nid
-               FROM xb_links
-              WHERE tenant_id = $1 AND subgraph_slug = $2
-                AND (src_node_id = ANY($3) OR dst_node_id = ANY($3))
-                AND ($4::text[] IS NULL OR link_type = ANY($4))"
+            let mut b = QueryBuilder::new("SELECT DISTINCT CASE WHEN src_node_id = ANY(");
+            b.push_bind(frontier.to_vec());
+            b.push(
+                ") THEN dst_node_id ELSE src_node_id END AS nid FROM xb_links WHERE tenant_id = ",
+            );
+            b.push_bind(String::from(tenant_id));
+            b.push(" AND subgraph_slug = ");
+            b.push_bind(String::from(subgraph_slug));
+            b.push(" AND (src_node_id = ANY(");
+            b.push_bind(frontier.to_vec());
+            b.push(") OR dst_node_id = ANY(");
+            b.push_bind(frontier.to_vec());
+            b.push("))");
+            b
         }
     };
-    let rows = sqlx::query(sql)
-        .bind(tenant_id)
-        .bind(subgraph_slug)
-        .bind(frontier)
-        .bind(link_filter)
+    if let Some(lf) = link_filter {
+        qb.push(" AND link_type = ANY(");
+        qb.push_bind(lf.to_vec());
+        qb.push(")");
+    }
+    append_edge_policy_case(&mut qb, policies);
+
+    let rows = qb
+        .build()
         .fetch_all(&mut **tx)
         .await
         .map_err(|err| AppError::Database(format!("expand sim scope hop failed: {err}")))?;
@@ -277,27 +349,47 @@ async fn build_governed_slice_tx(
         );
     }
 
-    let isolated_i64: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint
-           FROM unnest($3::uuid[]) AS cand(node_id)
-          WHERE NOT EXISTS (
-              SELECT 1 FROM xb_links l
-               WHERE l.tenant_id = $1 AND l.subgraph_slug = $2
-                 AND (l.src_node_id = cand.node_id OR l.dst_node_id = cand.node_id)
-                 AND l.src_node_id = ANY($3) AND l.dst_node_id = ANY($3)
-                 AND ($4::text[] IS NULL OR l.link_type = ANY($4))
-          )",
-    )
-    .bind(tenant_id)
-    .bind(subgraph_slug)
-    .bind(node_ids)
-    .bind(link_filter)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|err| AppError::Database(format!("count governed isolated nodes failed: {err}")))?;
+    let mut iso_qb: QueryBuilder<Postgres> =
+        QueryBuilder::new("SELECT COUNT(*)::bigint FROM unnest(");
+    iso_qb.push_bind(node_ids.to_vec());
+    iso_qb.push(
+        "::uuid[]) AS cand(node_id) WHERE NOT EXISTS (SELECT 1 FROM xb_links WHERE tenant_id = ",
+    );
+    iso_qb.push_bind(String::from(tenant_id));
+    iso_qb.push(" AND subgraph_slug = ");
+    iso_qb.push_bind(String::from(subgraph_slug));
+    iso_qb.push(
+        " AND (src_node_id = cand.node_id OR dst_node_id = cand.node_id) AND src_node_id = ANY(",
+    );
+    iso_qb.push_bind(node_ids.to_vec());
+    iso_qb.push(") AND dst_node_id = ANY(");
+    iso_qb.push_bind(node_ids.to_vec());
+    iso_qb.push(")");
+    if let Some(lf) = link_filter {
+        iso_qb.push(" AND link_type = ANY(");
+        iso_qb.push_bind(lf.to_vec());
+        iso_qb.push(")");
+    }
+    append_edge_policy_case(&mut iso_qb, policies);
+    iso_qb.push(")");
 
-    let induced_edges =
-        query_governed_induced_tx(tx, tenant_id, subgraph_slug, node_ids, link_filter).await?;
+    let isolated_i64: i64 = iso_qb
+        .build_query_scalar()
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|err| {
+            AppError::Database(format!("count governed isolated nodes failed: {err}"))
+        })?;
+
+    let induced_edges = query_governed_induced_tx(
+        tx,
+        tenant_id,
+        subgraph_slug,
+        node_ids,
+        link_filter,
+        policies,
+    )
+    .await?;
     let boundary_edges =
         query_governed_boundary_tx(tx, tenant_id, subgraph_slug, node_ids, policies).await?;
     let observed_metric_keys =
@@ -319,25 +411,40 @@ async fn query_governed_induced_tx(
     subgraph_slug: &str,
     node_ids: &[Uuid],
     link_filter: Option<&[String]>,
+    policies: &BTreeMap<String, NodeTypePolicySpec>,
 ) -> Result<Vec<ScopeInducedEdgeGroup>, AppError> {
-    let rows = sqlx::query(
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
         "SELECT l.link_type, s.type_name AS src_type_name, d.type_name AS dst_type_name, COUNT(*)::bigint AS cnt
-           FROM xb_links l
-           JOIN xb_nodes s ON s.id = l.src_node_id AND s.tenant_id = $1 AND s.subgraph_slug = $2
-           JOIN xb_nodes d ON d.id = l.dst_node_id AND d.tenant_id = $1 AND d.subgraph_slug = $2
-          WHERE l.tenant_id = $1 AND l.subgraph_slug = $2
-            AND l.src_node_id = ANY($3) AND l.dst_node_id = ANY($3)
-            AND ($4::text[] IS NULL OR l.link_type = ANY($4))
-          GROUP BY l.link_type, s.type_name, d.type_name
-          ORDER BY l.link_type ASC, s.type_name ASC, d.type_name ASC",
-    )
-    .bind(tenant_id)
-    .bind(subgraph_slug)
-    .bind(node_ids)
-    .bind(link_filter)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|err| AppError::Database(format!("query governed induced edges failed: {err}")))?;
+           FROM (SELECT link_type, src_node_id, dst_node_id FROM xb_links WHERE tenant_id = ",
+    );
+    qb.push_bind(String::from(tenant_id));
+    qb.push(" AND subgraph_slug = ");
+    qb.push_bind(String::from(subgraph_slug));
+    qb.push(" AND src_node_id = ANY(");
+    qb.push_bind(node_ids.to_vec());
+    qb.push(") AND dst_node_id = ANY(");
+    qb.push_bind(node_ids.to_vec());
+    qb.push(")");
+    if let Some(lf) = link_filter {
+        qb.push(" AND link_type = ANY(");
+        qb.push_bind(lf.to_vec());
+        qb.push(")");
+    }
+    append_edge_policy_case(&mut qb, policies);
+    qb.push(") l JOIN xb_nodes s ON s.id = l.src_node_id AND s.tenant_id = ");
+    qb.push_bind(String::from(tenant_id));
+    qb.push(" AND s.subgraph_slug = ");
+    qb.push_bind(String::from(subgraph_slug));
+    qb.push(" JOIN xb_nodes d ON d.id = l.dst_node_id AND d.tenant_id = ");
+    qb.push_bind(String::from(tenant_id));
+    qb.push(" AND d.subgraph_slug = ");
+    qb.push_bind(String::from(subgraph_slug));
+    qb.push(" GROUP BY l.link_type, s.type_name, d.type_name ORDER BY l.link_type ASC, s.type_name ASC, d.type_name ASC");
+
+    let rows =
+        qb.build().fetch_all(&mut **tx).await.map_err(|err| {
+            AppError::Database(format!("query governed induced edges failed: {err}"))
+        })?;
 
     Ok(rows
         .into_iter()
@@ -385,15 +492,18 @@ async fn query_governed_boundary_tx(
     qb.push(
         ") THEN d.type_name ELSE s.type_name END AS excluded_type,
                 COUNT(*)::bigint AS cnt
-           FROM xb_links l
-           JOIN visible_nodes s ON s.id = l.src_node_id
-           JOIN visible_nodes d ON d.id = l.dst_node_id
-          WHERE l.tenant_id = ",
+           FROM (SELECT link_type, src_node_id, dst_node_id FROM xb_links WHERE tenant_id = ",
     );
     qb.push_bind(String::from(tenant_id));
-    qb.push(" AND l.subgraph_slug = ");
+    qb.push(" AND subgraph_slug = ");
     qb.push_bind(String::from(subgraph_slug));
-    qb.push(" AND ((l.src_node_id = ANY(");
+    append_edge_policy_case(&mut qb, policies);
+    qb.push(
+        ") l
+           JOIN visible_nodes s ON s.id = l.src_node_id
+           JOIN visible_nodes d ON d.id = l.dst_node_id
+          WHERE ((l.src_node_id = ANY(",
+    );
     qb.push_bind(node_ids.to_vec());
     qb.push(") AND NOT (l.dst_node_id = ANY(");
     qb.push_bind(node_ids.to_vec());
@@ -490,7 +600,7 @@ async fn evaluate_visible_sandbox_nodes_tx(
 
     let governed_types_lower: Vec<String> = policies
         .iter()
-        .filter(|(_, spec)| spec.pg_row_filter.is_some())
+        .filter(|(k, spec)| !is_edge_policy_key(k) && spec.pg_row_filter.is_some())
         .map(|(t, _)| t.to_ascii_lowercase())
         .collect();
 
@@ -541,6 +651,78 @@ async fn evaluate_visible_sandbox_nodes_tx(
         .fetch_all(&mut **tx)
         .await
         .map_err(|err| AppError::Database(format!("evaluate sandbox node policies: {err}")))?;
+    Ok(rows.into_iter().map(|r| r.get("id")).collect())
+}
+
+async fn evaluate_visible_sandbox_links_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    links: &[SandboxGraphLink],
+    policies: &BTreeMap<String, NodeTypePolicySpec>,
+) -> Result<HashSet<Uuid>, AppError> {
+    let cap = links.len();
+    let mut ids = Vec::with_capacity(cap);
+    let mut ltypes = Vec::with_capacity(cap);
+    let mut weights = Vec::with_capacity(cap);
+    let mut is_news = Vec::with_capacity(cap);
+
+    for l in links {
+        ids.push(l.id);
+        ltypes.push(l.link_type.clone());
+        weights.push(l.weight);
+        is_news.push(l.is_new);
+    }
+
+    let governed_edge_types_lower: Vec<String> = policies
+        .iter()
+        .filter_map(|(k, spec)| {
+            let ename = strip_edge_policy_key(k)?;
+            spec.pg_row_filter
+                .is_some()
+                .then(|| ename.to_ascii_lowercase())
+        })
+        .collect();
+
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "SELECT id FROM (
+             SELECT u.id,
+                    COALESCE(live.link_type, u.link_type) AS link_type,
+                    u.weight AS weight,
+                    CASE WHEN u.is_new THEN '{}'::jsonb ELSE COALESCE(live.properties, '{}'::jsonb) END AS properties,
+                    CASE WHEN u.is_new THEN '{}'::jsonb ELSE COALESCE(live.metrics, '{}'::jsonb) END AS metrics,
+                    CASE WHEN u.is_new THEN NOW() ELSE live.updated_at END AS updated_at,
+                    CASE WHEN u.is_new THEN NOW() ELSE live.created_at END AS created_at,
+                    u.is_new,
+                    (live.id IS NOT NULL) AS has_live
+               FROM UNNEST(",
+    );
+    qb.push_bind(ids);
+    qb.push("::uuid[], ");
+    qb.push_bind(ltypes);
+    qb.push("::text[], ");
+    qb.push_bind(weights);
+    qb.push("::float8[], ");
+    qb.push_bind(is_news);
+    qb.push(
+        "::bool[]) AS u(id, link_type, weight, is_new)
+               LEFT JOIN xb_links live
+                      ON live.id = u.id
+                     AND live.tenant_id = ",
+    );
+    qb.push_bind(String::from(tenant_id));
+    qb.push(
+        " AND live.subgraph_slug = 'main') AS sb_link_eval
+          WHERE (is_new OR has_live OR NOT (LOWER(link_type) = ANY(",
+    );
+    qb.push_bind(governed_edge_types_lower);
+    qb.push(")))");
+    append_edge_policy_case(&mut qb, policies);
+
+    let rows = qb
+        .build()
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|err| AppError::Database(format!("evaluate sandbox link policies: {err}")))?;
     Ok(rows.into_iter().map(|r| r.get("id")).collect())
 }
 
@@ -678,39 +860,109 @@ async fn populate_governed_base_tx(
         insert_masked_base_nodes_tx(tx, tenant_id, sandbox_id, &node_ids, policy, tenant_key)
             .await?;
     let link_filter = normalize_filter_list(&scope.link_types);
-    let l_res = sqlx::query(
+    let mut link_qb: QueryBuilder<Postgres> = QueryBuilder::new(
         "INSERT INTO ax_sim_base_links (
              tenant_id, sandbox_id, link_id, link_type, src_node_id, dst_node_id, weight
          )
-         SELECT $1, $2, id, link_type, src_node_id, dst_node_id, weight
-           FROM xb_links
-          WHERE tenant_id = $1 AND subgraph_slug = 'main'
-            AND src_node_id = ANY($3) AND dst_node_id = ANY($3)
-            AND ($4::text[] IS NULL OR link_type = ANY($4))",
-    )
-    .bind(tenant_id)
-    .bind(sandbox_id)
-    .bind(&node_ids)
-    .bind(&link_filter)
-    .execute(&mut **tx)
-    .await
-    .map_err(|err| AppError::Database(format!("clone governed base links: {err}")))?;
+         SELECT ",
+    );
+    link_qb.push_bind(String::from(tenant_id));
+    link_qb.push(", ");
+    link_qb.push_bind(sandbox_id);
+    link_qb
+        .push(", id, link_type, src_node_id, dst_node_id, weight FROM xb_links WHERE tenant_id = ");
+    link_qb.push_bind(String::from(tenant_id));
+    link_qb.push(" AND subgraph_slug = 'main' AND src_node_id = ANY(");
+    link_qb.push_bind(node_ids.clone());
+    link_qb.push(") AND dst_node_id = ANY(");
+    link_qb.push_bind(node_ids);
+    link_qb.push(")");
+    if let Some(ref lf) = link_filter {
+        link_qb.push(" AND link_type = ANY(");
+        link_qb.push_bind(lf.clone());
+        link_qb.push(")");
+    }
+    if !policy.bypass_row_policies {
+        append_edge_policy_case(&mut link_qb, &policy.node_types);
+    }
+    let l_res = link_qb
+        .build()
+        .execute(&mut **tx)
+        .await
+        .map_err(|err| AppError::Database(format!("clone governed base links: {err}")))?;
     Ok((
         n_cnt,
         i32::try_from(l_res.rows_affected()).unwrap_or(i32::MAX),
     ))
 }
 
+async fn mask_cloned_base_nodes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    sandbox_id: Uuid,
+    policy: &PolicyContext,
+    tenant_key: &[u8; 32],
+) -> Result<(), AppError> {
+    if !has_any_property_masks(&policy.node_types) {
+        return Ok(());
+    }
+    let rows = sqlx::query(
+        "SELECT node_id, type_name, properties
+           FROM ax_sim_base_nodes
+          WHERE tenant_id = $1 AND sandbox_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(sandbox_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("load historical base nodes for masking: {err}")))?;
+
+    for row in rows {
+        let node_id: Uuid = row.get("node_id");
+        let type_name: String = row.get("type_name");
+        let Some(spec) = lookup_node_policy(&policy.node_types, &type_name) else {
+            continue;
+        };
+        if spec.property_masks.is_empty() {
+            continue;
+        }
+        let mut props: serde_json::Value = row.get("properties");
+        if let Some(obj) = props.as_object_mut() {
+            mask_json_properties(obj, &spec.property_masks, tenant_key);
+        }
+        let _updated = sqlx::query(
+            "UPDATE ax_sim_base_nodes
+                SET properties = $3
+              WHERE tenant_id = $1 AND sandbox_id = $2 AND node_id = $4",
+        )
+        .bind(tenant_id)
+        .bind(sandbox_id)
+        .bind(props)
+        .bind(node_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|err| {
+            AppError::Database(format!("update masked historical base node failed: {err}"))
+        })?;
+    }
+    Ok(())
+}
+
+struct GovernedCloneParams<'a> {
+    name: &'a str,
+    created_by: Option<Uuid>,
+    scope: &'a SandboxScope,
+    as_of: Option<DateTime<Utc>>,
+    policy: &'a PolicyContext,
+    tenant_key: &'a [u8; 32],
+}
+
 async fn clone_governed_sandbox_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
-    name: &str,
-    created_by: Option<Uuid>,
-    scope: &SandboxScope,
-    policy: &PolicyContext,
-    tenant_key: &[u8; 32],
+    params: &GovernedCloneParams<'_>,
 ) -> Result<(Uuid, i32, i32), AppError> {
-    let scope_json = serde_json::to_value(scope)
+    let scope_json = serde_json::to_value(params.scope)
         .map_err(|err| AppError::bad("INVALID_ARGUMENT", format!("invalid scope: {err}")))?;
     let schema_version: Option<i32> = sqlx::query_scalar(
         "SELECT current_version FROM xb_schema_heads
@@ -720,22 +972,49 @@ async fn clone_governed_sandbox_tx(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|err| AppError::Database(format!("query xb_schema_heads failed: {err}")))?;
+    let base_schema_hash = crate::sim_repo::compute_published_schema_hash_tx(tx, tenant_id).await?;
 
     let sandbox_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO ax_sandboxes (tenant_id, name, scope, status, schema_version, created_by)
-         VALUES ($1, $2, $3, 'CLONING', $4, $5) RETURNING id",
+        "INSERT INTO ax_sandboxes (
+             tenant_id, name, scope, status, schema_version, created_by,
+             as_of_ts, base_schema_version, base_schema_hash
+         )
+         VALUES ($1, $2, $3, 'CLONING', $4, $5, $6, $4, $7) RETURNING id",
     )
     .bind(tenant_id)
-    .bind(name)
+    .bind(params.name)
     .bind(scope_json)
     .bind(schema_version)
-    .bind(created_by)
+    .bind(params.created_by)
+    .bind(params.as_of)
+    .bind(&base_schema_hash)
     .fetch_one(&mut **tx)
     .await
     .map_err(|err| AppError::Database(format!("insert governed ax_sandboxes: {err}")))?;
 
-    let (n_cnt, l_cnt) =
-        populate_governed_base_tx(tx, tenant_id, sandbox_id, scope, policy, tenant_key).await?;
+    let (n_cnt, l_cnt) = if let Some(as_of_ts) = params.as_of {
+        let counts = crate::sim_repo::clone_base_from_history_tx(
+            tx,
+            tenant_id,
+            sandbox_id,
+            params.scope,
+            as_of_ts,
+        )
+        .await?;
+        mask_cloned_base_nodes_tx(tx, tenant_id, sandbox_id, params.policy, params.tenant_key)
+            .await?;
+        counts
+    } else {
+        populate_governed_base_tx(
+            tx,
+            tenant_id,
+            sandbox_id,
+            params.scope,
+            params.policy,
+            params.tenant_key,
+        )
+        .await?
+    };
     Ok((sandbox_id, n_cnt, l_cnt))
 }
 
@@ -865,6 +1144,9 @@ fn decode_governed_sandbox_row(row: &sqlx::postgres::PgRow) -> Result<AxSandboxR
         sim_result,
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
+        as_of_ts: row.try_get("as_of_ts").unwrap_or(None),
+        base_schema_hash: row.try_get("base_schema_hash").unwrap_or_default(),
+        schema_drifted: false,
     })
 }
 
@@ -884,7 +1166,7 @@ impl PgStore {
         if candidate_ids.is_empty() {
             return Ok(HashSet::new());
         }
-        if policy.bypass_row_policies || !has_any_row_filter(&policy.node_types) {
+        if policy.bypass_row_policies || !has_any_node_row_filter(&policy.node_types) {
             return Ok(candidate_ids.iter().copied().collect());
         }
         let clean_slug = {
@@ -921,7 +1203,7 @@ impl PgStore {
         if graph.nodes.is_empty() {
             return Ok(HashSet::new());
         }
-        if policy.bypass_row_policies || !has_any_row_filter(&policy.node_types) {
+        if policy.bypass_row_policies || !has_any_node_row_filter(&policy.node_types) {
             return Ok(graph.nodes.into_iter().map(|n| n.id).collect());
         }
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
@@ -995,19 +1277,24 @@ impl PgStore {
         let (orphaned_node_ids, orphaned_link_ids) =
             query_orphaned_overlay_ids_tx(&mut tx, tenant_id, sandbox_id).await?;
 
+        let fresh_schema_hash =
+            crate::sim_repo::compute_published_schema_hash_tx(&mut tx, tenant_id).await?;
         let sb_row = sqlx::query(
             "UPDATE ax_sandboxes
                 SET base_captured_at = NOW(), schema_version = $2, node_count = $3,
-                    link_count = $4, updated_at = NOW()
+                    link_count = $4, base_schema_version = $2, base_schema_hash = $6,
+                    as_of_ts = NULL, updated_at = NOW()
               WHERE id = $1 AND tenant_id = $5
           RETURNING id, name, status, scope, node_count, link_count, base_captured_at,
-                    schema_version, created_by, actions, sim_result, created_at, updated_at",
+                    schema_version, created_by, actions, sim_result, created_at, updated_at,
+                    as_of_ts, base_schema_hash",
         )
         .bind(sandbox_id)
         .bind(schema_version)
         .bind(node_count)
         .bind(link_count)
         .bind(tenant_id)
+        .bind(&fresh_schema_hash)
         .fetch_one(&mut *tx)
         .await
         .map_err(|err| AppError::Database(format!("update governed ax_sandboxes: {err}")))?;
@@ -1108,23 +1395,24 @@ impl SimVisibilityPort for PgStore {
         let tenant_key = MaskKeyRing::from_env()?.tenant_key(tenant_id);
 
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
-        let (sandbox_id, node_count, link_count) = clone_governed_sandbox_tx(
-            &mut tx,
-            tenant_id,
+        let clone_params = GovernedCloneParams {
             name,
             created_by,
-            &scope,
+            scope: &scope,
+            as_of: req.as_of,
             policy,
-            &tenant_key,
-        )
-        .await?;
+            tenant_key: &tenant_key,
+        };
+        let (sandbox_id, node_count, link_count) =
+            clone_governed_sandbox_tx(&mut tx, tenant_id, &clone_params).await?;
 
         let row = sqlx::query(
             "UPDATE ax_sandboxes
                 SET status = 'READY', node_count = $2, link_count = $3,
                     base_captured_at = NOW(), updated_at = NOW()
               WHERE id = $1 AND tenant_id = $4
-          RETURNING id, name, scope, base_captured_at, schema_version, created_by, created_at, updated_at",
+          RETURNING id, name, scope, base_captured_at, schema_version, created_by, created_at,
+                    updated_at, as_of_ts, base_schema_hash",
         )
         .bind(sandbox_id)
         .bind(node_count)
@@ -1152,6 +1440,9 @@ impl SimVisibilityPort for PgStore {
             sim_result: None,
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
+            as_of_ts: row.try_get("as_of_ts").unwrap_or(None),
+            base_schema_hash: row.try_get("base_schema_hash").unwrap_or_default(),
+            schema_drifted: false,
         })
     }
 
@@ -1166,22 +1457,37 @@ impl SimVisibilityPort for PgStore {
             return Ok(graph);
         }
 
-        if !policy.bypass_row_policies && has_any_row_filter(&policy.node_types) {
+        if !policy.bypass_row_policies
+            && (has_any_node_row_filter(&policy.node_types)
+                || has_any_edge_row_filter(&policy.node_types))
+        {
             let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
-            let visible_ids = evaluate_visible_sandbox_nodes_tx(
-                &mut tx,
-                tenant_id,
-                &graph.nodes,
-                &policy.node_types,
-            )
-            .await?;
+            if has_any_node_row_filter(&policy.node_types) {
+                let visible_ids = evaluate_visible_sandbox_nodes_tx(
+                    &mut tx,
+                    tenant_id,
+                    &graph.nodes,
+                    &policy.node_types,
+                )
+                .await?;
+                graph.nodes.retain(|n| visible_ids.contains(&n.id));
+                graph.links.retain(|l| {
+                    visible_ids.contains(&l.src_node_id) && visible_ids.contains(&l.dst_node_id)
+                });
+            }
+            if has_any_edge_row_filter(&policy.node_types) && !graph.links.is_empty() {
+                let visible_link_ids = evaluate_visible_sandbox_links_tx(
+                    &mut tx,
+                    tenant_id,
+                    &graph.links,
+                    &policy.node_types,
+                )
+                .await?;
+                graph.links.retain(|l| visible_link_ids.contains(&l.id));
+            }
             tx.commit().await.map_err(|err| {
                 AppError::Database(format!("commit get_sandbox_graph_governed tx: {err}"))
             })?;
-            graph.nodes.retain(|n| visible_ids.contains(&n.id));
-            graph.links.retain(|l| {
-                visible_ids.contains(&l.src_node_id) && visible_ids.contains(&l.dst_node_id)
-            });
         }
 
         if has_any_property_masks(&policy.node_types) {

@@ -4,7 +4,10 @@
 pub mod backup;
 pub mod demo;
 pub mod health;
+pub mod pack_archive;
 pub mod packs;
+pub mod registry;
+pub mod sdk_codegen;
 pub mod templates;
 pub mod trial;
 pub mod work_items;

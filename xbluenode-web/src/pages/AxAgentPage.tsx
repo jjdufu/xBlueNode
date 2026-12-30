@@ -46,6 +46,7 @@ import { McpClientForm } from "@/components/axagent/McpClientForm";
 import { ProviderTable } from "@/components/axagent/ProviderTable";
 import { UserLlmPreferencesBar } from "@/components/axagent/UserLlmPreferencesBar";
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
@@ -332,6 +333,12 @@ export function AxAgentPage({
     },
     enabled: activeTab === "endpoints",
   });
+
+  const agentLoadError =
+    agentsQuery.error ??
+    endpointsQuery.error ??
+    appEndpointsQuery.error ??
+    patListQuery.error;
 
   const agents = useMemo(() => agentsQuery.data ?? [], [agentsQuery.data]);
   const endpoints = useMemo(
@@ -629,6 +636,32 @@ export function AxAgentPage({
           ) : undefined
         }
       />
+
+      {/* Initial Load Failure Banner */}
+      {agentLoadError && (
+        <AlertBanner
+          variant="error"
+          data-testid="axagent-load-error-banner"
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void agentsQuery.refetch();
+                void endpointsQuery.refetch();
+                void appEndpointsQuery.refetch();
+              }}
+            >
+              {tx("重试", "Retry")}
+            </Button>
+          }
+        >
+          {agentLoadError instanceof Error
+            ? agentLoadError.message
+            : tx("智能体数据加载失败", "Failed to load agents data")}
+        </AlertBanner>
+      )}
 
       {/* Tab Navigation Bar */}
       <Tabs

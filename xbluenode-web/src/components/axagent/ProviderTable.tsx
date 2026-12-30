@@ -46,6 +46,7 @@ const ALL_PURPOSES: readonly LlmPurpose[] = [
   "SUMMARIZE",
   "EXTRACT",
   "EMBED",
+  "RERANK",
 ];
 
 const STRUCTURED_MODES: readonly StructuredOutputMode[] = [
@@ -527,15 +528,18 @@ export function ProviderTable({
                           P{p.priority}
                         </Badge>
                       </td>
-                      <td className="px-3 py-3 space-y-0.5">
+                      <td className="px-2.5 py-3 space-y-0.5 max-w-[200px]">
                         <div className="font-semibold flex items-center gap-1.5">
-                          <span>{p.name}</span>
+                          <span className="truncate">{p.name}</span>
                           {!p.enabled ? (
                             <StatusBadge status="DISABLED" />
                           ) : null}
                         </div>
-                        <div className="font-mono-tech text-[11px] text-muted-foreground">
-                          {p.model} · {p.base_url}
+                        <div className="font-mono-tech text-[11px] text-muted-foreground truncate" title={`${p.model} · ${p.base_url}`}>
+                          {p.model}
+                        </div>
+                        <div className="font-mono-tech text-[10px] text-muted-foreground/80 truncate" title={p.base_url}>
+                          {p.base_url}
                         </div>
                       </td>
                       <td className="px-3 py-3 whitespace-nowrap">
@@ -586,7 +590,7 @@ export function ProviderTable({
                           ) : null}
                         </div>
                       </td>
-                      <td className="px-3 py-3">
+                      <td className="px-2.5 py-3 min-w-[140px]">
                         <div className="flex flex-wrap gap-1">
                           {p.purposes.map((pur) => (
                             <Badge key={pur} variant="neutral">
@@ -622,10 +626,10 @@ export function ProviderTable({
                           >
                             <div
                               className={cn(
-                                "flex items-center flex-wrap gap-1.5 font-mono-tech",
+                                "flex items-center flex-wrap gap-1.5 font-mono-tech tabular-nums",
                                 testRes.ok
                                   ? "text-xblue"
-                                  : "text-red-600 dark:text-red-400"
+                                  : "text-[var(--status-err-fg)]"
                               )}
                             >
                               {testRes.ok ? (
@@ -814,18 +818,18 @@ export function ProviderTable({
                   <tr
                     key={`${u.provider_id}-${u.usage_date}-${u.purpose}-${idx}`}
                   >
-                    <td className="px-3 py-2 font-mono-tech">{u.usage_date}</td>
+                    <td className="px-3 py-2 font-mono-tech tabular-nums">{u.usage_date}</td>
                     <td className="px-3 py-2 font-medium">{u.provider_name}</td>
                     <td className="px-3 py-2">
                       <Badge variant="outline">{u.purpose}</Badge>
                     </td>
-                    <td className="px-3 py-2 text-right font-mono-tech">
+                    <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
                       {fmtNum(u.requests, 0)} / {fmtNum(u.errors, 0)}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono-tech">
+                    <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
                       {fmtNum(u.prompt_tokens, 0)}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono-tech">
+                    <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
                       {fmtNum(u.completion_tokens, 0)}
                     </td>
                   </tr>
@@ -1030,12 +1034,14 @@ export function ProviderTable({
             {ALL_PURPOSES.map((p) => (
               <label
                 key={p}
+                data-testid={`provider-purpose-option-${p}`}
                 className="inline-flex items-center gap-1.5 rounded border border-border px-2.5 py-1 font-mono-tech text-[11px] cursor-pointer"
               >
                 <input
                   type="checkbox"
                   checked={purposes.includes(p)}
                   onChange={() => togglePurpose(p)}
+                  data-testid={`provider-purpose-checkbox-${p}`}
                   className="accent-xblue"
                 />
                 {p}

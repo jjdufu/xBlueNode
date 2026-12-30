@@ -962,6 +962,10 @@ async fn verify_transform_draft_lifecycle(
                     removed_columns: vec![String::from("status")],
                 },
                 target_dataset_name: String::from("orders_by_region"),
+                sync_mode: SyncMode::Snapshot,
+                cursor_column: None,
+                primary_key: Vec::new(),
+                schedule_cron: None,
             },
         )
         .await?;
@@ -1012,6 +1016,10 @@ async fn verify_transform_draft_lifecycle(
                 sql_text: String::from("SELECT 1"),
                 preview: TransformPreview::default(),
                 target_dataset_name: String::from("discarded_view"),
+                sync_mode: SyncMode::Snapshot,
+                cursor_column: None,
+                primary_key: Vec::new(),
+                schedule_cron: None,
             },
         )
         .await?;

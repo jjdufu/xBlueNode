@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { getAccessToken } from "./auth";
-import { ApiError, ApiErrorBodySchema, requestJson } from "./client";
+import { requestJson, requestResponse } from "./client";
 import type {
   ActionSideEffectTier,
   AggFn,
@@ -10,6 +9,8 @@ import type {
   DesignMaturity,
   EndpointKind,
   Environment,
+  ErDecision,
+  ErMode,
   GeoPredicateOp,
   GraphAlgo,
   GraphAlgoBackend,
@@ -17,6 +18,7 @@ import type {
   HarnessGapKind,
   HarnessRunStatus,
   MetricSourceTag,
+  OntologyExportFormat,
   PiiCategory,
   PropagationPathKind,
   RollupGrain,
@@ -468,6 +470,22 @@ export interface NodeTypeSpec {
   semantic_layer_tier?: SemanticLayerTier | null;
   domain_group?: string | null;
   actions?: ActionSpec[];
+  state_machine?: StateMachineSpec | null;
+  authoritative_mappings?: Record<string, string>;
+}
+
+export interface StateTransitionSpec {
+  from_states: string[];
+  to_state: string;
+  via_action: string;
+}
+
+export interface StateMachineSpec {
+  state_property: string;
+  states: string[];
+  initial_state: string;
+  sim_protected_states?: string[];
+  transitions: StateTransitionSpec[];
 }
 
 export interface EdgeTypeSpec {
@@ -514,6 +532,10 @@ export interface MappingSpec {
   links: MappingLinkSpec[];
   on_source_delete: OnSourceDelete;
   mode: MappingMode;
+  source_mode?: "LAKE_DATASET" | "FEDERATED_LIVE";
+  live_connection_id?: string | null;
+  live_object_ref?: string | null;
+  authority_rank?: number;
 }
 
 export interface SchemaDoc {
@@ -2521,38 +2543,8 @@ function subgraphQs(subgraph?: string): string {
 }
 
 async function fetchGraphqlSdlResilient(): Promise<GraphqlSdlResponse> {
-  const headers = new Headers();
-  const token = getAccessToken();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  const resp = await fetch("/api/xblue/graphql/sdl", { headers });
+  const resp = await requestResponse("/api/xblue/graphql/sdl");
   const rawText = await resp.text();
-  if (!resp.ok) {
-    const trimmed = rawText.trim();
-    if (trimmed.length > 0) {
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        const validated = ApiErrorBodySchema.safeParse(parsed);
-        if (validated.success) {
-          throw new ApiError({
-            status: resp.status,
-            errorCode: validated.data.error_code,
-            message: validated.data.message,
-            traceId: validated.data.trace_id,
-          });
-        }
-      } catch (err) {
-        if (err instanceof ApiError) throw err;
-      }
-    }
-    throw new ApiError({
-      status: resp.status,
-      errorCode: `HTTP_${resp.status}`,
-      message: trimmed || resp.statusText || `HTTP ${resp.status}`,
-      traceId: resp.headers.get("x-request-id") ?? "",
-    });
-  }
 
   const trimmed = rawText.trim();
   if (!trimmed) {
@@ -3755,4 +3747,318 @@ export const xblueApi = {
     requestJson<{ items: HarnessRunRecord[] }>(
       `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/harness-runs`
     ),
+  scanSubgraphImpact: (
+    subgraphSlug: string,
+    body?: { draft_id?: string }
+  ): Promise<SchemaImpactReport> =>
+    requestJson<SchemaImpactReport>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/impact-scan`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body ?? {}),
+      }
+    ),
+  verifySubgraphAblation: (
+    subgraphSlug: string,
+    body?: AblationVerifyRequest
+  ): Promise<AblationRunRecord> =>
+    requestJson<AblationRunRecord>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/ablation-verify`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body ?? {}),
+      }
+    ),
+  downloadTypedSdk: (
+    subgraphSlug: string,
+    lang: "typescript" | "python"
+  ): Promise<TypedSdkCodeResponse> =>
+    requestJson<TypedSdkCodeResponse>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/sdk/${lang}`
+    ),
+  h3Rollup: (body: H3RollupRequest): Promise<H3RollupResponse> =>
+    requestJson<H3RollupResponse>("/api/xblue/geo/h3-rollup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  evalDatalog: (
+    subgraphSlug: string,
+    body: DatalogEvalRequest
+  ): Promise<DatalogEvalResponse> =>
+    requestJson<DatalogEvalResponse>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/datalog-eval`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+  runEr: (
+    body: ErRunRequest,
+    subgraphSlug?: string
+  ): Promise<ErRunRecord> => {
+    const qs =
+      subgraphSlug && subgraphSlug.trim().length > 0
+        ? `?subgraph=${encodeURIComponent(subgraphSlug.trim())}`
+        : "";
+    return requestJson<ErRunRecord>(`/api/xblue/er/run${qs}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  },
+  listErCandidates: (
+    runId: string,
+    limit = 100
+  ): Promise<{ items: ErCandidateRecord[] }> =>
+    requestJson<{ items: ErCandidateRecord[] }>(
+      `/api/xblue/er/runs/${encodeURIComponent(runId)}/candidates?limit=${encodeURIComponent(String(limit))}`
+    ),
+  decideErCandidate: (
+    candidateId: string,
+    body: DecideErCandidateRequest
+  ): Promise<ErCandidateRecord> =>
+    requestJson<ErCandidateRecord>(
+      `/api/xblue/er/candidates/${encodeURIComponent(candidateId)}/decide`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+  exportOntology: (
+    subgraphSlug: string,
+    body: { format?: OntologyExportFormat; schema_doc?: SchemaDoc }
+  ): Promise<OntologyExportResponse> =>
+    requestJson<OntologyExportResponse>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/ontology/export`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+  importOntology: (
+    subgraphSlug: string,
+    body: { format?: OntologyExportFormat; content: string; summary?: string | null }
+  ): Promise<OntologyImportResponse> =>
+    requestJson<OntologyImportResponse>(
+      `/api/xblue/subgraphs/${encodeURIComponent(subgraphSlug)}/ontology/import`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
 };
+
+export interface SchemaImpactItem {
+  asset_kind: string;
+  asset_id: string;
+  asset_name: string;
+  broken_symbol: string;
+  reason: string;
+}
+
+export interface SchemaImpactReport {
+  subgraph_slug: string;
+  draft_id?: string | null;
+  removed_symbols: string[];
+  has_breaking_impacts: boolean;
+  impacted_assets: SchemaImpactItem[];
+}
+
+export interface AblationCaseSpec {
+  case_name: string;
+  mutation_kind: "DROP_RULE" | "DISCONNECT_MAPPING" | "CLEAR_NODE_TYPE";
+  target_type: string;
+  target_member?: string | null;
+  expected_changed_metric: string;
+}
+
+export interface HoldoutAssertionSpec {
+  type_name: string;
+  node_key: string;
+  metric: string;
+  threshold: number;
+  expected_positive: boolean;
+}
+
+export interface AblationVerifyRequest {
+  draft_id?: string;
+  cases?: AblationCaseSpec[];
+  holdout_assertions?: HoldoutAssertionSpec[];
+}
+
+export interface AblationCaseOutcome {
+  case_name: string;
+  changed_nodes: number;
+  max_abs_diff: number;
+  invariant_satisfied: boolean;
+}
+
+export interface AblationRunRecord {
+  id: string;
+  subgraph_slug: string;
+  draft_id?: string | null;
+  status:
+    | "PASS"
+    | "ABLATION_INVARIANT_VIOLATED"
+    | "REPRODUCIBILITY_FAILED"
+    | "HOLDOUT_FAILED";
+  true_positives: number;
+  false_positives: number;
+  false_negatives: number;
+  abstentions: number;
+  repro_hash_run1: string;
+  repro_hash_run2: string;
+  diff_report: AblationCaseOutcome[];
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface TypedSdkCodeResponse {
+  subgraph_slug: string;
+  language: "typescript" | "python";
+  filename: string;
+  code: string;
+}
+
+// ============================================================================
+// Phase 7 (Step 47~52): Probabilistic ER, LinkML Ontology Interop, Stratified
+// Datalog Rules & H3 Spatial Rollup Contracts
+// ============================================================================
+
+export type ErComparisonKind =
+  | "EXACT"
+  | "JARO_WINKLER"
+  | "LEVENSHTEIN"
+  | "NUMERIC_TOLERANCE";
+
+export interface ErComparisonRule {
+  column: string;
+  kind?: ErComparisonKind;
+  thresholds?: number[];
+}
+
+export interface ErRunRequest {
+  target_type_name: string;
+  mode?: ErMode;
+  source_datasets?: string[];
+  blocking_rules?: string[];
+  comparisons?: ErComparisonRule[];
+  auto_merge_threshold?: number;
+  review_threshold?: number;
+  max_candidates?: number;
+  random_seed?: number;
+}
+
+export interface ErRunRecord {
+  id: string;
+  subgraph_slug: string;
+  mode: ErMode;
+  status: string;
+  spec_json: Record<string, unknown>;
+  summary_json: Record<string, unknown>;
+  candidate_count: number;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface ErCandidateRecord {
+  id: string;
+  run_id: string;
+  left_source: string;
+  left_key: string;
+  right_source: string;
+  right_key: string;
+  match_probability: number;
+  match_weight: number;
+  cluster_id: string;
+  bayes_breakdown: Record<string, unknown>;
+  decision: ErDecision;
+  decided_by?: string | null;
+  decided_at?: string | null;
+}
+
+export interface DecideErCandidateRequest {
+  decision: ErDecision;
+  reason?: string | null;
+}
+
+export interface OntologyExportResponse {
+  format: OntologyExportFormat;
+  content_type: string;
+  content: string;
+  class_count: number;
+  relation_count: number;
+}
+
+export interface OntologyImportRequest {
+  subgraph_slug?: string;
+  format?: OntologyExportFormat;
+  content: string;
+  summary?: string | null;
+}
+
+export interface OntologyImportResponse {
+  draft_id?: string | null;
+  schema_doc: Record<string, unknown>;
+  warnings: string[];
+}
+
+export interface DatalogAtom {
+  predicate: string;
+  terms: string[];
+  negated?: boolean;
+}
+
+export interface DatalogRuleSpec {
+  name: string;
+  head: DatalogAtom;
+  body: DatalogAtom[];
+}
+
+export interface DatalogEvalRequest {
+  subgraph_slug?: string;
+  rules: DatalogRuleSpec[];
+  base_facts?: Record<string, string[][]>;
+  query_predicate?: string | null;
+  max_iterations?: number;
+}
+
+export interface DatalogEvalResponse {
+  derived_facts: Record<string, string[][]>;
+  strata_count: number;
+  iterations: number;
+  converged: boolean;
+}
+
+export interface H3RollupRequest {
+  subgraph?: string;
+  type_name?: string | null;
+  resolution?: number;
+  metric?: string | null;
+  agg?: AggFn | null;
+  bbox?: [number, number, number, number] | null;
+  k_ring_center?: string | null;
+  k_ring_radius?: number | null;
+}
+
+export interface H3CellBucket {
+  h3_index: string;
+  h3_i64: number;
+  node_count: number;
+  metric_value?: number | null;
+  boundary: Array<[number, number]>;
+}
+
+export interface H3RollupResponse {
+  resolution: number;
+  total_nodes: number;
+  buckets: H3CellBucket[];
+  geojson: Record<string, unknown>;
+}

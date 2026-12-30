@@ -17,6 +17,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Settings2,
@@ -28,6 +29,7 @@ import {
 import { useI18n } from "@/i18n";
 import { MODULE_META } from "@/modules/meta";
 import {
+  restoreDashboardSnapshot,
   xblueviewApi,
   type CockpitZoneLayout,
   type DashboardDetail,
@@ -44,6 +46,7 @@ import { usePrincipal } from "@/lib/permissions";
 import { subscribeDashboardSse } from "@/lib/sse";
 import { useTheme } from "@/lib/theme";
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
@@ -55,6 +58,7 @@ import {
   SegmentedControl,
   Select,
   StatusBadge,
+  Tooltip,
 } from "@/components/ui/primitives";
 import { AiDashboardWizard } from "@/components/xblueview/AiDashboardWizard";
 import { AskSlideOver } from "@/components/xblueview/AskSlideOver";
@@ -81,6 +85,7 @@ import {
   ShareDialog,
   type ShareDialogTarget,
 } from "@/components/xblueview/ShareDialog";
+import { ViewCopilotDrawer } from "@/components/xblueview/ViewCopilotDrawer";
 import { WidgetEditor } from "@/components/xblueview/WidgetEditor";
 import {
   DEFAULT_CANVAS,
@@ -296,6 +301,12 @@ export function XBlueViewPage() {
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [focusedWidgetId, setFocusedWidgetId] = useState<string | null>(null);
+  const [lastCopilotSnapshotId, setLastCopilotSnapshotId] = useState<
+    string | null
+  >(null);
+  const [quickRestoring, setQuickRestoring] = useState(false);
   const [editingWidget, setEditingWidget] = useState<WidgetRecord | null>(null);
   const [pendingDeleteWidgetId, setPendingDeleteWidgetId] = useState<
     string | null
@@ -432,6 +443,9 @@ export function XBlueViewPage() {
         setDrillMap({});
         setPendingLayout(null);
         setIsEditing(false);
+        setCopilotOpen(false);
+        setFocusedWidgetId(null);
+        setLastCopilotSnapshotId(null);
         for (const w of detail.widgets) {
           void fetchWidgetData(w.id, detail, initialFilters, []);
         }
@@ -444,6 +458,34 @@ export function XBlueViewPage() {
     },
     [fetchWidgetData]
   );
+
+  const reloadDraftKeepEditMode = useCallback(async () => {
+    if (!dashboard?.slug) return;
+    try {
+      const latest = await xblueviewApi.getDashboardBySlug(dashboard.slug);
+      dashboardRef.current = latest;
+      setDashboard(latest);
+      setPendingLayout(null);
+      refreshAllWidgets(latest);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String(err));
+    }
+  }, [dashboard?.slug, refreshAllWidgets]);
+
+  const handleQuickUndoCopilotPatch = async () => {
+    if (!dashboard || !lastCopilotSnapshotId || quickRestoring) return;
+    setQuickRestoring(true);
+    setDetailError(null);
+    try {
+      await restoreDashboardSnapshot(dashboard.id, lastCopilotSnapshotId);
+      setLastCopilotSnapshotId(null);
+      await reloadDraftKeepEditMode();
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQuickRestoring(false);
+    }
+  };
 
   useEffect(() => {
     if (slug) {
@@ -946,9 +988,21 @@ export function XBlueViewPage() {
         />
 
         {galleryError && (
-          <div className="rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+          <AlertBanner
+            variant="error"
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void loadDashboards()}
+              >
+                {tx("重试", "Retry")}
+              </Button>
+            }
+          >
             {galleryError}
-          </div>
+          </AlertBanner>
         )}
 
         {galleryTab === "assets" ? (
@@ -961,27 +1015,43 @@ export function XBlueViewPage() {
                   onSubmit={(e) => void handleCreateDashboard(e)}
                   className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end text-xs"
                 >
-                  <div className="md:col-span-2 space-y-1">
+                  <div className="md:col-span-4 space-y-1">
                     <label className="text-muted-foreground block">
                       {tx("驾驶舱名称", "Name")}
                     </label>
                     <Input
                       value={newName}
                       onChange={(e) => setNewName(e.target.value)}
-                      placeholder={tx("供应链总览", "Supply Overview")}
+                      placeholder={tx("业务态势总览", "Operations Overview")}
                       className="h-8 text-xs"
                     />
                   </div>
-                  <div className="md:col-span-2 space-y-1">
+                  <div className="md:col-span-4 space-y-1">
                     <label className="text-muted-foreground block">Slug</label>
                     <Input
                       value={newSlug}
                       onChange={(e) => setNewSlug(e.target.value)}
-                      placeholder="supply-overview"
+                      placeholder="ops-overview"
                       className="h-8 text-xs font-mono-tech"
                     />
                   </div>
-                  <div className="md:col-span-2 space-y-1">
+                  <div className="md:col-span-4 space-y-1">
+                    <label className="text-muted-foreground block">
+                      {tx("主题", "Theme")}
+                    </label>
+                    <Select
+                      value={newTheme}
+                      onChange={(e) =>
+                        setNewTheme(e.target.value as DashboardTheme)
+                      }
+                      className="h-8 w-full text-xs"
+                    >
+                      <option value="light">{tx("浅色", "Light")}</option>
+                      <option value="dark">{tx("深色", "Dark")}</option>
+                      <option value="screen">{tx("大屏", "Screen")}</option>
+                    </Select>
+                  </div>
+                  <div className="md:col-span-5 space-y-1">
                     <label className="text-muted-foreground block">
                       {tx("描述", "Description")}
                     </label>
@@ -989,13 +1059,13 @@ export function XBlueViewPage() {
                       value={newDesc}
                       onChange={(e) => setNewDesc(e.target.value)}
                       placeholder={tx(
-                        "华东供应链实时监控",
-                        "East China supply monitoring"
+                        "核心业务指标实时态势监控",
+                        "Real-time operational monitoring"
                       )}
                       className="h-8 text-xs"
                     />
                   </div>
-                  <div className="md:col-span-3 space-y-1">
+                  <div className="md:col-span-4 space-y-1">
                     <label className="text-muted-foreground block">
                       {tx("布局模式", "Layout")}
                     </label>
@@ -1017,23 +1087,7 @@ export function XBlueViewPage() {
                       ]}
                     />
                   </div>
-                  <div className="md:col-span-1 space-y-1">
-                    <label className="text-muted-foreground block">
-                      {tx("主题", "Theme")}
-                    </label>
-                    <Select
-                      value={newTheme}
-                      onChange={(e) =>
-                        setNewTheme(e.target.value as DashboardTheme)
-                      }
-                      className="h-8 w-full text-xs"
-                    >
-                      <option value="light">{tx("浅色", "Light")}</option>
-                      <option value="dark">{tx("深色", "Dark")}</option>
-                      <option value="screen">{tx("大屏", "Screen")}</option>
-                    </Select>
-                  </div>
-                  <div className="md:col-span-2 flex gap-2">
+                  <div className="md:col-span-3 flex gap-2">
                     <Button type="submit" disabled={creating} className="flex-1">
                       {creating
                         ? tx("创建中…", "Creating…")
@@ -1051,8 +1105,8 @@ export function XBlueViewPage() {
               </Card>
             )}
 
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 max-w-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
                 <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
                 <Input
                   value={gallerySearch}
@@ -1061,9 +1115,19 @@ export function XBlueViewPage() {
                     "名称、Slug 或描述…",
                     "Name, slug, or description…"
                   )}
-                  className="h-8 pl-8 text-xs"
+                  className="h-8 pl-8 pr-7 text-xs"
                   data-testid="dashboard-search-input"
                 />
+                {gallerySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setGallerySearch("")}
+                    aria-label={tx("清空搜索", "Clear search")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                )}
               </div>
               <Button
                 type="button"
@@ -1098,7 +1162,15 @@ export function XBlueViewPage() {
                     data-testid={`dashboard-card-${d.slug}`}
                   >
                     <div
-                      className="space-y-1.5 cursor-pointer"
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void navigate(`/view/${d.slug}`);
+                        }
+                      }}
+                      className="space-y-1.5 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45"
                       onClick={() => void navigate(`/view/${d.slug}`)}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -1143,7 +1215,6 @@ export function XBlueViewPage() {
                             void navigate(`/view/${d.slug}?screen=1`)
                           }
                           aria-label={tx("大屏模式", "Big Screen")}
-                          title={tx("大屏模式", "Big Screen")}
                           className="text-muted-foreground hover:text-xblue"
                         >
                           <Monitor className="h-3.5 w-3.5 text-xblue" />
@@ -1152,24 +1223,26 @@ export function XBlueViewPage() {
                       </div>
 
                       {canEdit && (
-                        <div className="flex items-center gap-2">
-                          <IconButton
-                            size="sm"
-                            onClick={() => void handleDuplicateDashboard(d)}
-                            aria-label={tx("复制驾驶舱", "Duplicate")}
-                            title={tx("复制驾驶舱", "Duplicate")}
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                          </IconButton>
-                          <IconButton
-                            size="sm"
-                            onClick={() => setPendingDeleteDashboard(d)}
-                            aria-label={tx("删除驾驶舱", "Delete")}
-                            title={tx("删除驾驶舱", "Delete")}
-                            className="hover:text-red-500 hover:bg-red-500/10"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </IconButton>
+                        <div className="flex items-center gap-1.5">
+                          <Tooltip content={tx("复制驾驶舱", "Duplicate")} side="top">
+                            <IconButton
+                              size="sm"
+                              onClick={() => void handleDuplicateDashboard(d)}
+                              aria-label={tx("复制驾驶舱", "Duplicate")}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </IconButton>
+                          </Tooltip>
+                          <Tooltip content={tx("删除驾驶舱", "Delete")} side="top">
+                            <IconButton
+                              size="sm"
+                              onClick={() => setPendingDeleteDashboard(d)}
+                              aria-label={tx("删除驾驶舱", "Delete")}
+                              className="hover:text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </IconButton>
+                          </Tooltip>
                         </div>
                       )}
                     </div>
@@ -1379,14 +1452,15 @@ export function XBlueViewPage() {
     <div className="space-y-4" data-testid="xblueview-detail-page">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
         <div className="flex items-center gap-2.5 min-w-0">
-          <IconButton
-            size="sm"
-            onClick={() => void navigate("/view")}
-            aria-label={tx("返回列表", "Back")}
-            title={tx("返回列表", "Back")}
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </IconButton>
+          <Tooltip content={tx("返回列表", "Back")} side="bottom">
+            <IconButton
+              size="sm"
+              onClick={() => void navigate("/view")}
+              aria-label={tx("返回列表", "Back")}
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </IconButton>
+          </Tooltip>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-base font-semibold tracking-tight truncate">
@@ -1565,6 +1639,31 @@ export function XBlueViewPage() {
                 </Button>
                 <Button
                   type="button"
+                  variant={copilotOpen ? "primary" : "outline"}
+                  onClick={() => setCopilotOpen((v) => !v)}
+                  data-testid="open-view-copilot-btn"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {tx("增量改稿", "AI Patch")}
+                </Button>
+                {lastCopilotSnapshotId && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={quickRestoring}
+                    onClick={() => void handleQuickUndoCopilotPatch()}
+                    data-testid="view-quick-restore-snapshot-btn"
+                  >
+                    <RotateCcw
+                      className={`h-3.5 w-3.5 text-xblue ${
+                        quickRestoring ? "animate-spin" : ""
+                      }`}
+                    />
+                    {tx("回退上一版", "Undo Patch")}
+                  </Button>
+                )}
+                <Button
+                  type="button"
                   variant="outline"
                   onClick={() => {
                     setEditingWidget(null);
@@ -1612,6 +1711,8 @@ export function XBlueViewPage() {
                   variant="ghost"
                   onClick={() => {
                     setIsEditing(false);
+                    setCopilotOpen(false);
+                    setFocusedWidgetId(null);
                     setPendingLayout(null);
                   }}
                 >
@@ -1624,12 +1725,9 @@ export function XBlueViewPage() {
       </div>
 
       {detailError && (
-        <div
-          className="rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
-          data-testid="view-error-banner"
-        >
+        <AlertBanner variant="error" data-testid="view-error-banner">
           {detailError}
-        </div>
+        </AlertBanner>
       )}
 
       {detailLoading && !dashboard ? (
@@ -1642,7 +1740,7 @@ export function XBlueViewPage() {
             data-testid="dashboard-canvas-scope"
             className={
               forceDarkCanvas
-                ? "dark bg-zinc-950 text-zinc-100 rounded-lg border border-zinc-800 p-3 space-y-4"
+                ? "dark bg-[#0c1018] text-foreground rounded-xl p-3 space-y-4"
                 : "space-y-4"
             }
           >
@@ -1683,6 +1781,7 @@ export function XBlueViewPage() {
               isEditing={isEditing}
               isDark={effectiveDark}
               selectedNodeId={selectedNode?.nodeId ?? null}
+              focusedWidgetId={focusedWidgetId}
               filterValues={filterValues}
               onLayoutChange={(items) => setPendingLayout(items)}
               onRefreshWidget={(wid) => void fetchWidgetData(wid)}
@@ -1691,6 +1790,16 @@ export function XBlueViewPage() {
                   ? (w) => {
                       setEditingWidget(w);
                       setEditorOpen(true);
+                    }
+                  : undefined
+              }
+              onFocusWidget={
+                canEdit
+                  ? (wid) => {
+                      setFocusedWidgetId((prev) =>
+                        prev === wid ? null : wid
+                      );
+                      setCopilotOpen(true);
                     }
                   : undefined
               }
@@ -1867,6 +1976,37 @@ export function XBlueViewPage() {
               return openPreflightModal("SHARE");
             }}
           />
+
+          {canEdit && (
+            <ViewCopilotDrawer
+              open={copilotOpen}
+              onClose={() => setCopilotOpen(false)}
+              dashboard={dashboard}
+              focusedWidgetId={focusedWidgetId}
+              onChangeFocusedWidgetId={setFocusedWidgetId}
+              onPatched={(resp) => {
+                setPendingLayout(null);
+                setLastCopilotSnapshotId(resp.snapshot_id || null);
+                setDashboard((prev) => {
+                  if (!prev) return prev;
+                  const nextWidgets = Array.isArray(resp.widgets)
+                    ? resp.widgets
+                    : prev.widgets;
+                  const nextDetail: DashboardDetail = {
+                    ...prev,
+                    widgets: nextWidgets,
+                  };
+                  dashboardRef.current = nextDetail;
+                  refreshAllWidgets(nextDetail);
+                  return nextDetail;
+                });
+              }}
+              onRestored={async () => {
+                setLastCopilotSnapshotId(null);
+                await reloadDraftKeepEditMode();
+              }}
+            />
+          )}
 
           <PublishPreflightModal
             open={preflightOpen}

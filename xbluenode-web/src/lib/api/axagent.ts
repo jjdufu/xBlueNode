@@ -1,6 +1,10 @@
 import { z } from "zod";
-import { ApiError, ApiErrorBodySchema, requestJson } from "./client";
-import { getAccessToken } from "./auth";
+import {
+  ApiError,
+  ApiErrorBodySchema,
+  requestJson,
+  requestResponse,
+} from "./client";
 import type {
   EndpointKind,
   Environment,
@@ -28,7 +32,8 @@ export type LlmPurpose =
   | "NL2SQL"
   | "EXTRACT"
   | "AGENT"
-  | "SUMMARIZE";
+  | "SUMMARIZE"
+  | "RERANK";
 
 export type OutputShape = "ROWS" | "OBJECT" | "TEXT" | "RUN";
 
@@ -1109,19 +1114,14 @@ export async function streamAgentChat(
   onEvent: (event: AgentEvent) => void,
   signal?: AbortSignal
 ): Promise<void> {
-  const headers = new Headers({
-    "Content-Type": "application/json",
-    Accept: "text/event-stream, application/json",
-  });
-  const token = getAccessToken();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  const resp = await fetch(
+  const resp = await requestResponse(
     `/api/axagent/agents/${encodeURIComponent(agentId)}/chat`,
     {
       method: "POST",
-      headers,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream, application/json",
+      },
       body: JSON.stringify(req),
       signal,
     }

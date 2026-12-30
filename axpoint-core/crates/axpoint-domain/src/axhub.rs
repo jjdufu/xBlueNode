@@ -837,6 +837,77 @@ pub struct SyncDatasetResponse {
     pub existing: bool,
 }
 
+/// Optional request body for `POST /api/axhub/datasets/{id}/sync`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncDatasetRequest {
+    /// When `true`, forces a full `SNAPSHOT` rebuild (clearing incremental watermark cursor first).
+    #[serde(default)]
+    pub full_refresh: bool,
+    /// Optional explicit watermark cursor override for incremental backfill (`Some("")` clears cursor).
+    #[serde(default)]
+    pub reset_cursor: Option<String>,
+}
+
+/// Built-in standard reference dataset descriptor returned by Sidecar `/reference/catalog`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReferenceDatasetSpec {
+    /// Machine registry key (e.g. `cn_admin_divisions`).
+    pub key: String,
+    /// Target `AxHub` dataset & `DuckLake` table name (e.g. `dim_cn_admin_divisions`).
+    pub dataset_name: String,
+    /// Human-readable display name.
+    pub display_name: String,
+    /// Business description.
+    pub description: String,
+    /// Category label (`GEOGRAPHY`, `TRANSPORT`, etc.).
+    pub category: String,
+    /// Standard row count.
+    pub row_count: i64,
+    /// Default dataset tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// Tenant-scoped reference dataset catalog item (`GET /api/axhub/reference-datasets`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReferenceDatasetItem {
+    /// Reference descriptor.
+    #[serde(flatten)]
+    pub spec: ReferenceDatasetSpec,
+    /// Whether already installed in this tenant.
+    pub installed: bool,
+    /// Installed dataset UUID if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset_id: Option<Uuid>,
+}
+
+/// Internal Sidecar request body for `POST /reference/install`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallReferenceSidecarRequest {
+    /// Owning tenant identifier.
+    pub tenant_id: String,
+    /// Backing `AxHub` dataset UUID string.
+    pub dataset_id: String,
+    /// Reference dataset registry key.
+    pub key: String,
+    /// Target `DuckLake` table name.
+    pub lake_table: String,
+    /// Batch UUID string.
+    pub batch_id: String,
+}
+
+/// Response body for `POST /api/axhub/reference-datasets/{key}/install`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallReferenceResponse {
+    /// Installed or refreshed dataset record.
+    pub dataset: Dataset,
+    /// Number of rows committed into `DuckLake`.
+    pub rows_written: i64,
+    /// `DuckLake` snapshot version committed.
+    pub snapshot_id: Option<i64>,
+}
+
 /// `DuckLake` snapshot metadata (`GET /api/axhub/datasets/{id}/snapshots`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LakeSnapshotInfo {
@@ -889,6 +960,80 @@ pub struct EnqueueUploadResponse {
     /// `true` if identical SHA-256 already committed in this tenant.
     #[serde(default)]
     pub deduplicated: bool,
+}
+
+/// Request body to initialize a multi-part chunked upload session (`POST /api/axhub/uploads/init`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitChunkedUploadRequest {
+    /// Original filename (e.g. `locationChongqing-2026052300.json`).
+    pub filename: String,
+    /// Optional total file size in bytes (informational).
+    #[serde(default)]
+    pub total_size_bytes: Option<u64>,
+    /// Requested chunk size in bytes (clamped between 1 MiB and 64 MiB).
+    #[serde(default)]
+    pub chunk_size_bytes: Option<u64>,
+    /// Whether to ingest parsed markdown into the knowledge hypergraph.
+    #[serde(default)]
+    pub to_knowledge: Option<bool>,
+    /// Whether to materialize parsed tabular datasets into `DuckLake`.
+    #[serde(default = "default_chunk_to_datasets")]
+    pub to_datasets: bool,
+    /// Optional target dataset name prefix.
+    #[serde(default)]
+    pub dataset_prefix: Option<String>,
+    /// Optional parser hints (`log_format`, `json_explode`, `ocr`, `record_tag`, `split_by`, `parse_nested_json`).
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+}
+
+const fn default_chunk_to_datasets() -> bool {
+    true
+}
+
+/// Response body for `POST /api/axhub/uploads/init`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InitChunkedUploadResponse {
+    /// Upload session UUID used for part uploads and completion.
+    pub session_id: Uuid,
+    /// Allocated upload record UUID.
+    pub upload_id: Uuid,
+    /// Effective part size in bytes.
+    pub chunk_size_bytes: u64,
+}
+
+/// Response body for `PUT /api/axhub/uploads/sessions/{session_id}/parts/{part_number}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadChunkPartResponse {
+    /// Upload session UUID.
+    pub session_id: Uuid,
+    /// 1-based part number stored.
+    pub part_number: u32,
+    /// Bytes written for this part.
+    pub size_bytes: u64,
+    /// Hex SHA-256 digest of this part.
+    pub sha256: String,
+}
+
+/// Request body for `POST /api/axhub/uploads/sessions/{session_id}/complete`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompleteChunkedUploadRequest {
+    /// Expected number of sequential parts (`1..=total_parts`).
+    pub total_parts: u32,
+}
+
+/// Sidecar request body for zero-copy path-based file parsing (`POST /parse/unified_by_path`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarParseByPathRequest {
+    /// Path relative to `AXPOINT_DATA_ROOT` (`tenants/{tenant}/uploads/{upload_id}/{sha256}`).
+    pub relative_path: String,
+    /// Original client filename used for format resolution and table naming.
+    pub filename: String,
+    /// Parser option hints.
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
 }
 
 /// Inbound webhook receiver metadata (`ds_webhooks`).
@@ -1160,6 +1305,9 @@ pub struct SidecarSyncRequest {
     /// Verified enabled extension pack slug injected by Core for `EXTENSION_FEED` (`02-STEP37` §37.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled_pack: Option<String>,
+    /// Optional point-sequence trajectory merge config (`{entity_key, ts_column, lng_column, lat_column}`, `01-STEP41` §41.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geo_line_merge: Option<serde_json::Value>,
 }
 
 /// Sidecar `POST /connectors/sync` and `/lake/commit_staging` item result (`03-STEP02` §02.9.1).
@@ -1256,4 +1404,100 @@ pub struct LakeMaintenanceResult {
     pub expired_snapshots: i64,
     /// Orphan Parquet files removed.
     pub deleted_files: i64,
+}
+
+/// Suggested normalized entity table extracted from a wide lake table (`01-STEP41` §41.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DecomposeEntitySuggestion {
+    /// Suggested entity table/node type name.
+    pub entity_name: String,
+    /// Candidate primary-key column name.
+    pub key_column: String,
+    /// Semantic layer tier (`STATIC_FACT` or `EVENT_DYNAMIC`).
+    pub tier: crate::enums::SemanticLayerTier,
+    /// Member columns functionally dependent on `key_column`.
+    #[serde(default)]
+    pub columns: Vec<String>,
+    /// Distinct key cardinality in sample.
+    #[serde(default)]
+    pub distinct_keys: i64,
+    /// Approximate functional dependency purity in `[0.0, 1.0]`.
+    #[serde(default)]
+    pub functional_purity: f64,
+    /// Ready-to-run `DuckDB` `SELECT DISTINCT ...` SQL for derived view materialization.
+    #[serde(default)]
+    pub derived_sql: String,
+}
+
+/// Suggested foreign-key link between decomposed wide-table entities (`01-STEP41` §41.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecomposeLinkSuggestion {
+    /// Suggested relationship type name.
+    pub link_name: String,
+    /// Source entity name.
+    pub src_entity: String,
+    /// Destination entity name.
+    pub dst_entity: String,
+    /// Source entity key column.
+    pub src_key_column: String,
+    /// Foreign-key column referencing `dst_entity`.
+    pub fk_column: String,
+}
+
+/// Request payload for wide-table normalization preview (`POST /api/axhub/datasets/{id}/decompose-preview`, `01-STEP41` §41.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecomposePreviewRequest {
+    /// Maximum rows to sample (`10..=20_000`, default `5_000`).
+    #[serde(default = "default_decompose_sample_rows")]
+    pub sample_rows: u32,
+    /// Functional dependency purity threshold (`0.5..=1.0`, default `0.98`).
+    #[serde(default = "default_decompose_purity")]
+    pub purity_threshold: f64,
+}
+
+impl Default for DecomposePreviewRequest {
+    fn default() -> Self {
+        Self {
+            sample_rows: default_decompose_sample_rows(),
+            purity_threshold: default_decompose_purity(),
+        }
+    }
+}
+
+/// Internal Sidecar `POST /lake/decompose_preview` request body (`01-STEP41` §41.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarDecomposePreviewRequest {
+    /// Owning tenant identifier.
+    pub tenant_id: String,
+    /// Target `DuckLake` table name.
+    pub lake_table: String,
+    /// Sample row limit.
+    pub sample_rows: u32,
+    /// Functional dependency purity threshold.
+    pub purity_threshold: f64,
+}
+
+/// Wide-table normalization plan returned by `POST /api/axhub/datasets/{id}/decompose-preview` (`01-STEP41` §41.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DecomposePreviewResponse {
+    /// Inspected `DuckLake` table name.
+    pub lake_table: String,
+    /// Number of rows sampled.
+    pub sampled_rows: i64,
+    /// Total columns inspected.
+    pub total_columns: usize,
+    /// Suggested normalized entities.
+    #[serde(default)]
+    pub suggested_entities: Vec<DecomposeEntitySuggestion>,
+    /// Suggested foreign-key relationships.
+    #[serde(default)]
+    pub suggested_links: Vec<DecomposeLinkSuggestion>,
+}
+
+const fn default_decompose_sample_rows() -> u32 {
+    5_000
+}
+
+const fn default_decompose_purity() -> f64 {
+    0.98
 }

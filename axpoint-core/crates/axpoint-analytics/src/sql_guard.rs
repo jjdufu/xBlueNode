@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use axpoint_domain::AppError;
-use axpoint_domain::analytics::AllowedDatasetJoinEdge;
+use axpoint_domain::analytics::{AllowedDatasetJoinEdge, QueryParamSpec};
 use axpoint_domain::axhub::{ColumnMeta, Dataset};
 use axpoint_domain::enums::{DataType, MaskRule, PiiCategory};
 use axpoint_domain::guard::{DatasetPolicySpec, PolicyContext};
 use axpoint_domain::studio::SchemaDoc;
+use axpoint_security::{is_edge_policy_key, iter_edge_policies};
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
     ExcludeSelectItem, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, Ident,
@@ -183,6 +184,94 @@ impl CatalogDatasetEntry {
     }
 }
 
+/// Registered external federated table descriptor for `FEDERATED_LIVE` `AxQL` mappings (`02-STEP42` §42.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogLiveTable {
+    /// Optional `ds_connections.id` UUID.
+    #[serde(default)]
+    pub connection_id: Option<Uuid>,
+    /// Normalized connection alias stem (without `live_` prefix, e.g., `"erp"`).
+    pub connection_name: String,
+    /// Physical schema inside the attached `live_<conn>` `DuckDB` catalog (e.g., `"public"`, `"main"`).
+    pub schema_name: String,
+    /// Physical external table name (e.g., `"maint_logs"`).
+    pub table_name: String,
+    /// Optional lowercased column name -> [`ColumnMeta`] for PII classification on external columns.
+    #[serde(default)]
+    pub columns: BTreeMap<String, ColumnMeta>,
+}
+
+impl CatalogLiveTable {
+    /// Constructs a [`CatalogLiveTable`] entry with empty column metadata.
+    #[must_use]
+    pub fn simple(
+        connection_id: Option<Uuid>,
+        connection_name: impl Into<String>,
+        schema_name: impl Into<String>,
+        table_name: impl Into<String>,
+    ) -> Self {
+        let raw_conn = connection_name.into();
+        let clean_conn = raw_conn.trim().to_ascii_lowercase();
+        let norm_conn = clean_conn
+            .strip_prefix("live_")
+            .unwrap_or(&clean_conn)
+            .to_owned();
+        Self {
+            connection_id,
+            connection_name: norm_conn,
+            schema_name: schema_name.into(),
+            table_name: table_name.into(),
+            columns: BTreeMap::new(),
+        }
+    }
+
+    /// Canonical `live.<conn>.<table>` identifier recorded in `AxqlCompilePlan.federated_live_sources`.
+    #[must_use]
+    pub fn canonical_source_ref(&self) -> String {
+        format!(
+            "live.{}.{}",
+            self.connection_name.trim().to_ascii_lowercase(),
+            self.table_name.trim()
+        )
+    }
+}
+
+const fn default_registered_view_enabled() -> bool {
+    true
+}
+
+/// Certified parameterized SQL view (`SavedQuery` or `DataApiEndpoint`) callable via `FROM VIEW(...)` in `AxQL` (`02-STEP42` §42.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisteredViewSpec {
+    /// Unique view slug within the tenant (`SavedQuery.name` or `DataApiEndpoint.slug`).
+    pub slug: String,
+    /// Read-only parameterized `DuckDB` SQL template (`:param` or `$param` placeholders).
+    pub sql_template: String,
+    /// Typed parameter declarations (`QueryParamSpec`).
+    #[serde(default)]
+    pub params_schema: Vec<QueryParamSpec>,
+    /// Whether the view is active (`false` when disabled -> `400 AXQL_UNMAPPED_SYMBOL`).
+    #[serde(default = "default_registered_view_enabled")]
+    pub enabled: bool,
+}
+
+impl RegisteredViewSpec {
+    /// Creates an enabled [`RegisteredViewSpec`].
+    #[must_use]
+    pub fn new(
+        slug: impl Into<String>,
+        sql_template: impl Into<String>,
+        params_schema: Vec<QueryParamSpec>,
+    ) -> Self {
+        Self {
+            slug: slug.into(),
+            sql_template: sql_template.into(),
+            params_schema,
+            enabled: true,
+        }
+    }
+}
+
 /// Per-tenant schema catalog consumed by `sql_guard`, `pivot`, `semantic`, and `result`.
 #[derive(Debug, Clone, Default)]
 pub struct TenantCatalog {
@@ -198,6 +287,14 @@ pub struct TenantCatalog {
     pub allowed_joins: Vec<AllowedDatasetJoinEdge>,
     /// Published `xBlueStudio` `SchemaDoc` snapshots across tenant subgraphs (`02-STEP16` §16.2–§16.3).
     pub published_schemas: Vec<SchemaDoc>,
+    /// Registered external `FEDERATED_LIVE` table descriptors (`live.<conn>.<table>` -> [`CatalogLiveTable`], `02-STEP42` §42.1).
+    pub live_tables: BTreeMap<String, CatalogLiveTable>,
+    /// Registered live connection UUID -> `(normalized_conn_name, default_schema_name)` (`02-STEP42` §42.1).
+    pub live_connection_schemas: BTreeMap<Uuid, (String, String)>,
+    /// Normalized live connection name -> `default_schema_name` (`02-STEP42` §42.1).
+    pub live_default_schemas: BTreeMap<String, String>,
+    /// Registered parameterized `SavedQuery` / `DataApiEndpoint` views (`lowercased_slug` -> [`RegisteredViewSpec`], `02-STEP42` §42.1).
+    pub registered_views: BTreeMap<String, RegisteredViewSpec>,
 }
 
 impl TenantCatalog {
@@ -211,6 +308,10 @@ impl TenantCatalog {
             has_live_permission: false,
             allowed_joins: Vec::new(),
             published_schemas: Vec::new(),
+            live_tables: BTreeMap::new(),
+            live_connection_schemas: BTreeMap::new(),
+            live_default_schemas: BTreeMap::new(),
+            registered_views: BTreeMap::new(),
         }
     }
 
@@ -274,6 +375,101 @@ impl TenantCatalog {
     pub fn with_published_schemas(mut self, schemas: Vec<SchemaDoc>) -> Self {
         self.published_schemas = schemas;
         self
+    }
+
+    /// Registers a live connection UUID, alias name, and default physical schema (`"public"`, `"main"`, etc.).
+    pub fn register_live_connection_meta(
+        &mut self,
+        id: Uuid,
+        name: impl AsRef<str>,
+        default_schema: impl Into<String>,
+    ) {
+        let lower = name.as_ref().trim().to_ascii_lowercase();
+        let norm = String::from(lower.strip_prefix("live_").unwrap_or(&lower));
+        if norm.is_empty() {
+            return;
+        }
+        let schema = default_schema.into();
+        self.live_connections.insert(norm.clone());
+        self.live_default_schemas
+            .insert(norm.clone(), schema.clone());
+        self.live_connection_schemas.insert(id, (norm, schema));
+    }
+
+    /// Builder helper registering live connection metadata.
+    #[must_use]
+    pub fn with_live_connection_meta(
+        mut self,
+        id: Uuid,
+        name: impl AsRef<str>,
+        default_schema: impl Into<String>,
+    ) -> Self {
+        self.register_live_connection_meta(id, name, default_schema);
+        self
+    }
+
+    /// Inserts a [`CatalogLiveTable`] descriptor under canonical lookup keys and registers its connection.
+    pub fn insert_live_table(&mut self, mut entry: CatalogLiveTable) {
+        let lower_conn = entry.connection_name.trim().to_ascii_lowercase();
+        let norm_conn = String::from(lower_conn.strip_prefix("live_").unwrap_or(&lower_conn));
+        entry.connection_name.clone_from(&norm_conn);
+        let lower_schema = entry.schema_name.trim().to_ascii_lowercase();
+        let lower_table = entry.table_name.trim().to_ascii_lowercase();
+        if norm_conn.is_empty() || lower_table.is_empty() {
+            return;
+        }
+        self.insert_live_connection(&norm_conn);
+        if let Some(cid) = entry.connection_id {
+            self.live_connection_schemas
+                .entry(cid)
+                .or_insert_with(|| (norm_conn.clone(), entry.schema_name.clone()));
+        }
+        self.live_default_schemas
+            .entry(norm_conn.clone())
+            .or_insert_with(|| entry.schema_name.clone());
+
+        self.live_tables
+            .insert(format!("live.{norm_conn}.{lower_table}"), entry.clone());
+        self.live_tables.insert(
+            format!("live_{norm_conn}.{lower_schema}.{lower_table}"),
+            entry.clone(),
+        );
+        self.live_tables
+            .insert(format!("{norm_conn}.{lower_table}"), entry);
+    }
+
+    /// Builder helper adding a [`CatalogLiveTable`].
+    #[must_use]
+    pub fn with_live_table(mut self, entry: CatalogLiveTable) -> Self {
+        self.insert_live_table(entry);
+        self
+    }
+
+    /// Looks up a [`CatalogLiveTable`] by `"live.<conn>.<table>"`, `"live_<conn>.<schema>.<table>"`, or `"<conn>.<table>"`.
+    #[must_use]
+    pub fn live_table(&self, key: &str) -> Option<&CatalogLiveTable> {
+        self.live_tables.get(&key.trim().to_ascii_lowercase())
+    }
+
+    /// Inserts a [`RegisteredViewSpec`] callable via `FROM VIEW(<slug>, ...)` in `AxQL`.
+    pub fn insert_registered_view(&mut self, spec: RegisteredViewSpec) {
+        let key = spec.slug.trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            self.registered_views.insert(key, spec);
+        }
+    }
+
+    /// Builder helper adding a [`RegisteredViewSpec`].
+    #[must_use]
+    pub fn with_registered_view(mut self, spec: RegisteredViewSpec) -> Self {
+        self.insert_registered_view(spec);
+        self
+    }
+
+    /// Looks up a [`RegisteredViewSpec`] case-insensitively by slug.
+    #[must_use]
+    pub fn registered_view(&self, slug: &str) -> Option<&RegisteredViewSpec> {
+        self.registered_views.get(&slug.trim().to_ascii_lowercase())
     }
 
     /// Looks up a dataset entry case-insensitively by SQL name.
@@ -1023,9 +1219,36 @@ fn lookup_dataset_policy<'a>(
         .or_else(|| pol.datasets.get(&ds.name))
 }
 
+fn is_registered_mask_udf_name(lower_name: &str) -> bool {
+    matches!(
+        lower_name,
+        "ax_mask_phone"
+            | "ax_mask_id_card"
+            | "ax_mask_email"
+            | "ax_mask_bank_card"
+            | "ax_mask_name"
+            | "ax_mask_address"
+            | "ax_mask_hmac_hash"
+            | "ax_mask_redact"
+    )
+}
+
+fn is_registered_mask_udf(func: &Function) -> bool {
+    let Ok(parts) = extract_ident_parts(&func.name) else {
+        return false;
+    };
+    let [only] = parts.as_slice() else {
+        return false;
+    };
+    is_registered_mask_udf_name(&only.value.to_ascii_lowercase())
+}
+
 fn build_node_types_case_filter(pol: &PolicyContext) -> Option<String> {
     let mut branches = Vec::new();
     for (type_name, spec) in &pol.node_types {
+        if is_edge_policy_key(type_name) {
+            continue;
+        }
         if let Some(ref filter) = spec.duckdb_row_filter {
             let escaped = type_name.replace('\'', "''");
             branches.push(format!("WHEN '{escaped}' THEN ({filter})"));
@@ -1036,6 +1259,24 @@ fn build_node_types_case_filter(pol: &PolicyContext) -> Option<String> {
     } else {
         Some(format!(
             "CASE \"type_name\" {} ELSE TRUE END",
+            branches.join(" ")
+        ))
+    }
+}
+
+fn build_edge_types_case_filter(pol: &PolicyContext) -> Option<String> {
+    let mut branches = Vec::new();
+    for (edge_name, spec) in iter_edge_policies(pol) {
+        if let Some(ref filter) = spec.duckdb_row_filter {
+            let escaped = edge_name.replace('\'', "''");
+            branches.push(format!("WHEN '{escaped}' THEN ({filter})"));
+        }
+    }
+    if branches.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "CASE \"link_type\" {} ELSE TRUE END",
             branches.join(" ")
         ))
     }
@@ -1260,19 +1501,42 @@ impl<'a> GuardVisitor<'a> {
         if pol.bypass_row_policies {
             return Ok(PendingTableRewrite::None);
         }
-        let Some(case_sql) = build_node_types_case_filter(pol) else {
+        let node_case_opt = build_node_types_case_filter(pol);
+        let edge_case_opt = (view_name == "links")
+            .then(|| build_edge_types_case_filter(pol))
+            .flatten();
+        if node_case_opt.is_none() && edge_case_opt.is_none() {
             return Ok(PendingTableRewrite::None);
-        };
+        }
         self.sql_policy_applied = true;
 
         let sub_sql = match view_name.as_str() {
-            "nodes" => format!("SELECT * FROM ax.nodes WHERE {case_sql}"),
-            "links" => format!(
-                "SELECT * FROM ax.links WHERE \"src_node_id\" IN (SELECT \"id\" FROM ax.nodes WHERE {case_sql}) AND \"dst_node_id\" IN (SELECT \"id\" FROM ax.nodes WHERE {case_sql})"
-            ),
-            _ => format!(
-                "SELECT * FROM ax.{view_name} WHERE \"node_id\" IN (SELECT \"id\" FROM ax.nodes WHERE {case_sql})"
-            ),
+            "nodes" => {
+                let Some(case_sql) = node_case_opt else {
+                    return Ok(PendingTableRewrite::None);
+                };
+                format!("SELECT * FROM ax.nodes WHERE {case_sql}")
+            }
+            "links" => {
+                let mut preds = Vec::new();
+                if let Some(case_sql) = node_case_opt {
+                    preds.push(format!(
+                        "\"src_node_id\" IN (SELECT \"id\" FROM ax.nodes WHERE {case_sql}) AND \"dst_node_id\" IN (SELECT \"id\" FROM ax.nodes WHERE {case_sql})"
+                    ));
+                }
+                if let Some(edge_sql) = edge_case_opt {
+                    preds.push(format!("({edge_sql})"));
+                }
+                format!("SELECT * FROM ax.links WHERE {}", preds.join(" AND "))
+            }
+            _ => {
+                let Some(case_sql) = node_case_opt else {
+                    return Ok(PendingTableRewrite::None);
+                };
+                format!(
+                    "SELECT * FROM ax.{view_name} WHERE \"node_id\" IN (SELECT \"id\" FROM ax.nodes WHERE {case_sql})"
+                )
+            }
         };
         let effective_alias = alias.cloned().unwrap_or_else(|| TableAlias {
             explicit: true,
@@ -1308,7 +1572,23 @@ impl<'a> GuardVisitor<'a> {
                 let s0 = first.value.to_ascii_lowercase();
                 let s1 = second.value.to_ascii_lowercase();
                 let s2 = third.value.to_ascii_lowercase();
-                let Some(conn_name) = s0.strip_prefix("live_") else {
+                let raw_third = third.value.clone();
+                let (conn_name, schema_check, rewrite_to_attached) = if s0 == "live" {
+                    let lookup_key = format!("live.{s1}.{s2}");
+                    let mapped_target = self
+                        .catalog
+                        .live_table(&lookup_key)
+                        .map(|lt| (lt.schema_name.clone(), lt.table_name.clone()))
+                        .or_else(|| {
+                            self.catalog
+                                .live_default_schemas
+                                .get(&s1)
+                                .map(|def_s| (def_s.clone(), raw_third.clone()))
+                        });
+                    (s1.as_str(), String::new(), mapped_target)
+                } else if let Some(cn) = s0.strip_prefix("live_") {
+                    (cn, s1.clone(), None)
+                } else {
                     return Err(rejected(format!(
                         "unauthorized 3-part relation '{s0}.{s1}.{s2}'"
                     )));
@@ -1330,7 +1610,7 @@ impl<'a> GuardVisitor<'a> {
                     return Err(rejected(format!("unknown live connection '{s0}'")));
                 }
                 if matches!(
-                    s1.as_str(),
+                    schema_check.as_str(),
                     "information_schema" | "pg_catalog" | "mysql" | "performance_schema" | "sys"
                 ) || s2.starts_with("pg_")
                     || s2.starts_with("sqlite_")
@@ -1339,7 +1619,15 @@ impl<'a> GuardVisitor<'a> {
                         "system catalog relation '{s0}.{s1}.{s2}' is forbidden"
                     )));
                 }
-                self.record_live_connection(conn_name);
+                let conn_owned = String::from(conn_name);
+                if let Some((phys_schema, phys_table)) = rewrite_to_attached {
+                    *name = ObjectName::from(vec![
+                        Ident::with_quote('"', format!("live_{conn_owned}")),
+                        Ident::with_quote('"', phys_schema),
+                        Ident::with_quote('"', phys_table),
+                    ]);
+                }
+                self.record_live_connection(&conn_owned);
                 Ok(PendingTableRewrite::None)
             }
             _ => Err(rejected(format!("invalid multi-part relation '{name}'"))),
@@ -1819,7 +2107,10 @@ impl Visitor for PostRewriteVerifier<'_> {
                                     "post-rewrite check: cross-tenant or unregistered lake table",
                                 ));
                             }
-                        } else if let Some(conn_name) = s0.strip_prefix("live_") {
+                        } else if let Some(conn_name) = s0
+                            .strip_prefix("live_")
+                            .or_else(|| (s0 == "live").then_some(p1.value.as_str()))
+                        {
                             let GuardTarget::InteractiveQuery { allow_live } = self.target else {
                                 return break_err(rejected(
                                     "post-rewrite check: live relation in materialize",
@@ -3187,6 +3478,7 @@ struct ExprPiiFinder<'a, 'b> {
     relations: &'b [RelationEntry<'a>],
     ctx: LineageCtx<'a, 'b>,
     subquery_depth: usize,
+    mask_udf_depth: usize,
     in_exists_head: bool,
     detected_pii: Option<PiiCategory>,
 }
@@ -3214,6 +3506,15 @@ impl Visitor for ExprPiiFinder<'_, '_> {
 
     fn pre_visit_expr(&mut self, e: &Expr) -> ControlFlow<Self::Break> {
         if self.subquery_depth > 0 {
+            return ControlFlow::Continue(());
+        }
+        if let Expr::Function(func) = e
+            && is_registered_mask_udf(func)
+        {
+            self.mask_udf_depth = self.mask_udf_depth.saturating_add(1);
+            return ControlFlow::Continue(());
+        }
+        if self.mask_udf_depth > 0 {
             return ControlFlow::Continue(());
         }
         match e {
@@ -3260,6 +3561,16 @@ impl Visitor for ExprPiiFinder<'_, '_> {
         }
         ControlFlow::Continue(())
     }
+
+    fn post_visit_expr(&mut self, e: &Expr) -> ControlFlow<Self::Break> {
+        if self.subquery_depth == 0
+            && let Expr::Function(func) = e
+            && is_registered_mask_udf(func)
+        {
+            self.mask_udf_depth = self.mask_udf_depth.saturating_sub(1);
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 fn find_any_pii_in_ast<'a, N: Visit>(
@@ -3271,6 +3582,7 @@ fn find_any_pii_in_ast<'a, N: Visit>(
         relations,
         ctx,
         subquery_depth: 0,
+        mask_udf_depth: 0,
         in_exists_head: false,
         detected_pii: None,
     };
@@ -3401,12 +3713,12 @@ fn platform_view_column_type(view_name: &str, col_lower: &str) -> Option<DataTyp
         | ("links", "id" | "link_type" | "src_node_id" | "dst_node_id")
         | ("metric_points" | "metric_series", "node_id" | "metric" | "value_text" | "source_tag")
         | ("metric_rollups", "node_id" | "metric" | "grain") => Some(DataType::String),
-        ("nodes", "properties" | "metrics") | ("links", "properties") => Some(DataType::Json),
+        ("nodes" | "links", "properties" | "metrics") => Some(DataType::Json),
         ("nodes", "geo_lng" | "geo_lat")
         | ("links", "weight")
         | ("metric_points" | "metric_series", "value")
         | ("metric_rollups", "sum_v" | "min_v" | "max_v" | "last_v") => Some(DataType::Float64),
-        ("nodes", "updated_at")
+        ("nodes" | "links", "updated_at")
         | ("metric_points" | "metric_series", "ts")
         | ("metric_rollups", "bucket_start") => Some(DataType::Timestamp),
         ("metric_rollups", "cnt") => Some(DataType::Int64),

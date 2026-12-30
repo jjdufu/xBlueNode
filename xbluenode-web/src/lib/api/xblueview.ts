@@ -1,6 +1,11 @@
 import { z } from "zod";
-import { getAccessToken } from "./auth";
-import { ApiError, ApiErrorBodySchema, requestJson, requestMultipart } from "./client";
+import {
+  ApiError,
+  ApiErrorBodySchema,
+  requestJson,
+  requestMultipart,
+  requestResponse,
+} from "./client";
 import type {
   AssetKind,
   CockpitZoneLayout,
@@ -664,17 +669,9 @@ export const xblueviewApi = {
         activeShareAssetScope.shareSession
       );
     }
-    const token = getAccessToken();
-    const headers = new Headers();
-    if (token) {
-      headers.set("Authorization", `Bearer ${token}`);
-    }
-    const resp = await fetch(`/api/xblueview/assets/${assetId}/content`, {
-      headers,
-    });
-    if (!resp.ok) {
-      throw new Error(`加载资产失败 (${resp.status})`);
-    }
+    const resp = await requestResponse(
+      `/api/xblueview/assets/${encodeURIComponent(assetId)}/content`
+    );
     const blob = await resp.blob();
     return URL.createObjectURL(blob);
   },
@@ -760,17 +757,9 @@ export const xblueviewApi = {
   downloadExportBlob: async (
     exportId: string
   ): Promise<{ blob: Blob; filename: string }> => {
-    const token = getAccessToken();
-    const headers = new Headers();
-    if (token) {
-      headers.set("Authorization", `Bearer ${token}`);
-    }
-    const resp = await fetch(`/api/xblueview/exports/${exportId}/download`, {
-      headers,
-    });
-    if (!resp.ok) {
-      throw await parsePublicFetchError(resp);
-    }
+    const resp = await requestResponse(
+      `/api/xblueview/exports/${encodeURIComponent(exportId)}/download`
+    );
     const cd = resp.headers.get("Content-Disposition") ?? "";
     const filename = parseContentDispositionFilename(cd) ?? `export-${exportId}`;
     const blob = await resp.blob();
@@ -1276,3 +1265,65 @@ export const xblueviewShareApi = {
     triggerBlobDownload(blob, resolvedName);
   },
 };
+
+export interface DashboardSnapshotRecord {
+  id: string;
+  dashboard_id: string;
+  reason: string;
+  snapshot_json: Record<string, unknown>;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface DashboardPatchOp {
+  op: "ADD_WIDGET" | "UPDATE_WIDGET" | "REMOVE_WIDGET" | "REFLOW_LAYOUT";
+  widget_id?: string | null;
+  widget_kind?: string | null;
+  title?: string | null;
+  sql?: string | null;
+  position?: WidgetPosition | null;
+}
+
+export interface ViewCopilotRequest {
+  prompt: string;
+  focused_widget_id?: string | null;
+}
+
+export interface ViewCopilotResponse {
+  snapshot_id: string;
+  applied_ops: DashboardPatchOp[];
+  summary: string;
+  widgets: WidgetRecord[];
+}
+
+export function runDashboardCopilot(
+  dashboardId: string,
+  req: ViewCopilotRequest
+): Promise<ViewCopilotResponse> {
+  return requestJson<ViewCopilotResponse>(
+    `/api/xblueview/dashboards/${encodeURIComponent(dashboardId)}/copilot`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    }
+  );
+}
+
+export function listDashboardSnapshots(
+  dashboardId: string
+): Promise<{ items: DashboardSnapshotRecord[] }> {
+  return requestJson<{ items: DashboardSnapshotRecord[] }>(
+    `/api/xblueview/dashboards/${encodeURIComponent(dashboardId)}/snapshots`
+  );
+}
+
+export function restoreDashboardSnapshot(
+  dashboardId: string,
+  snapshotId: string
+): Promise<DashboardRecord> {
+  return requestJson<DashboardRecord>(
+    `/api/xblueview/dashboards/${encodeURIComponent(dashboardId)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+    { method: "POST" }
+  );
+}

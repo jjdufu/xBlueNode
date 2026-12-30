@@ -146,6 +146,8 @@ define_str_enum! {
         S3 => "S3",
         /// SSH File Transfer Protocol server.
         Sftp => "SFTP",
+        /// Apache Hadoop Distributed File System (`WebHDFS`).
+        Hdfs => "HDFS",
         /// PostgreSQL database.
         Postgres => "POSTGRES",
         /// `MySQL` / `MariaDB` database.
@@ -174,6 +176,8 @@ define_str_enum! {
         Starrocks => "STARROCKS",
         /// Apache Hive data warehouse.
         Hive => "HIVE",
+        /// `Trino` / `Presto` distributed federated SQL query engine.
+        Trino => "TRINO",
         /// `MongoDB` document store.
         Mongodb => "MONGODB",
         /// Redis key-value store.
@@ -242,6 +246,8 @@ define_str_enum! {
         Upsert => "UPSERT",
         /// Log-based change data capture (`pgoutput` / MySQL `ROW` binlog) capturing physical deletes (`07-STEP29` §29.1).
         LogCdc => "LOG_CDC",
+        /// Explicit opt-in bounded primary-key snapshot diff (`<= 200,000` rows) when logical replication slots are unavailable (`01-STEP41` §41.2).
+        SnapshotPkDiff => "SNAPSHOT_PK_DIFF",
     }
 }
 
@@ -340,6 +346,10 @@ define_str_enum! {
         AlertResolved => "alert.resolved",
         /// Document export job finished.
         ExportFinished => "export.finished",
+        /// Domain object `ActionSpec` committed with `trigger_flow_slug` (`03-STEP43` §43.0).
+        ObjectActionTriggered => "object.action_triggered",
+        /// Downstream external `AxFlow` sync failed after object action commit (`03-STEP43` §43.0).
+        ActionSyncFailed => "action.sync_failed",
     }
 }
 
@@ -414,6 +424,24 @@ define_str_enum! {
         LabelPropagation => "LABEL_PROPAGATION",
         /// Connected components unified endpoint identifier.
         ConnectedComponents => "CONNECTED_COMPONENTS",
+        /// Modularity-optimizing community detection (`02-STEP42` §42.0).
+        Louvain => "LOUVAIN",
+        /// Exact Brandes shortest-path betweenness centrality (`02-STEP42` §42.0).
+        BetweennessCentrality => "BETWEENNESS_CENTRALITY",
+        /// Iterative `k`-core decomposition degeneracy coreness (`02-STEP42` §42.0).
+        Kcore => "KCORE",
+        /// Multiplex or temporal-coupled Leiden community detection (`01-STEP47` §47.0).
+        LeidenMultiplex => "LEIDEN_MULTIPLEX",
+        /// Temporal 3-node motif counting over timestamped edge events (`01-STEP47` §47.0).
+        TemporalMotif => "TEMPORAL_MOTIF",
+        /// Maximum flow and minimum cut capacity bottleneck analysis (`01-STEP47` §47.0).
+        MaxFlowMinCut => "MAX_FLOW_MIN_CUT",
+        /// Higher-order hypergraph s-centrality and s-connected components (`01-STEP47` §47.0).
+        HypergraphCentrality => "HYPERGRAPH_CENTRALITY",
+        /// Bayesian nested stochastic block model hierarchical communities (`01-STEP47` §47.0).
+        NestedSbm => "NESTED_SBM",
+        /// Truncated weighted Brandes betweenness centrality approximation (`01-STEP47` §47.0).
+        WeightedBetweennessApprox => "WEIGHTED_BETWEENNESS_APPROX",
     }
 }
 
@@ -498,6 +526,16 @@ define_str_enum! {
         TabularScore => "TABULAR_SCORE",
         /// Constrained panel-slot trajectory replay (`03-STEP38` §38.2).
         PanelReplay => "PANEL_REPLAY",
+        /// Prescriptive constrained optimization solver (`04-STEP50` §50.0).
+        OptimizeSolve => "OPTIMIZE_SOLVE",
+        /// Counterfactual causal root-cause attribution (`04-STEP50` §50.0).
+        CausalRca => "CAUSAL_RCA",
+        /// Probabilistic Fellegi-Sunter entity resolution (`04-STEP50` §50.0).
+        EntityResolve => "ENTITY_RESOLVE",
+        /// Multi-series statistical and hierarchical reconciled forecasting (`04-STEP50` §50.0).
+        ForecastSeries => "FORECAST_SERIES",
+        /// FMI 2.0/3.0 physical co-simulation step operator (`04-STEP50` §50.0).
+        FmuCoSim => "FMU_CO_SIM",
     }
 }
 
@@ -873,6 +911,34 @@ define_str_enum! {
         ScoreModelPromote => "SCORE_MODEL_PROMOTE",
         /// Constrained panel-slot strategy replay executed (`01-STEP36` / `03-STEP38`).
         SimReplayRun => "SIM_REPLAY_RUN",
+        /// Subgraph `.axpack.zip` secret-stripped archive exported (`04-STEP44` §44.1).
+        PackExport => "PACK_EXPORT",
+        /// Subgraph `.axpack.zip` archive imported (`04-STEP44` §44.1).
+        PackImport => "PACK_IMPORT",
+        /// Shared capability listing published or reviewed (`04-STEP44` §44.1).
+        RegistryPublish => "REGISTRY_PUBLISH",
+        /// Tenant subscribed to a shared capability listing (`04-STEP44` §44.1).
+        RegistrySubscribe => "REGISTRY_SUBSCRIBE",
+        /// Shared capability listing suspended, unlisted, or unsubscribed (`04-STEP44` §44.1).
+        RegistryRevoke => "REGISTRY_REVOKE",
+        /// Conversational incremental widget patch applied to an `xBlueView` dashboard (`04-STEP44` §44.1).
+        ViewCopilotPatch => "VIEW_COPILOT_PATCH",
+        /// Scoped `axp_` token granted via MCP OAuth 2.0 PKCE exchange (`04-STEP44` §44.1).
+        McpOauthGrant => "MCP_OAUTH_GRANT",
+        /// Failed external action synchronization compensated via retry (`03-STEP43` / `04-STEP44`).
+        ActionSyncRetry => "ACTION_SYNC_RETRY",
+        /// Prescriptive constrained optimization executed on an `AxSim` sandbox (`04-STEP50` §50.0).
+        SimOptimizeRun => "SIM_OPTIMIZE_RUN",
+        /// Temporal causal discovery, counterfactual RCA, or influence diagram executed (`04-STEP50` §50.0).
+        CausalRun => "CAUSAL_RUN",
+        /// Probabilistic entity resolution candidate merged, bridged, or rejected (`04-STEP50` §50.0).
+        ErCandidateDecide => "ER_CANDIDATE_DECIDE",
+        /// Standard `LinkML` / OWL / SHACL / JSON Schema imported as `PROPOSED` draft (`04-STEP50` §50.0).
+        OntologyImport => "ONTOLOGY_IMPORT",
+        /// Multi-series conformal or hierarchical forecast executed (`04-STEP50` §50.0).
+        ForecastRun => "FORECAST_RUN",
+        /// FMI co-simulation or gated industry physical simulation executed (`04-STEP50` §50.0).
+        FmuSimRun => "FMU_SIM_RUN",
     }
 }
 
@@ -907,6 +973,8 @@ define_str_enum! {
         Agent => "AGENT",
         /// Grounded synthesis and summarization.
         Summarize => "SUMMARIZE",
+        /// Cross-encoder passage reranking after hybrid retrieval (`04-STEP44` §44.0).
+        Rerank => "RERANK",
     }
 }
 
@@ -1271,6 +1339,10 @@ define_str_enum! {
         PetgraphMemory => "PETGRAPH_MEMORY",
         /// Bounded `DuckDB` vectorized relational-algebra iteration solver (`(500_000, 10_000_000]` edges).
         DuckdbPushdown => "DUCKDB_PUSHDOWN",
+        /// `DuckPGQ` SQL/PGQ compressed sparse row (CSR) memory graph solver (`03-STEP49` §49.1).
+        DuckpgqCsr => "DUCKPGQ_CSR",
+        /// Python Sidecar scientific graph solver (`igraph`, `Raphtory`, `HyperNetX`, `graph-tool`; `03-STEP49` §49.1).
+        SidecarScience => "SIDECAR_SCIENCE",
     }
 }
 
@@ -1327,6 +1399,296 @@ define_str_enum! {
         Standard => "STANDARD",
         /// Controlled optional extension pack with external feeds or scheduled flows (`enabled = false` by default).
         Extension => "EXTENSION",
+    }
+}
+
+define_str_enum! {
+    /// Data source binding mode on an `xBlueStudio` `MappingSpec` (`02-STEP42` §42.0).
+    #[derive(Default)]
+    pub enum MappingSourceMode {
+        /// Materializes or queries a `DuckLake` dataset (`ds_datasets`).
+        #[default]
+        LakeDataset => "LAKE_DATASET",
+        /// Zero-copy live federated query against an attached `ds_connections` table/view.
+        FederatedLive => "FEDERATED_LIVE",
+    }
+}
+
+define_str_enum! {
+    /// External downstream flow synchronization status on `ax_action_log.sync_status` (`03-STEP43` §43.0).
+    #[derive(Default)]
+    pub enum ActionSyncStatus {
+        /// Action has no bound `trigger_flow_slug` external synchronization.
+        #[default]
+        NotApplicable => "NOT_APPLICABLE",
+        /// Outbox event emitted and awaiting `AxFlow` completion.
+        PendingExtSync => "PENDING_EXT_SYNC",
+        /// Downstream external synchronization `AxFlow` succeeded.
+        Synced => "SYNCED",
+        /// Downstream external synchronization `AxFlow` failed and awaits `/retry-sync` compensation.
+        ExtSyncFailed => "EXT_SYNC_FAILED",
+    }
+}
+
+define_str_enum! {
+    /// Verification outcome of an isolated copy-on-write ablation and holdout run (`03-STEP43` §43.0).
+    #[derive(Default)]
+    pub enum AblationRunStatus {
+        /// Double-run byte reproducibility, ablation invariants, and holdout assertions all passed.
+        #[default]
+        Pass => "PASS",
+        /// Removing a declared rule/mapping/type failed to change expected target outputs.
+        AblationInvariantViolated => "ABLATION_INVARIANT_VIOLATED",
+        /// Two identical materialization & propagation runs produced divergent SHA-256 digests.
+        ReproducibilityFailed => "REPRODUCIBILITY_FAILED",
+        /// Holdout assertion precision/recall fell below required thresholds.
+        HoldoutFailed => "HOLDOUT_FAILED",
+    }
+}
+
+define_str_enum! {
+    /// Asset category published into the two-tier Capability Registry (`04-STEP44` §44.1).
+    #[derive(Default)]
+    pub enum SharedAssetKind {
+        /// Full-subgraph `.axpack.zip` template pack clonable into an isolated subgraph.
+        #[default]
+        AppPack => "APP_PACK",
+        /// Live published `AxAgent` invoked against publisher data using caller LLM quota.
+        LiveAgent => "LIVE_AGENT",
+        /// Zero-copy read-only subscribed hypergraph document collection.
+        KnowledgeBase => "KNOWLEDGE_BASE",
+    }
+}
+
+define_str_enum! {
+    /// Visibility tier of a Capability Registry listing (`04-STEP44` §44.1).
+    #[derive(Default)]
+    pub enum SharedVisibility {
+        /// Visible only within the publishing tenant.
+        #[default]
+        Tenant => "TENANT",
+        /// Visible across authenticated platform tenants once `review_status == APPROVED`.
+        Platform => "PLATFORM",
+    }
+}
+
+define_str_enum! {
+    /// Governance lifecycle status of a Capability Registry listing (`04-STEP44` §44.1).
+    #[derive(Default)]
+    pub enum SharedReviewStatus {
+        /// Awaiting platform administrator review before cross-tenant exposure.
+        PendingReview => "PENDING_REVIEW",
+        /// Approved and active for discovery and subscription.
+        #[default]
+        Approved => "APPROVED",
+        /// Administratively suspended with immediate cross-tenant circuit-breaking.
+        Suspended => "SUSPENDED",
+        /// Unlisted by publisher with immediate cross-tenant circuit-breaking.
+        Unlisted => "UNLISTED",
+    }
+}
+
+define_str_enum! {
+    /// Document parsing engine routing strategy for PDF and complex layouts (`01-STEP47` §47.0).
+    #[derive(Default)]
+    pub enum ParserEngine {
+        /// Deterministically routes digital PDFs to `PYMUPDF` and scanned/formula PDFs to `MINERU` or `DOCLING`.
+        #[default]
+        Auto => "AUTO",
+        /// Fast CPU extraction via `PyMuPDF4LLM`.
+        Pymupdf => "PYMUPDF",
+        /// Deep layout, cross-page table, and `LaTeX` formula extraction via `MinerU` (`full` image).
+        Mineru => "MINERU",
+        /// Fallback structured layout parser via `Docling` (`full` image).
+        Docling => "DOCLING",
+    }
+}
+
+define_str_enum! {
+    /// Execution mode for probabilistic `Splink` entity resolution (`xb_er_runs.mode`, `01-STEP47` §47.1).
+    #[derive(Default)]
+    pub enum ErMode {
+        /// Deduplicate records within a single `DuckLake` table.
+        #[default]
+        Dedupe => "DEDUPE",
+        /// Link matching records across two `DuckLake` tables.
+        Link => "LINK",
+    }
+}
+
+define_str_enum! {
+    /// Human review disposition on a probabilistic entity resolution candidate (`xb_er_candidates.decision`, `01-STEP47` §47.1).
+    #[derive(Default)]
+    pub enum ErDecision {
+        /// Awaiting analyst review.
+        #[default]
+        Pending => "PENDING",
+        /// Confirmed identical entities merged into canonical link records.
+        Merged => "MERGED",
+        /// Connected via a cross-subgraph `SAME_ENTITY_AS` bridge edge.
+        Bridged => "BRIDGED",
+        /// Confirmed non-match and suppressed from future auto-proposals.
+        Rejected => "REJECTED",
+    }
+}
+
+define_str_enum! {
+    /// Standard schema interchange format supported by the `LinkML` bridge (`01-STEP47` §47.0).
+    #[derive(Default)]
+    pub enum OntologyExportFormat {
+        /// Canonical `LinkML` YAML schema representation.
+        #[default]
+        LinkmlYaml => "LINKML_YAML",
+        /// W3C OWL 2 ontology serialized as RDF Turtle.
+        OwlTurtle => "OWL_TURTLE",
+        /// W3C SHACL validation shapes graph.
+        Shacl => "SHACL",
+        /// JSON Schema Draft 2020-12 representation.
+        JsonSchema => "JSON_SCHEMA",
+    }
+}
+
+define_str_enum! {
+    /// Time-series forecasting model family (`an_forecast_runs.model_kind`, `02-STEP48` §48.1).
+    #[derive(Default)]
+    pub enum ForecastModelKind {
+        /// Automatic ARIMA selection via `StatsForecast`.
+        AutoArima => "AUTO_ARIMA",
+        /// Automatic exponential smoothing state-space model via `StatsForecast`.
+        #[default]
+        AutoEts => "AUTO_ETS",
+        /// Automatic Theta forecasting via `StatsForecast`.
+        AutoTheta => "AUTO_THETA",
+        /// Seasonal naive benchmark baseline.
+        SeasonalNaive => "SEASONAL_NAIVE",
+        /// Purged `LightGBM` model wrapped with `MAPIE` distribution-free conformal intervals.
+        LightgbmConformal => "LIGHTGBM_CONFORMAL",
+    }
+}
+
+define_str_enum! {
+    /// Hierarchical forecast reconciliation method (`an_forecast_runs.reconciliation`, `02-STEP48` §48.1).
+    #[derive(Default)]
+    pub enum ForecastReconciliation {
+        /// Independent per-series forecasts without cross-level reconciliation.
+        #[default]
+        None => "NONE",
+        /// Aggregate leaf forecasts upward to parent totals.
+        BottomUp => "BOTTOM_UP",
+        /// Disaggregate root forecasts downward using historical proportions.
+        TopDown => "TOP_DOWN",
+        /// Minimum-trace optimal reconciliation (`MinT-Shrink`) guaranteeing coherent tree sums.
+        MintShrink => "MINT_SHRINK",
+    }
+}
+
+define_str_enum! {
+    /// Mathematical optimization solver backend (`ax_sim_optimizations.solver_kind`, `01-STEP47` §47.1).
+    #[derive(Default)]
+    pub enum OptimizeSolverKind {
+        /// Google OR-Tools CP-SAT constraint programming solver.
+        #[default]
+        OrtoolsCpsat => "ORTOOLS_CPSAT",
+        /// Google OR-Tools vehicle routing solver with capacities and time windows.
+        OrtoolsVrp => "ORTOOLS_VRP",
+        /// `HiGHS` linear and mixed-integer linear programming solver.
+        HighsMip => "HIGHS_MIP",
+        /// `SCIP` / `PySCIPOpt` mixed-integer nonlinear programming solver (`full` image).
+        ScipMinlp => "SCIP_MINLP",
+        /// `CasADi` + IPOPT nonlinear model predictive control solver.
+        CasadiNmpc => "CASADI_NMPC",
+    }
+}
+
+define_str_enum! {
+    /// Lifecycle and solver termination status (`ax_sim_optimizations.status`, `01-STEP47` §47.1).
+    #[derive(Default)]
+    pub enum OptimizeStatus {
+        /// Queued and awaiting execution.
+        #[default]
+        Pending => "PENDING",
+        /// Currently solving.
+        Running => "RUNNING",
+        /// Proven global or MIP-gap optimal solution found.
+        Optimal => "OPTIMAL",
+        /// Feasible incumbent solution satisfying constraints found within time limit.
+        Feasible => "FEASIBLE",
+        /// Constraints are mutually inconsistent; no feasible action exists.
+        Infeasible => "INFEASIBLE",
+        /// Hard time budget reached without incumbent solution.
+        Timeout => "TIMEOUT",
+        /// Execution aborted due to validation or solver failure.
+        Failed => "FAILED",
+    }
+}
+
+define_str_enum! {
+    /// Causal discovery, root-cause attribution, or decision diagram run kind (`ax_causal_runs.run_kind`, `01-STEP47` §47.1).
+    #[derive(Default)]
+    pub enum CausalRunKind {
+        /// `Tigramite` PCMCI+ lagged causal discovery on multivariate time-series panels.
+        #[default]
+        DiscoveryPcmci => "DISCOVERY_PCMCI",
+        /// `Tigramite` LPCMCI latent-confounder-tolerant lagged causal discovery.
+        DiscoveryLpcmci => "DISCOVERY_LPCMCI",
+        /// `DoWhy-GCM` counterfactual anomaly root-cause attribution.
+        RcaAnomaly => "RCA_ANOMALY",
+        /// `DoWhy-GCM` structural distribution-shift root-cause attribution.
+        RcaDistributionShift => "RCA_DISTRIBUTION_SHIFT",
+        /// `pyAgrum` Bayesian influence diagram maximum expected utility (MEU) sequential decision.
+        InfluenceMeu => "INFLUENCE_MEU",
+    }
+}
+
+define_str_enum! {
+    /// Sampling strategy for `AxSim` Monte-Carlo uncertainty quantification (`04-STEP50` §50.0).
+    #[derive(Default)]
+    pub enum MonteCarloSamplerKind {
+        /// Classic pseudo-random `ChaCha8Rng` Box-Muller sampling.
+        PseudoRandom => "PSEUDO_RANDOM",
+        /// Low-discrepancy Sobol quasi-Monte Carlo sampling via `openqmc-rs`.
+        #[default]
+        SobolQmc => "SOBOL_QMC",
+    }
+}
+
+define_str_enum! {
+    /// Tenant-gated industry physics simulation engine kind (`02-STEP48` §48.0).
+    #[derive(Default)]
+    pub enum PhysicsEngineKind {
+        /// `Pandapower` AC power-flow and N-1 contingency verification (`power_grid` pack).
+        #[default]
+        PandapowerAcPf => "PANDAPOWER_AC_PF",
+        /// `Pandapower` DC optimal power flow (`power_grid` pack).
+        PandapowerDcOpf => "PANDAPOWER_DC_OPF",
+        /// `PySD` system-dynamics stock-flow ODE integration (`semi_supply` / `manufacturing` packs).
+        PysdOde => "PYSD_ODE",
+        /// `SimPy` discrete-event resource queueing simulation (`semi_supply` / `manufacturing` packs).
+        SimpyDes => "SIMPY_DES",
+    }
+}
+
+define_str_enum! {
+    /// Functional Mock-up Interface (FMI) specification version (`ax_sim_fmu_models.fmi_version`, `02-STEP48` §48.1).
+    #[derive(Default)]
+    pub enum FmiVersion {
+        /// FMI 2.0 co-simulation / model exchange.
+        #[default]
+        V2_0 => "2.0",
+        /// FMI 3.0 co-simulation / model exchange.
+        V3_0 => "3.0",
+    }
+}
+
+define_str_enum! {
+    /// Execution backend selected by the `AxQL` graph path compiler (`03-STEP49` §49.0).
+    #[derive(Default)]
+    pub enum AxqlExecutionBackend {
+        /// Standard `DuckDB` recursive CTE path compilation (always available fallback).
+        #[default]
+        DuckdbCte => "DUCKDB_CTE",
+        /// `DuckPGQ` SQL/PGQ `GRAPH_TABLE` compressed sparse row (CSR) execution.
+        DuckpgqCsr => "DUCKPGQ_CSR",
     }
 }
 

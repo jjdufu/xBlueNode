@@ -605,23 +605,19 @@ where
         let Some((conv_id, approved_call_id)) = extract_agent_approval_target(&approval) else {
             return Ok(None);
         };
-        let Some(conv) = self.store.get_conversation(tenant_id, conv_id).await? else {
+        let Some(conv) = self
+            .store
+            .claim_waiting_approval_conversation(tenant_id, conv_id)
+            .await?
+        else {
             return Ok(None);
         };
-        if conv.status != ConversationStatus::WaitingApproval {
-            return Ok(None);
-        }
 
         let principal = self
             .rehydrate_approval_principal(tenant_id, &approval, conv.channel)
             .await?;
         let (agent_name, spec) = self
             .load_spec_for_version(tenant_id, conv.agent_id, conv.agent_version)
-            .await?;
-
-        let _ = self
-            .store
-            .update_conversation_status(tenant_id, conv.id, ConversationStatus::Active)
             .await?;
 
         let loop_ctx = LoopContext {
@@ -1202,6 +1198,8 @@ where
 
         match binding {
             ExecToolBinding::Builtin(name) => {
+                self.enforce_session_pre_write_freshness(ctx, name, &call.arguments)
+                    .await?;
                 self.builtin_tools
                     .execute_builtin(
                         ctx.principal,
@@ -1235,6 +1233,51 @@ where
                     .await
             }
         }
+    }
+
+    async fn enforce_session_pre_write_freshness(
+        &self,
+        ctx: &LoopContext<'_>,
+        builtin_name: &str,
+        args: &serde_json::Value,
+    ) -> Result<(), AppError> {
+        if !matches!(builtin_name, "write_node_metric" | "invoke_object_action") {
+            return Ok(());
+        }
+        let history = self
+            .store
+            .list_conversation_messages(&ctx.principal.tenant_id, ctx.conv_id)
+            .await?;
+        let snaps = crate::rag::extract_node_snapshots_from_messages(&history);
+        let node_id = args
+            .get("node_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        let type_and_key = args
+            .get("type_name")
+            .and_then(serde_json::Value::as_str)
+            .zip(args.get("node_key").and_then(serde_json::Value::as_str));
+        let action_name = args.get("action_name").and_then(serde_json::Value::as_str);
+        let explicit_ver = args
+            .get("expected_version")
+            .or_else(|| args.get("expected_row_version"))
+            .and_then(serde_json::Value::as_i64);
+        if snaps.is_empty() && explicit_ver.is_none() && action_name.is_none() {
+            return Ok(());
+        }
+        let _verified = crate::rag::verify_pre_write_node_freshness(
+            self.store.as_ref(),
+            crate::rag::PreWriteCheckInput {
+                tenant_id: &ctx.principal.tenant_id,
+                node_id,
+                type_and_key,
+                action_name,
+                explicit_expected_version: explicit_ver,
+                session_snapshots: Some(&snaps),
+            },
+        )
+        .await?;
+        Ok(())
     }
 
     fn execute_sub_agent_delegation<'a>(

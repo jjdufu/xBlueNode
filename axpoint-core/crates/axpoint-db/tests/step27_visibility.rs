@@ -250,6 +250,7 @@ async fn step27_governed_sim_visibility_filters_and_masks() -> TestResult {
             CreateAxSandboxRequest {
                 name: String::from("s27-gov-sb"),
                 scope: Some(scope),
+                as_of: None,
             },
             &policy,
         )
@@ -408,6 +409,7 @@ async fn step27_corrupted_metrics_safe_cast_and_live_revocation() -> TestResult 
             CreateAxSandboxRequest {
                 name: String::from("s27-live-revoke"),
                 scope: Some(scope),
+                as_of: None,
             },
             &policy,
         )

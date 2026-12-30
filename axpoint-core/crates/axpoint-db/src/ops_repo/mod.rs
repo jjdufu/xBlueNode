@@ -6,10 +6,16 @@ mod health_retention;
 mod onboarding;
 mod packs;
 mod pulse;
+pub mod registry;
 mod work_items;
 
 #[cfg(test)]
 mod tests;
+
+pub use registry::{
+    AccessibleSharedListing, NewSharedListingInput, RawSubscribedKnowledgeRow,
+    validate_registry_slug,
+};
 
 use std::collections::BTreeMap;
 

@@ -1115,6 +1115,7 @@ fn build_dual_track_mappings() -> Vec<MappingSpec> {
             }],
             on_source_delete: OnSourceDelete::Keep,
             mode: MappingMode::Full,
+            ..Default::default()
         },
         MappingSpec {
             name: String::from("wh_map"),
@@ -1137,6 +1138,7 @@ fn build_dual_track_mappings() -> Vec<MappingSpec> {
             }],
             on_source_delete: OnSourceDelete::Keep,
             mode: MappingMode::Full,
+            ..Default::default()
         },
         MappingSpec {
             name: String::from("sup_map"),
@@ -1152,6 +1154,7 @@ fn build_dual_track_mappings() -> Vec<MappingSpec> {
             links: Vec::new(),
             on_source_delete: OnSourceDelete::Keep,
             mode: MappingMode::Full,
+            ..Default::default()
         },
     ]
 }

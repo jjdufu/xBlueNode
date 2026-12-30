@@ -1,12 +1,14 @@
 //! Pure Rust spatial geometry contracts (`GeoJSON` subset, bounding-box prefilters, polygon containment,
 //! spherical Haversine distance, and convex hull DTOs) for `AxGraph`, `xBlueView`, and `AxSim` (`06-STEP28` §28.3).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use geo::{Area as _, Contains as _, ConvexHull as _, CoordsIter as _, Intersects as _};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::AppError;
-use crate::enums::GeoPredicateOp;
+use crate::enums::{AggFn, GeoPredicateOp};
 use crate::graph::GeoPoint;
 
 /// Mean spherical Earth radius in meters (IUGG WGS-84 mean radius) for `GEO_DWITHIN_METERS`.
@@ -78,6 +80,69 @@ pub struct ConvexHullResponse {
     /// Outer bounding box `[min_lng, min_lat, max_lng, max_lat]` of the hull, if non-empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bbox: Option<[f64; 4]>,
+}
+
+const fn default_h3_resolution() -> u8 {
+    7
+}
+
+/// Request payload for `POST /api/xblue/geo/h3-rollup` (`04-STEP50` §50.0).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct H3RollupRequest {
+    /// Optional subgraph slug (`"main"` default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subgraph: Option<String>,
+    /// Optional node `type_name` filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
+    /// H3 hexagonal resolution (`0..=15`, typically `7` or `9`; default `7`).
+    #[serde(default = "default_h3_resolution")]
+    pub resolution: u8,
+    /// Optional numeric node metric key to aggregate per hexagon cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metric: Option<String>,
+    /// Aggregation function over `metric` (`SUM`, `AVG`, `MIN`, `MAX`, `COUNT`; default `AVG`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agg: Option<AggFn>,
+    /// Optional WGS-84 bounding box `[min_lng, min_lat, max_lng, max_lat]` prefilter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<[f64; 4]>,
+    /// Optional H3 cell index hex string to restrict aggregation to its `k_ring_radius` neighborhood.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k_ring_center: Option<String>,
+    /// Optional H3 K-Ring neighborhood radius (`0..=8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k_ring_radius: Option<u32>,
+}
+
+/// Aggregated statistics for a single H3 hexagonal cell (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct H3CellBucket {
+    /// Canonical lowercase hex H3 cell index (e.g. `"8731aa2b6ffffff"`).
+    pub h3_index: String,
+    /// Signed 64-bit integer representation matching PostgreSQL `BIGINT` (`xb_nodes.h3_res*`).
+    pub h3_i64: i64,
+    /// Visible node count falling inside this hexagonal cell.
+    pub node_count: usize,
+    /// Optional aggregated metric value across nodes in this cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metric_value: Option<f64>,
+    /// Closed WGS-84 polygon ring `[[lng, lat], ...]` of the cell boundary.
+    pub boundary: Vec<[f64; 2]>,
+}
+
+/// Response payload for `POST /api/xblue/geo/h3-rollup` (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct H3RollupResponse {
+    /// Effective H3 resolution aggregated.
+    pub resolution: u8,
+    /// Total visible geo-located nodes aggregated (conserved across buckets).
+    pub total_nodes: usize,
+    /// Per-cell rollup buckets.
+    pub buckets: Vec<H3CellBucket>,
+    /// `GeoJSON` `FeatureCollection` ready for direct `MapLibre` polygon heatmap rendering.
+    pub geojson: serde_json::Value,
 }
 
 /// Validates a [`GeoPoint`] against finite WGS-84 bounds (`lng ∈ [-180, 180]`, `lat ∈ [-90, 90]`).
@@ -725,4 +790,431 @@ fn extreme_collinear_endpoints(coords: &[[f64; 2]]) -> ([f64; 2], [f64; 2]) {
         }
     }
     (min_pt, max_pt)
+}
+
+const MAX_H3_K_RING_PRIMITIVE: u32 = 16;
+const MAX_H3_K_RING_ROLLUP: u32 = 8;
+
+/// Input node sample passed to [`build_h3_rollup`] (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq)]
+pub struct H3NodeSample {
+    /// Optional precomputed signed 64-bit H3 index matching the target resolution.
+    pub h3_i64: Option<i64>,
+    /// Optional WGS-84 longitude in `[-180, 180]`.
+    pub lng: Option<f64>,
+    /// Optional WGS-84 latitude in `[-90, 90]`.
+    pub lat: Option<f64>,
+    /// Optional numeric value of the requested metric on this node.
+    pub metric_value: Option<f64>,
+}
+
+fn parse_h3_resolution(res: u8) -> Result<h3o::Resolution, AppError> {
+    h3o::Resolution::try_from(res).map_err(|_| {
+        AppError::bad(
+            "INVALID_GEOMETRY",
+            format!("H3 resolution must be in 0..=15, got {res}"),
+        )
+    })
+}
+
+fn parse_h3_cell(cell_hex: &str) -> Result<h3o::CellIndex, AppError> {
+    let trimmed = cell_hex.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::bad(
+            "INVALID_GEOMETRY",
+            "H3 cell index cannot be empty",
+        ));
+    }
+    trimmed.parse::<h3o::CellIndex>().map_err(|err| {
+        AppError::bad(
+            "INVALID_GEOMETRY",
+            format!("invalid H3 cell index '{trimmed}': {err}"),
+        )
+    })
+}
+
+/// Converts a [`h3o::CellIndex`] into a PostgreSQL `BIGINT`-compatible signed 64-bit integer.
+#[must_use]
+fn cell_to_i64(cell: h3o::CellIndex) -> i64 {
+    let raw = u64::from(cell);
+    i64::from_be_bytes(raw.to_be_bytes())
+}
+
+/// Converts a signed 64-bit integer H3 index (`xb_nodes.h3_res*`) back into a [`h3o::CellIndex`].
+///
+/// # Errors
+/// Returns [`AppError::BadRequest`] (`INVALID_GEOMETRY`) if `cell_i64` is not a valid H3 cell index.
+pub fn i64_to_h3(cell_i64: i64) -> Result<String, AppError> {
+    let raw = u64::from_be_bytes(cell_i64.to_be_bytes());
+    let cell = h3o::CellIndex::try_from(raw).map_err(|err| {
+        AppError::bad(
+            "INVALID_GEOMETRY",
+            format!("invalid H3 integer index {cell_i64}: {err}"),
+        )
+    })?;
+    Ok(cell.to_string())
+}
+
+/// Converts a canonical hex H3 cell index string into a signed 64-bit integer (`BIGINT`).
+///
+/// # Errors
+/// Returns [`AppError::BadRequest`] (`INVALID_GEOMETRY`) if `cell_hex` is malformed.
+pub fn h3_to_i64(cell_hex: &str) -> Result<i64, AppError> {
+    let cell = parse_h3_cell(cell_hex)?;
+    Ok(cell_to_i64(cell))
+}
+
+/// Indexes a WGS-84 `(lng, lat)` coordinate into a canonical lowercase hex H3 cell at `res ∈ 0..=15` (`04-STEP50` §50.0).
+///
+/// # Errors
+/// Returns [`AppError::BadRequest`] (`INVALID_GEOMETRY`) if coordinates or resolution are invalid.
+pub fn geo_to_h3(lng: f64, lat: f64, res: u8) -> Result<String, AppError> {
+    validate_coord(lng, lat)?;
+    let resolution = parse_h3_resolution(res)?;
+    let ll = h3o::LatLng::new(lat, lng).map_err(|err| {
+        AppError::bad(
+            "INVALID_GEOMETRY",
+            format!("invalid WGS-84 coordinate for H3: {err}"),
+        )
+    })?;
+    Ok(ll.to_cell(resolution).to_string())
+}
+
+/// Indexes a WGS-84 `(lng, lat)` coordinate into a signed 64-bit H3 `BIGINT` at `res ∈ 0..=15` (`04-STEP50` §50.0).
+///
+/// # Errors
+/// Returns [`AppError::BadRequest`] (`INVALID_GEOMETRY`) if coordinates or resolution are invalid.
+pub fn geo_to_h3_i64(lng: f64, lat: f64, res: u8) -> Result<i64, AppError> {
+    validate_coord(lng, lat)?;
+    let resolution = parse_h3_resolution(res)?;
+    let ll = h3o::LatLng::new(lat, lng).map_err(|err| {
+        AppError::bad(
+            "INVALID_GEOMETRY",
+            format!("invalid WGS-84 coordinate for H3: {err}"),
+        )
+    })?;
+    Ok(cell_to_i64(ll.to_cell(resolution)))
+}
+
+/// Computes the H3 K-Ring (`grid_disk`) neighborhood of canonical hex cell `cell` within radius `k ∈ 0..=16` (`04-STEP50` §50.0).
+///
+/// # Errors
+/// Returns [`AppError::BadRequest`] (`INVALID_GEOMETRY` or `LIMIT_OUT_OF_RANGE`) if `cell` is invalid or `k > 16`.
+pub fn h3_k_ring(cell: &str, k: u32) -> Result<Vec<String>, AppError> {
+    if k > MAX_H3_K_RING_PRIMITIVE {
+        return Err(AppError::bad(
+            "LIMIT_OUT_OF_RANGE",
+            format!("H3 K-Ring radius k must be in 0..={MAX_H3_K_RING_PRIMITIVE}, got {k}"),
+        ));
+    }
+    let origin = parse_h3_cell(cell)?;
+    let mut cells: Vec<String> = origin
+        .grid_disk::<Vec<h3o::CellIndex>>(k)
+        .into_iter()
+        .map(|c| c.to_string())
+        .collect();
+    cells.sort();
+    cells.dedup();
+    Ok(cells)
+}
+
+/// Computes the closed WGS-84 polygon boundary ring `[[lng, lat], ...]` of H3 cell `cell` (`04-STEP50` §50.0).
+///
+/// # Errors
+/// Returns [`AppError::BadRequest`] (`INVALID_GEOMETRY`) if `cell` is invalid.
+pub fn h3_cell_boundary(cell: &str) -> Result<Vec<[f64; 2]>, AppError> {
+    let parsed = parse_h3_cell(cell)?;
+    Ok(cell_boundary_ring(parsed))
+}
+
+fn cell_boundary_ring(cell: h3o::CellIndex) -> Vec<[f64; 2]> {
+    let boundary = cell.boundary();
+    let mut ring: Vec<[f64; 2]> = boundary.iter().map(|ll| [ll.lng(), ll.lat()]).collect();
+    if let (Some(&first), Some(&last)) = (ring.first(), ring.last())
+        && ((first[0] - last[0]).abs() > CLOSURE_EPS || (first[1] - last[1]).abs() > CLOSURE_EPS)
+    {
+        ring.push(first);
+    }
+    ring
+}
+
+/// Aggregates visible geo-located nodes into H3 hexagonal buckets and a `GeoJSON` `FeatureCollection` (`04-STEP50` §50.0).
+///
+/// # Errors
+/// Returns [`AppError::BadRequest`] (`INVALID_GEOMETRY` or `LIMIT_OUT_OF_RANGE`) if resolution, bbox,
+/// or K-Ring parameters are invalid.
+pub fn build_h3_rollup(
+    req: &H3RollupRequest,
+    nodes: &[H3NodeSample],
+) -> Result<H3RollupResponse, AppError> {
+    let resolution = parse_h3_resolution(req.resolution)?;
+    if let Some([min_lng, min_lat, max_lng, max_lat]) = req.bbox {
+        validate_coord(min_lng, min_lat)?;
+        validate_coord(max_lng, max_lat)?;
+        if min_lng > max_lng || min_lat > max_lat {
+            return Err(AppError::bad(
+                "INVALID_GEOMETRY",
+                "bbox min coordinates must be <= max coordinates",
+            ));
+        }
+    }
+    if let Some(radius) = req.k_ring_radius
+        && radius > MAX_H3_K_RING_ROLLUP
+    {
+        return Err(AppError::bad(
+            "LIMIT_OUT_OF_RANGE",
+            format!("k_ring_radius must be in 0..={MAX_H3_K_RING_ROLLUP}, got {radius}"),
+        ));
+    }
+
+    let k_ring_allow = build_k_ring_filter(req, resolution)?;
+    let groups = group_nodes_by_h3_cell(nodes, req.bbox, resolution, k_ring_allow.as_ref());
+    Ok(finalize_h3_rollup(req, groups))
+}
+
+fn build_k_ring_filter(
+    req: &H3RollupRequest,
+    resolution: h3o::Resolution,
+) -> Result<Option<BTreeSet<u64>>, AppError> {
+    let Some(ref center_raw) = req.k_ring_center else {
+        return Ok(None);
+    };
+    let center_cell = parse_h3_cell(center_raw)?;
+    let adjusted = match center_cell.resolution().cmp(&resolution) {
+        std::cmp::Ordering::Equal => center_cell,
+        std::cmp::Ordering::Greater => center_cell.parent(resolution).ok_or_else(|| {
+            AppError::bad(
+                "INVALID_GEOMETRY",
+                "failed to project k_ring_center to target resolution",
+            )
+        })?,
+        std::cmp::Ordering::Less => center_cell.center_child(resolution).ok_or_else(|| {
+            AppError::bad(
+                "INVALID_GEOMETRY",
+                "failed to project k_ring_center to target resolution",
+            )
+        })?,
+    };
+    let radius = req.k_ring_radius.unwrap_or(1);
+    let set: BTreeSet<u64> = adjusted
+        .grid_disk::<Vec<h3o::CellIndex>>(radius)
+        .into_iter()
+        .map(u64::from)
+        .collect();
+    Ok(Some(set))
+}
+
+fn group_nodes_by_h3_cell(
+    nodes: &[H3NodeSample],
+    bbox: Option<[f64; 4]>,
+    resolution: h3o::Resolution,
+    k_ring_allow: Option<&BTreeSet<u64>>,
+) -> BTreeMap<u64, (usize, Vec<f64>)> {
+    let mut groups: BTreeMap<u64, (usize, Vec<f64>)> = BTreeMap::new();
+    for node in nodes {
+        if let Some(bbox) = bbox {
+            let (Some(lng), Some(lat)) = (node.lng, node.lat) else {
+                continue;
+            };
+            if !point_in_bbox(GeoPoint { lng, lat }, bbox) {
+                continue;
+            }
+        }
+
+        let cell_opt = if let (Some(lng), Some(lat)) = (node.lng, node.lat) {
+            if lng.is_finite()
+                && lat.is_finite()
+                && (-180.0..=180.0).contains(&lng)
+                && (-90.0..=90.0).contains(&lat)
+            {
+                h3o::LatLng::new(lat, lng)
+                    .ok()
+                    .map(|ll| ll.to_cell(resolution))
+            } else {
+                None
+            }
+        } else if let Some(raw_i64) = node.h3_i64 {
+            let raw_u64 = u64::from_be_bytes(raw_i64.to_be_bytes());
+            h3o::CellIndex::try_from(raw_u64)
+                .ok()
+                .filter(|c| c.resolution() == resolution)
+        } else {
+            None
+        };
+
+        let Some(cell) = cell_opt else {
+            continue;
+        };
+        let raw_u64 = u64::from(cell);
+        if let Some(allow) = k_ring_allow
+            && !allow.contains(&raw_u64)
+        {
+            continue;
+        }
+
+        let entry = groups.entry(raw_u64).or_insert_with(|| (0, Vec::new()));
+        entry.0 = entry.0.saturating_add(1);
+        if let Some(v) = node.metric_value.filter(|v| v.is_finite()) {
+            entry.1.push(v);
+        }
+    }
+    groups
+}
+
+fn finalize_h3_rollup(
+    req: &H3RollupRequest,
+    groups: BTreeMap<u64, (usize, Vec<f64>)>,
+) -> H3RollupResponse {
+    let agg_fn = req.agg.unwrap_or(AggFn::Avg);
+    let include_metric = req.metric.as_deref().is_some_and(|m| !m.trim().is_empty())
+        || req.agg == Some(AggFn::Count);
+
+    let mut total_nodes = 0_usize;
+    let mut buckets = Vec::with_capacity(groups.len());
+    let mut features = Vec::with_capacity(groups.len());
+
+    for (raw_u64, (node_count, values)) in groups {
+        let Ok(cell) = h3o::CellIndex::try_from(raw_u64) else {
+            continue;
+        };
+        total_nodes = total_nodes.saturating_add(node_count);
+        let h3_index = cell.to_string();
+        let h3_i64 = cell_to_i64(cell);
+        let boundary = cell_boundary_ring(cell);
+        let metric_value = if include_metric {
+            aggregate_h3_metric_values(agg_fn, node_count, &values)
+        } else {
+            None
+        };
+
+        features.push(serde_json::json!({
+            "type": "Feature",
+            "id": h3_index,
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [&boundary],
+            },
+            "properties": {
+                "h3_index": h3_index,
+                "h3_i64": h3_i64,
+                "node_count": node_count,
+                "metric_value": metric_value,
+            }
+        }));
+
+        buckets.push(H3CellBucket {
+            h3_index,
+            h3_i64,
+            node_count,
+            metric_value,
+            boundary,
+        });
+    }
+
+    H3RollupResponse {
+        resolution: req.resolution,
+        total_nodes,
+        buckets,
+        geojson: serde_json::json!({
+            "type": "FeatureCollection",
+            "features": features,
+        }),
+    }
+}
+
+fn aggregate_h3_metric_values(agg: AggFn, node_count: usize, values: &[f64]) -> Option<f64> {
+    if agg == AggFn::Count {
+        let cnt = u32::try_from(node_count).map_or_else(
+            |_| node_count.to_string().parse::<f64>().unwrap_or(0.0),
+            f64::from,
+        );
+        return Some(cnt);
+    }
+    if values.is_empty() {
+        return match agg {
+            AggFn::Sum => Some(0.0),
+            _ => None,
+        };
+    }
+    match agg {
+        AggFn::Sum => Some(values.iter().sum()),
+        AggFn::Avg => {
+            let cnt = u32::try_from(values.len()).map_or(1.0, f64::from);
+            Some(values.iter().sum::<f64>() / cnt)
+        }
+        AggFn::Min => values.iter().copied().reduce(f64::min),
+        AggFn::Max => values.iter().copied().reduce(f64::max),
+        AggFn::Median => {
+            let mut sorted = values.to_vec();
+            sorted.sort_by(f64::total_cmp);
+            let mid = sorted.len() / 2;
+            if sorted.len() % 2 == 1 {
+                sorted.get(mid).copied()
+            } else {
+                let lo = sorted.get(mid.saturating_sub(1)).copied()?;
+                let hi = sorted.get(mid).copied()?;
+                Some(f64::midpoint(lo, hi))
+            }
+        }
+        AggFn::CountDistinct => {
+            let distinct: BTreeSet<u64> = values.iter().map(|v| v.to_bits()).collect();
+            u32::try_from(distinct.len()).ok().map(f64::from)
+        }
+        AggFn::Last => values.last().copied(),
+        AggFn::Count => None,
+    }
+}
+
+#[cfg(test)]
+mod h3_tests {
+    use super::*;
+
+    #[test]
+    fn h3o_index_k_ring_and_boundary_roundtrip() -> Result<(), AppError> {
+        let cell = geo_to_h3(106.5516, 29.5630, 7)?;
+        let cell_i64 = geo_to_h3_i64(106.5516, 29.5630, 7)?;
+        assert_eq!(h3_to_i64(&cell)?, cell_i64);
+        assert_eq!(i64_to_h3(cell_i64)?, cell);
+
+        let ring = h3_k_ring(&cell, 1)?;
+        assert_eq!(ring.len(), 7);
+        assert!(ring.contains(&cell));
+
+        let poly = h3_cell_boundary(&cell)?;
+        assert!(poly.len() >= 7);
+        assert_eq!(poly.first(), poly.last());
+
+        let nodes = vec![
+            H3NodeSample {
+                h3_i64: Some(cell_i64),
+                lng: Some(106.5516),
+                lat: Some(29.5630),
+                metric_value: Some(10.0),
+            },
+            H3NodeSample {
+                h3_i64: Some(cell_i64),
+                lng: Some(106.5517),
+                lat: Some(29.5631),
+                metric_value: Some(20.0),
+            },
+        ];
+        let req = H3RollupRequest {
+            resolution: 7,
+            metric: Some(String::from("load")),
+            agg: Some(AggFn::Sum),
+            ..H3RollupRequest::default()
+        };
+        let rollup = build_h3_rollup(&req, &nodes)?;
+        assert_eq!(rollup.total_nodes, 2);
+        assert_eq!(rollup.buckets.len(), 1);
+        assert_eq!(
+            rollup.buckets.first().and_then(|b| b.metric_value),
+            Some(30.0)
+        );
+        assert_eq!(
+            rollup.geojson.get("type"),
+            Some(&serde_json::json!("FeatureCollection"))
+        );
+        Ok(())
+    }
 }

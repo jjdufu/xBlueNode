@@ -1172,6 +1172,70 @@ impl DatasetRepository for PgStore {
         complete_sync_execution_impl(self, tenant_id, sync_job_id, dataset_id, result).await
     }
 
+    async fn set_dataset_cursor(
+        &self,
+        tenant_id: &str,
+        dataset_id: Uuid,
+        cursor_value: Option<&str>,
+    ) -> Result<(), AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let res = sqlx::query(
+            "UPDATE ds_datasets
+                SET cursor_value = $2, updated_at = NOW()
+              WHERE id = $1",
+        )
+        .bind(dataset_id)
+        .bind(cursor_value)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("set ds_datasets.cursor_value failed: {err}")))?;
+        if res.rows_affected() == 0 {
+            return Err(AppError::NotFound("DATASET_NOT_FOUND"));
+        }
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit set_dataset_cursor tx: {err}")))?;
+        Ok(())
+    }
+
+    async fn apply_reference_sync_result(
+        &self,
+        tenant_id: &str,
+        dataset_id: Uuid,
+        result: &SidecarSyncResult,
+    ) -> Result<Dataset, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let schema_json = serde_json::to_value(&result.schema)
+            .map_err(|err| AppError::bad("INVALID_ARGUMENT", format!("serialize schema: {err}")))?;
+        let row_count = result.total_rows.unwrap_or(result.rows_written).max(0);
+        let row = sqlx::query(
+            "UPDATE ds_datasets
+                SET schema_json = $2,
+                    schema_version = GREATEST(schema_version, 1),
+                    row_count = $3,
+                    last_snapshot_id = $4,
+                    last_synced_at = NOW(),
+                    status = 'READY',
+                    updated_at = NOW()
+              WHERE id = $1
+             RETURNING *",
+        )
+        .bind(dataset_id)
+        .bind(schema_json)
+        .bind(row_count)
+        .bind(result.snapshot_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("update reference dataset failed: {err}")))?
+        .ok_or(AppError::NotFound("DATASET_NOT_FOUND"))?;
+
+        upsert_column_profiles_tx(&mut tx, tenant_id, dataset_id, &result.schema).await?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit apply_reference_sync_result tx: {err}"))
+        })?;
+        decode_dataset(&row)
+    }
+
     async fn fail_sync_execution(
         &self,
         tenant_id: &str,
@@ -2499,7 +2563,11 @@ async fn create_dataset_impl(
             format!("dataset name '{name}' must match ^[a-z][a-z0-9_]{{0,62}}$"),
         ));
     }
-    if matches!(req.sync_mode, SyncMode::Upsert | SyncMode::LogCdc) && req.primary_key.is_empty() {
+    if matches!(
+        req.sync_mode,
+        SyncMode::Upsert | SyncMode::LogCdc | SyncMode::SnapshotPkDiff
+    ) && req.primary_key.is_empty()
+    {
         return Err(AppError::bad(
             "INVALID_ARGUMENT",
             "primary_key must be non-empty when sync_mode is UPSERT or LOG_CDC",
@@ -2656,7 +2724,11 @@ async fn update_dataset_impl(
     let current = decode_dataset(&existing_row)?;
     let sync_mode = req.sync_mode.unwrap_or(current.sync_mode);
     let primary_key = req.primary_key.unwrap_or(current.primary_key);
-    if matches!(sync_mode, SyncMode::Upsert | SyncMode::LogCdc) && primary_key.is_empty() {
+    if matches!(
+        sync_mode,
+        SyncMode::Upsert | SyncMode::LogCdc | SyncMode::SnapshotPkDiff
+    ) && primary_key.is_empty()
+    {
         return Err(AppError::bad(
             "INVALID_ARGUMENT",
             "primary_key must be non-empty when sync_mode is UPSERT or LOG_CDC",
@@ -2796,10 +2868,12 @@ async fn apply_sync_job_and_dataset_stats_tx(
     let new_row_count = result.total_rows.map_or_else(
         || match sync_mode {
             SyncMode::Snapshot => result.rows_written.max(0),
-            SyncMode::Append | SyncMode::Upsert | SyncMode::LogCdc => prev_row_count
-                .saturating_add(result.rows_written)
-                .saturating_sub(result.rows_deleted)
-                .max(0),
+            SyncMode::Append | SyncMode::Upsert | SyncMode::LogCdc | SyncMode::SnapshotPkDiff => {
+                prev_row_count
+                    .saturating_add(result.rows_written)
+                    .saturating_sub(result.rows_deleted)
+                    .max(0)
+            }
         },
         |n| n.max(0),
     );

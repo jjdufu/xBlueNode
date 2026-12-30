@@ -188,7 +188,7 @@ function StudioRelationshipEdge({
               className={cn(
                 "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-mono-tech shadow-xs backdrop-blur-xs transition-colors cursor-pointer whitespace-nowrap",
                 selected
-                  ? "border-xblue bg-xblue text-white"
+                  ? "border-primary bg-primary text-primary-foreground"
                   : highlighted
                     ? "border-xblue bg-xblue-soft text-xblue font-semibold"
                     : spec.maturity === "PROPOSED"
@@ -235,6 +235,7 @@ export interface StudioCanvasProps {
   selectedNodeName: string | null;
   selectedEdgeIndex: number | null;
   selectedMappingIndex?: number | null;
+  externalHighlightNodes?: ReadonlySet<string>;
   canUndo?: boolean;
   canRedo?: boolean;
   onUndo?: () => void;
@@ -269,6 +270,7 @@ function StudioCanvasInner({
   selectedNodeName,
   selectedEdgeIndex,
   selectedMappingIndex = null,
+  externalHighlightNodes,
   canUndo = false,
   canRedo = false,
   onUndo,
@@ -629,8 +631,13 @@ function StudioCanvasInner({
         data: {
           spec: nt,
           selected: selectedNodeName === nt.name,
-          highlighted: focusHighlight.active && focusHighlight.nodes.has(nt.name),
-          dimmed: focusHighlight.active && !focusHighlight.nodes.has(nt.name),
+          highlighted:
+            (focusHighlight.active && focusHighlight.nodes.has(nt.name)) ||
+            Boolean(externalHighlightNodes?.has(nt.name)),
+          dimmed:
+            focusHighlight.active &&
+            !focusHighlight.nodes.has(nt.name) &&
+            !externalHighlightNodes?.has(nt.name),
           issueCount: st.count,
           hasError: st.hasError,
           inPorts: alloc.inPorts,
@@ -655,6 +662,7 @@ function StudioCanvasInner({
     collapsedDomains,
     consumptionByNodeType,
     dependentsByMaster,
+    externalHighlightNodes,
     focusHighlight,
     foldedMasters,
     groupByDomain,
@@ -1074,9 +1082,9 @@ function StudioCanvasInner({
       className="relative flex flex-col flex-1 min-h-[360px] w-full rounded-md border border-border bg-muted/15 overflow-hidden"
       data-testid="xbluestudio-canvas"
     >
-      {/* Docked Canvas Header Toolbar (Zero Card Occlusion) */}
-      <div className="z-10 flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-border bg-card/95 shrink-0">
-        <div className="flex-1 min-w-0 flex flex-nowrap items-center gap-1.5 overflow-x-auto">
+      {/* Docked Canvas Header Toolbar (Zero Card Occlusion, Multi-Line Safe) */}
+      <div className="z-10 flex items-start justify-between gap-2 px-2.5 py-1.5 border-b border-border bg-card/95 shrink-0">
+        <div className="flex-1 min-w-0 flex flex-wrap items-center gap-1.5">
           <SegmentedControl<StudioCanvasViewMode>
             value={viewMode}
             onChange={setViewMode}
@@ -1268,11 +1276,11 @@ function StudioCanvasInner({
         <>
           {/* Quick Create Node Popover */}
           {quickAddNodeOpen && canEdit && (
-            <div className="absolute top-14 left-2.5 z-20 w-80 rounded-md border border-border bg-card p-3 shadow-md space-y-2 text-xs">
+            <div className="absolute top-14 left-2.5 right-2.5 sm:right-auto z-20 w-[min(20rem,calc(100%-1.25rem))] rounded-md border border-border bg-card p-3 shadow-md space-y-2 text-xs">
               <div className="font-medium">
                 {tx("新建节点类型", "New Node Type")}
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 <Input
                   data-testid="quick-node-name-input"
                   placeholder="Factory"
@@ -1309,15 +1317,15 @@ function StudioCanvasInner({
 
           {/* Quick Create Edge Popover */}
           {quickAddEdgeOpen && canEdit && (
-            <div className="absolute top-14 left-2.5 z-20 w-96 rounded-md border border-border bg-card p-3 shadow-md space-y-2 text-xs">
+            <div className="absolute top-14 left-2.5 right-2.5 sm:right-auto z-20 w-[min(24rem,calc(100%-1.25rem))] rounded-md border border-border bg-card p-3 shadow-md space-y-2 text-xs">
               <div className="font-medium">
                 {tx("新建关系类型", "New Relation Type")}
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                 <Select
                   value={newEdgeSrc}
                   onChange={(e) => setNewEdgeSrc(e.target.value)}
-                  className="h-8 px-1.5 font-mono-tech"
+                  className="h-8 w-full px-1.5 font-mono-tech"
                 >
                   <option value="">{tx("源类型", "Source")}</option>
                   {nodeTypes.map((nt) => (
@@ -1336,7 +1344,7 @@ function StudioCanvasInner({
                 <Select
                   value={newEdgeDst}
                   onChange={(e) => setNewEdgeDst(e.target.value)}
-                  className="h-8 px-1.5 font-mono-tech"
+                  className="h-8 w-full px-1.5 font-mono-tech"
                 >
                   <option value="">{tx("目标类型", "Target")}</option>
                   {nodeTypes.map((nt) => (
@@ -1374,6 +1382,8 @@ function StudioCanvasInner({
               onNodesChange={handleNodesChange}
               nodesDraggable={canEdit}
               nodesConnectable={canEdit}
+              nodeDragThreshold={0}
+              selectNodesOnDrag={false}
               minZoom={0.12}
               maxZoom={2.5}
               zoomOnScroll
@@ -1450,21 +1460,13 @@ function StudioCanvasInner({
                 draggingNodeIdRef.current = null;
                 setHelperGuides({ verticalLines: [], horizontalLines: [] });
                 if (!canEdit || node.type !== "studioNode") return;
-                const curNodes = liveNodesRef.current;
-                const parentOrigin = node.parentId
-                  ? curNodes.find((n) => n.id === node.parentId)?.position
-                  : undefined;
-                const finalX =
-                  snappedPosRef.current?.x ??
-                  (parentOrigin?.x ?? 0) + node.position.x;
-                const finalY =
-                  snappedPosRef.current?.y ??
-                  (parentOrigin?.y ?? 0) + node.position.y;
+                const snappedPos = snappedPosRef.current;
                 snappedPosRef.current = null;
+                if (!snappedPos) return;
                 onUpdateNodePosition(
                   node.id,
-                  Math.round(finalX),
-                  Math.round(finalY)
+                  Math.round(snappedPos.x),
+                  Math.round(snappedPos.y)
                 );
               }}
               onConnect={handleConnect}

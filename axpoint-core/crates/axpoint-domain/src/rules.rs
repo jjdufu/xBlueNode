@@ -1,5 +1,7 @@
 //! Operational alerting rules, conditions, alert state machine DTOs, notification channels,
-//! delivery records, and alert silences (`07-STEP07-08` §08).
+//! delivery records, and alert silences (`07-STEP07-08` §08), plus stratified Semi-Naive Datalog (`04-STEP50` §50.0).
+
+pub mod datalog;
 
 use std::collections::BTreeMap;
 use std::fmt;

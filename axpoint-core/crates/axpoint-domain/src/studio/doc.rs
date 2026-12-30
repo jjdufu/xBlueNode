@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 pub use crate::enums::PublishedKind;
 use crate::enums::{
-    AggFn, Cardinality, CopilotActionMode, DataType, DesignMaturity, Environment, PiiCategory,
+    AblationRunStatus, AggFn, Cardinality, CopilotActionMode, DataType, DesignMaturity,
+    Environment, ErDecision, ErMode, MappingSourceMode, OntologyExportFormat, PiiCategory,
     SemanticLayerTier, SubgraphMergeStrategy,
 };
 use crate::graph::GeoPoint;
@@ -303,6 +304,41 @@ pub struct NodeTypeSpec {
     /// First-class declarative business action contracts (`04-STEP26` §26.2.1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionSpec>,
+    /// Optional explicit finite state machine guarding `ActionSpec` lifecycle transitions (`03-STEP43` §43.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_machine: Option<StateMachineSpec>,
+    /// Optional per-property authoritative `MappingSpec.name` overrides (`property_name -> mapping_name`, `03-STEP43` §43.0).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub authoritative_mappings: BTreeMap<String, String>,
+}
+
+/// Explicit finite state machine specification bound to a [`NodeTypeSpec`] (`03-STEP43` §43.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateMachineSpec {
+    /// Name of the `STRING` attribute property holding lifecycle state.
+    pub state_property: String,
+    /// Allowed state identifiers (non-empty).
+    pub states: Vec<String>,
+    /// Default initial state for newly created nodes.
+    pub initial_state: String,
+    /// High-sensitivity locked states protected from `AxSim` writeback overwrite (e.g., `["FROZEN"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sim_protected_states: Vec<String>,
+    /// Permitted state transition directed edges.
+    #[serde(default)]
+    pub transitions: Vec<StateTransitionSpec>,
+}
+
+/// Permitted directed state transition edge inside [`StateMachineSpec`] (`03-STEP43` §43.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateTransitionSpec {
+    /// Allowed source states prior to action invocation.
+    pub from_states: Vec<String>,
+    /// Required target state produced by the action.
+    pub to_state: String,
+    /// Bound `ActionSpec.name` (`#[serde(alias = "action_name")]`).
+    #[serde(alias = "action_name")]
+    pub via_action: String,
 }
 
 /// Compact `Np·Nm·Nr` element counts displayed on `NodeTypeCard` and `NodeLineageGraph` (`04-STEP18` §18.2.1, §18.4.1).
@@ -336,6 +372,8 @@ impl Default for NodeTypeSpec {
             semantic_layer_tier: None,
             domain_group: None,
             actions: Vec::new(),
+            state_machine: None,
+            authoritative_mappings: BTreeMap::new(),
         }
     }
 }
@@ -679,6 +717,46 @@ pub struct MappingSpec {
     /// Default materialization mode (`FULL` or `INCREMENTAL`).
     #[serde(default)]
     pub mode: MappingMode,
+    /// Source binding mode (`LAKE_DATASET` vs `FEDERATED_LIVE`, `02-STEP42` §42.0).
+    #[serde(default)]
+    pub source_mode: MappingSourceMode,
+    /// Bound `ds_connections.id` when `source_mode == FEDERATED_LIVE` (`02-STEP42` §42.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_connection_id: Option<Uuid>,
+    /// External schema/table identifier when `source_mode == FEDERATED_LIVE` (`02-STEP42` §42.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_object_ref: Option<String>,
+    /// Source truth authority priority in `1..=1000` (higher wins field-level conflict arbitration, default `100`, `03-STEP43` §43.0).
+    #[serde(default = "default_authority_rank")]
+    pub authority_rank: i32,
+}
+
+const fn default_authority_rank() -> i32 {
+    100
+}
+
+impl Default for MappingSpec {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            dataset: String::new(),
+            node_type: String::new(),
+            key_column: String::new(),
+            title: default_mapping_title(),
+            filter: None,
+            attributes: BTreeMap::new(),
+            metrics: BTreeMap::new(),
+            metric_time_column: None,
+            geo: MappingGeoSpec::default(),
+            links: Vec::new(),
+            on_source_delete: OnSourceDelete::default(),
+            mode: MappingMode::default(),
+            source_mode: MappingSourceMode::LakeDataset,
+            live_connection_id: None,
+            live_object_ref: None,
+            authority_rank: default_authority_rank(),
+        }
+    }
 }
 
 /// Severity of a schema validation issue (`06-STEP05-06` §05.3, `04-STEP18` §18.2.2).
@@ -1282,8 +1360,8 @@ pub struct PublishDraftRequest {
     /// Human-readable summary of changes in this version.
     #[serde(default)]
     pub change_summary: String,
-    /// Allow publishing despite `BREAKING_CHANGE` warnings.
-    #[serde(default)]
+    /// Allow publishing despite `BREAKING_CHANGE` warnings or downstream asset impacts (`03-STEP43` §43.0).
+    #[serde(default, alias = "acknowledge_breaking")]
     pub force: bool,
     /// Delete runtime `xb_nodes` belonging to removed `main` node types when `force = true`.
     #[serde(default)]
@@ -1543,6 +1621,9 @@ pub struct MappingRunRecord {
     pub rows_rejected: i64,
     /// Up to 20 rejected row samples.
     pub reject_samples: Vec<MappingRejectSample>,
+    /// Count of attribute/metric writes skipped due to higher-authority source provenance (`03-STEP43` §43.0).
+    #[serde(default)]
+    pub skipped_lower_authority_fields: i64,
     /// Run status (`RUNNING`, `SUCCEEDED`, `FAILED`).
     pub status: MappingRunStatus,
     /// Optional terminal failure message.
@@ -2266,6 +2347,497 @@ pub struct SubgraphConsumptionResponse {
     /// Downstream consumption counters keyed by `NodeTypeSpec.name`.
     #[serde(default)]
     pub by_node_type: BTreeMap<String, NodeConsumptionCounts>,
+}
+
+/// Request payload for `POST /api/xblue/subgraphs/{slug}/impact-scan` (`03-STEP43` §43.0).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ImpactScanRequest {
+    /// Optional draft UUID to compare against current published head; defaults to latest active draft.
+    #[serde(default)]
+    pub draft_id: Option<Uuid>,
+}
+
+/// Single downstream platform asset impacted by a breaking schema diff (`03-STEP43` §43.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaImpactItem {
+    /// Asset category (`METRIC`, `SAVED_QUERY`, `DATA_API`, `FLOW`, `RULE`, `DASHBOARD`, `CHART`, `PUBLISHED_ENDPOINT`, `AGENT`).
+    pub asset_kind: String,
+    /// Asset UUID or stable slug.
+    pub asset_id: String,
+    /// Human-readable asset title/name.
+    pub asset_name: String,
+    /// Breaking schema symbol referenced (`NodeType`, `EdgeType`, or `TypeName.prop`).
+    pub broken_symbol: String,
+    /// Impact explanation.
+    pub reason: String,
+}
+
+/// Downstream cross-platform impact report returned by `POST /api/xblue/subgraphs/{slug}/impact-scan` (`03-STEP43` §43.0).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaImpactReport {
+    /// Target subgraph slug.
+    pub subgraph_slug: String,
+    /// Inspected draft UUID, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_id: Option<Uuid>,
+    /// Removed or narrowed symbols checked.
+    #[serde(default)]
+    pub removed_symbols: Vec<String>,
+    /// `true` when at least one downstream asset is broken.
+    pub has_breaking_impacts: bool,
+    /// Impacted downstream assets.
+    #[serde(default)]
+    pub impacted_assets: Vec<SchemaImpactItem>,
+}
+
+/// Mutation kind applied during an automated copy-on-write ablation experiment (`03-STEP43` §43.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AblationMutationKind {
+    /// Removes a derived or aggregation rule on `target_type` (`target_member` = `target_metric`).
+    DropRule,
+    /// Disconnects a dataset mapping (`target_type` = `mapping_name`).
+    DisconnectMapping,
+    /// Clears all nodes and incident edges of `target_type`.
+    ClearNodeType,
+}
+
+/// Single ablation experiment specification (`03-STEP43` §43.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AblationCaseSpec {
+    /// Case identifier.
+    pub case_name: String,
+    /// Ablation mutation operator.
+    pub mutation_kind: AblationMutationKind,
+    /// Target `NodeTypeSpec.name` or `MappingSpec.name`.
+    pub target_type: String,
+    /// Optional target metric/rule name when `mutation_kind == DROP_RULE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_member: Option<String>,
+    /// Metric name expected to change when this element is ablated.
+    pub expected_changed_metric: String,
+}
+
+/// Sealed holdout ground-truth assertion evaluated on the baseline run (`03-STEP43` §43.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HoldoutAssertionSpec {
+    /// Target `NodeTypeSpec.name`.
+    pub type_name: String,
+    /// Target `node_key`.
+    pub node_key: String,
+    /// Evaluated numeric metric name.
+    pub metric: String,
+    /// Threshold value defining a positive prediction (`metric >= threshold`).
+    pub threshold: f64,
+    /// Ground-truth positive/negative label.
+    pub expected_positive: bool,
+}
+
+/// Request payload for `POST /api/xblue/subgraphs/{slug}/ablation-verify` (`03-STEP43` §43.0).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AblationVerifyRequest {
+    /// Optional draft UUID (defaults to published schema of `slug`).
+    #[serde(default)]
+    pub draft_id: Option<Uuid>,
+    /// Ablation cases to execute.
+    #[serde(default)]
+    pub cases: Vec<AblationCaseSpec>,
+    /// Sealed holdout ground-truth assertions for 4-grid scoring.
+    #[serde(default)]
+    pub holdout_assertions: Vec<HoldoutAssertionSpec>,
+}
+
+/// Per-case diff outcome recorded in [`AblationRunRecord::diff_report`] (`03-STEP43` §43.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AblationCaseOutcome {
+    /// Case identifier.
+    pub case_name: String,
+    /// Number of nodes whose `expected_changed_metric` changed beyond `1e-9`.
+    pub changed_nodes: usize,
+    /// Maximum observed absolute metric difference (`|baseline - ablated|`).
+    pub max_abs_diff: f64,
+    /// `true` when `changed_nodes > 0` (proving the rule/mapping/type is causally active).
+    pub invariant_satisfied: bool,
+}
+
+/// Persisted `xb_ablation_runs` verification report (`03-STEP43` §43.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AblationRunRecord {
+    /// Run UUID.
+    pub id: Uuid,
+    /// Subgraph slug.
+    pub subgraph_slug: String,
+    /// Evaluated draft UUID, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_id: Option<Uuid>,
+    /// Overall verdict (`PASS`, `ABLATION_INVARIANT_VIOLATED`, `REPRODUCIBILITY_FAILED`, `HOLDOUT_FAILED`).
+    pub status: AblationRunStatus,
+    /// Holdout True Positives (`TP`).
+    pub true_positives: i32,
+    /// Holdout False Positives (`FP`).
+    pub false_positives: i32,
+    /// Holdout False Negatives (`FN`).
+    pub false_negatives: i32,
+    /// Holdout Abstentions (missing node or null metric).
+    pub abstentions: i32,
+    /// SHA-256 digest of canonical node/metric state from Run #1.
+    pub repro_hash_run1: String,
+    /// SHA-256 digest of canonical node/metric state from Run #2.
+    pub repro_hash_run2: String,
+    /// Per-case ablation causal diff outcomes.
+    #[serde(default)]
+    pub diff_report: Vec<AblationCaseOutcome>,
+    /// Creator user UUID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Fellegi-Sunter comparison comparator type for probabilistic entity resolution (`01-STEP47` §47.0).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErComparisonKind {
+    /// Exact equality check.
+    #[default]
+    Exact,
+    /// Jaro-Winkler string similarity.
+    JaroWinkler,
+    /// Levenshtein edit distance comparison.
+    Levenshtein,
+    /// Numeric absolute tolerance comparison.
+    NumericTolerance,
+}
+
+/// Column comparison rule supplied to `Splink` probabilistic entity resolution (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErComparisonRule {
+    /// Column or property key to compare across candidate pairs.
+    pub column: String,
+    /// Comparison function kind.
+    #[serde(default)]
+    pub kind: ErComparisonKind,
+    /// Optional similarity thresholds (e.g. `[0.92, 0.80]`).
+    #[serde(default)]
+    pub thresholds: Vec<f64>,
+}
+
+const fn default_er_auto_threshold() -> f64 {
+    0.95
+}
+
+const fn default_er_review_threshold() -> f64 {
+    0.65
+}
+
+const fn default_er_max_candidates() -> u32 {
+    5_000
+}
+
+const fn default_er_seed() -> u64 {
+    42
+}
+
+/// Request payload for `POST /api/xblue/er/runs` (`01-STEP47` & `04-STEP50`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErRunRequest {
+    /// Target `xBlueStudio` node type name.
+    pub target_type_name: String,
+    /// Deduplication or cross-dataset linking mode.
+    #[serde(default)]
+    pub mode: ErMode,
+    /// Source `DuckLake` dataset names (1 for `DEDUPE`, 2+ for `LINK`).
+    #[serde(default)]
+    pub source_datasets: Vec<String>,
+    /// SQL blocking predicates restricting candidate pair space.
+    #[serde(default)]
+    pub blocking_rules: Vec<String>,
+    /// Fellegi-Sunter attribute comparison specifications.
+    #[serde(default)]
+    pub comparisons: Vec<ErComparisonRule>,
+    /// Auto-merge probability threshold (`>= 0.95` default).
+    #[serde(default = "default_er_auto_threshold")]
+    pub auto_merge_threshold: f64,
+    /// Human review threshold (`>= 0.65` default).
+    #[serde(default = "default_er_review_threshold")]
+    pub review_threshold: f64,
+    /// Maximum candidate pairs emitted (default `5000`).
+    #[serde(default = "default_er_max_candidates")]
+    pub max_candidates: u32,
+    /// Deterministic EM seed (default `42`).
+    #[serde(default = "default_er_seed")]
+    pub random_seed: u64,
+}
+
+/// Sidecar request payload for `POST /er/link` (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidecarErLinkRequest {
+    /// Tenant identifier matching `X-AxPoint-Tenant`.
+    pub tenant_id: String,
+    /// Deduplication or linking mode.
+    #[serde(default)]
+    pub mode: ErMode,
+    /// Source `DuckLake` table names (`1` for `DEDUPE`, `2+` for `LINK`).
+    #[serde(default)]
+    pub lake_tables: Vec<String>,
+    /// Optional inline record rows for lightweight / unit invocations.
+    #[serde(default)]
+    pub inline_records: Vec<serde_json::Value>,
+    /// Unique record identifier column name (default `"id"`).
+    #[serde(default = "default_er_id_col")]
+    pub unique_id_column: String,
+    /// Blocking rules passed to `Splink`.
+    #[serde(default)]
+    pub blocking_rules: Vec<String>,
+    /// Comparison rules passed to `Splink`.
+    #[serde(default)]
+    pub comparisons: Vec<ErComparisonRule>,
+    /// Minimum posterior match probability to emit (`0.5..=1.0`, default `0.65`).
+    #[serde(default = "default_er_review_threshold")]
+    pub match_threshold: f64,
+    /// Auto-merge threshold used for summary counters (default `0.95`).
+    #[serde(default = "default_er_auto_threshold")]
+    pub auto_merge_threshold: f64,
+    /// Maximum candidate pairs returned (default `5000`).
+    #[serde(default = "default_er_max_candidates")]
+    pub max_candidates: u32,
+    /// Deterministic EM seed (default `42`).
+    #[serde(default = "default_er_seed")]
+    pub random_seed: u64,
+}
+
+fn default_er_id_col() -> String {
+    String::from("id")
+}
+
+/// Single probabilistic candidate pair emitted by Sidecar `POST /er/link` (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidecarErCandidate {
+    /// Left source dataset or table identifier.
+    pub left_source: String,
+    /// Left source record key.
+    pub left_key: String,
+    /// Right source dataset or table identifier.
+    pub right_source: String,
+    /// Right source record key.
+    pub right_key: String,
+    /// Fellegi-Sunter posterior match probability in `[0.0, 1.0]`.
+    pub match_probability: f64,
+    /// Log2 Bayes factor match weight.
+    pub match_weight: f64,
+    /// Connected-component cluster identifier.
+    pub cluster_id: String,
+    /// Per-column Bayes factor evidence waterfall map.
+    #[serde(default)]
+    pub bayes_breakdown: serde_json::Value,
+}
+
+/// Response payload from Sidecar `POST /er/link` (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidecarErLinkResponse {
+    /// Total candidate pairs evaluated after blocking.
+    pub pairs_evaluated: i64,
+    /// Emitted candidate pairs exceeding `match_threshold`.
+    pub candidates: Vec<SidecarErCandidate>,
+    /// Estimated Fellegi-Sunter `m`/`u` model parameters JSON.
+    #[serde(default)]
+    pub model_params_json: serde_json::Value,
+    /// Execution duration in milliseconds.
+    pub duration_ms: i32,
+}
+
+/// Persisted `xb_er_runs` row (`01-STEP47` §47.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErRunRecord {
+    /// Run UUID.
+    pub id: Uuid,
+    /// Owning subgraph slug (`"main"` default).
+    pub subgraph_slug: String,
+    /// Mode (`DEDUPE` or `LINK`).
+    pub mode: ErMode,
+    /// Lifecycle status (`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`).
+    pub status: String,
+    /// Serialized `ErRunRequest` specification JSON.
+    pub spec_json: serde_json::Value,
+    /// Summary statistics JSON (`pairs_evaluated`, `auto_merged`, `pending_review`).
+    pub summary_json: serde_json::Value,
+    /// Number of candidate pairs generated.
+    pub candidate_count: i32,
+    /// Creator user UUID.
+    pub created_by: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Persisted `xb_er_candidates` probabilistic entity resolution candidate (`01-STEP47` §47.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErCandidateRecord {
+    /// Candidate UUID.
+    pub id: Uuid,
+    /// Owning `xb_er_runs.id`.
+    pub run_id: Uuid,
+    /// Left source dataset/table name.
+    pub left_source: String,
+    /// Left record key.
+    pub left_key: String,
+    /// Right source dataset/table name.
+    pub right_source: String,
+    /// Right record key.
+    pub right_key: String,
+    /// Fellegi-Sunter match probability in `[0.0, 1.0]`.
+    pub match_probability: f64,
+    /// Bayes factor match weight.
+    pub match_weight: f64,
+    /// Connected-component cluster identifier.
+    pub cluster_id: String,
+    /// Per-column Bayes factor breakdown JSON.
+    pub bayes_breakdown: serde_json::Value,
+    /// Review decision state (`PENDING`, `MERGED`, `BRIDGED`, `REJECTED`).
+    pub decision: ErDecision,
+    /// Reviewing user UUID, if decided.
+    pub decided_by: Option<Uuid>,
+    /// Decision timestamp, if decided.
+    pub decided_at: Option<DateTime<Utc>>,
+}
+
+/// Request payload for `POST /api/xblue/er/candidates/{id}/decide` (`04-STEP50` §50.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecideErCandidateRequest {
+    /// Human review decision (`MERGED` or `REJECTED`).
+    pub decision: ErDecision,
+    /// Optional reviewer rationale note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Request payload for Sidecar `POST /ontology/export` (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OntologyExportRequest {
+    /// Subgraph slug (`"main"` default).
+    #[serde(default = "default_ontology_subgraph")]
+    pub subgraph_slug: String,
+    /// Export format (`LINKML_YAML`, `OWL_TURTLE`, `JSON_SCHEMA`, `SHACL`).
+    #[serde(default)]
+    pub format: OntologyExportFormat,
+    /// Source `xBlueStudio` `SchemaDoc` JSON to export.
+    pub schema_doc: SchemaDoc,
+}
+
+fn default_ontology_subgraph() -> String {
+    String::from("main")
+}
+
+/// Response payload for `GET /api/xblue/schema/export` and Sidecar `POST /ontology/export` (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OntologyExportResponse {
+    /// Exported format.
+    pub format: OntologyExportFormat,
+    /// MIME content type (`text/yaml`, `text/turtle`, `application/schema+json`).
+    pub content_type: String,
+    /// Serialized ontology artifact text.
+    pub content: String,
+    /// Exported class/node-type count.
+    pub class_count: usize,
+    /// Exported relationship/edge-type count.
+    pub relation_count: usize,
+}
+
+/// Request payload for `POST /api/xblue/schema/import` and Sidecar `POST /ontology/import` (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OntologyImportRequest {
+    /// Target subgraph slug (`"main"` default).
+    #[serde(default = "default_ontology_subgraph")]
+    pub subgraph_slug: String,
+    /// Source format (`LINKML_YAML` or `OWL_TURTLE`).
+    #[serde(default)]
+    pub format: OntologyExportFormat,
+    /// Raw `LinkML` YAML or OWL Turtle document text.
+    pub content: String,
+    /// Optional draft summary message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+/// Response payload from `POST /api/xblue/schema/import` and Sidecar `POST /ontology/import` (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OntologyImportResponse {
+    /// Created `PROPOSED` `xBlueStudio` draft UUID, when persisted by Core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_id: Option<Uuid>,
+    /// Parsed `xBlueStudio` `SchemaDoc` with all imported definitions tagged `maturity = PROPOSED`.
+    pub schema_doc: SchemaDoc,
+    /// Non-fatal conversion warnings.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// Predicate atom in a stratified Datalog inference rule (`04-STEP50` §50.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatalogAtom {
+    /// Relation / predicate identifier (e.g. `"CONTROLS"`, `"RISK_EXPOSED"`).
+    pub predicate: String,
+    /// Ordered variable or constant terms (e.g. `["?x", "?y"]` or `["?x", "\"CRITICAL\""]`).
+    pub terms: Vec<String>,
+    /// `true` when this body atom is stratified-negated (`not p(...)`).
+    #[serde(default)]
+    pub negated: bool,
+}
+
+/// Stratified Datalog rule (`head :- body[0], body[1], ...`) (`04-STEP50` §50.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatalogRuleSpec {
+    /// Stable rule name.
+    pub name: String,
+    /// Derived head atom.
+    pub head: DatalogAtom,
+    /// Conjunction of body atoms.
+    pub body: Vec<DatalogAtom>,
+}
+
+const fn default_datalog_max_iterations() -> u32 {
+    128
+}
+
+/// Request payload for `POST /api/xblue/rules/datalog/eval` (`04-STEP50` §50.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatalogEvalRequest {
+    /// Target subgraph slug (`"main"` default).
+    #[serde(default = "default_ontology_subgraph")]
+    pub subgraph_slug: String,
+    /// Stratified Datalog rules to evaluate to least fixpoint.
+    pub rules: Vec<DatalogRuleSpec>,
+    /// Optional base facts supplied directly (`predicate -> tuples`); merged with graph links when omitted.
+    #[serde(default)]
+    pub base_facts: BTreeMap<String, Vec<Vec<String>>>,
+    /// Target head predicate filter (returns all derived predicates when `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_predicate: Option<String>,
+    /// Maximum fixpoint iterations (`1..=512`, default `128`).
+    #[serde(default = "default_datalog_max_iterations")]
+    pub max_iterations: u32,
+}
+
+/// Response payload for `POST /api/xblue/rules/datalog/eval` (`04-STEP50` §50.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatalogEvalResponse {
+    /// Derived facts grouped by head predicate name.
+    pub derived_facts: BTreeMap<String, Vec<Vec<String>>>,
+    /// Number of strata evaluated.
+    pub strata_count: usize,
+    /// Total semi-naive fixpoint iterations executed.
+    pub iterations: u32,
+    /// Whether evaluation reached full fixpoint before `max_iterations`.
+    pub converged: bool,
 }
 
 #[cfg(test)]

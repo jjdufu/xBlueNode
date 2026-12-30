@@ -98,13 +98,13 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.duckdb/extensions
-          key: duckdb-ext-v2.0.0-linux-amd64
+          key: duckdb-ext-v2.0.0-icu-duckpgq-linux-amd64
       - name: Install DuckDB v2.0.0 Extensions
         run: |
-          if [ ! -f "$HOME/.duckdb/extensions/v2.0.0/linux_amd64/ducklake.duckdb_extension" ] && [ ! -f "$HOME/.duckdb/extensions/v2.0.0/linux_amd64_gcc4/ducklake.duckdb_extension" ]; then
+          if [ ! -f "$HOME/.duckdb/extensions/v2.0.0/linux_amd64/ducklake.duckdb_extension" ] || [ ! -f "$HOME/.duckdb/extensions/v2.0.0/linux_amd64/icu.duckdb_extension" ] || [ ! -f "$HOME/.duckdb/extensions/v2.0.0/linux_amd64/duckpgq.duckdb_extension" ]; then
             python3 -m venv /tmp/ddb-ext
-            /tmp/ddb-ext/bin/pip install --quiet "duckdb==2.0.*"
-            /tmp/ddb-ext/bin/python -c "import duckdb; con = duckdb.connect(); con.execute('INSTALL ducklake; INSTALL postgres; INSTALL mysql_scanner; INSTALL sqlite_scanner;')"
+            /tmp/ddb-ext/bin/pip install --quiet "duckdb==2.0.0"
+            /tmp/ddb-ext/bin/python -c "import duckdb; con = duckdb.connect(); con.execute('INSTALL ducklake; INSTALL postgres; INSTALL mysql_scanner; INSTALL sqlite_scanner; INSTALL icu; INSTALL duckpgq FROM community;')"
           fi
       - name: Install sqlx-cli
         run: |
@@ -179,7 +179,7 @@ jobs:
           pip install -e ".[dev]"
           pip install --no-deps "https://github.com/explosion/spacy-models/releases/download/zh_core_web_sm-3.8.0/zh_core_web_sm-3.8.0-py3-none-any.whl"
           npm --prefix charts ci --omit=dev
-          python -c "import duckdb; con = duckdb.connect(); con.execute('INSTALL ducklake; INSTALL postgres; INSTALL mysql_scanner; INSTALL sqlite_scanner;')"
+          python -c "import duckdb; con = duckdb.connect(); con.execute('INSTALL ducklake; INSTALL postgres; INSTALL mysql_scanner; INSTALL sqlite_scanner; INSTALL icu; INSTALL duckpgq FROM community;')"
       - name: Lint, Typecheck & Tests
         working-directory: axpoint-parser
         run: |

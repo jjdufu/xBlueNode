@@ -60,6 +60,7 @@ def _write_table_csv(
     table: ExportTable,
     *,
     tz_name: str,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> None:
     writer = csv.writer(stream, lineterminator="\n")
@@ -67,7 +68,7 @@ def _write_table_csv(
     num_cols = len(columns)
     writer.writerow([col.name for col in columns])
 
-    for raw_row in iter_table_rows(table, data_root=data_root):
+    for raw_row in iter_table_rows(table, tenant_id=tenant_id, data_root=data_root):
         writer.writerow(
             [
                 format_csv_cell(
@@ -136,6 +137,7 @@ def export(
     doc: ExportDocument,
     out_path: Path,
     *,
+    tenant_id: str = "default",
     data_root: Path | None = None,
 ) -> ExportResult:
     """Export `ExportDocument` to a single `.csv` file or multi-table `.zip` archive."""
@@ -148,7 +150,13 @@ def export(
         def _write_single(part_path: Path) -> None:
             with part_path.open("w", encoding=encoding, newline="") as fh:
                 if len(tables) == 1 and not kpis:
-                    _write_table_csv(fh, tables[0], tz_name=doc.timezone, data_root=data_root)
+                    _write_table_csv(
+                        fh,
+                        tables[0],
+                        tz_name=doc.timezone,
+                        tenant_id=tenant_id,
+                        data_root=data_root,
+                    )
                 elif kpis:
                     _write_kpi_overview_csv(fh, doc, kpis)
                 else:
@@ -187,6 +195,7 @@ def export(
                             txt_out,
                             table,
                             tz_name=doc.timezone,
+                            tenant_id=tenant_id,
                             data_root=data_root,
                         )
 

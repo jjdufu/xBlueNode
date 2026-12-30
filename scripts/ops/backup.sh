@@ -13,20 +13,42 @@ case "$KIND" in
 esac
 
 TS=$(date -u +%Y%m%dT%H%M%SZ)
-mkdir -p "$AXPOINT_BACKUP_DIR" "$AXPOINT_DATA_ROOT/lake" "$AXPOINT_DATA_ROOT/assets"
-DEST="$(cd "$AXPOINT_BACKUP_DIR" && pwd -P)/$TS"
+mkdir -p "$AXPOINT_BACKUP_DIR/snapshots"
+BACKUP_ROOT="$(cd "$AXPOINT_BACKUP_DIR" && pwd -P)"
+SNAPSHOTS_DIR="$BACKUP_ROOT/snapshots"
+DEST="$SNAPSHOTS_DIR/$TS"
 mkdir -p "$DEST/files/lake" "$DEST/files/assets"
 
-if [[ -n "$EXISTING_ID" ]]; then
-  ID="$EXISTING_ID"
-  psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -Atqc \
-    "UPDATE ax_backups SET status='RUNNING', location='$DEST', started_at=now() WHERE id='$ID'" >/dev/null
-else
-  ID=$(psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -Atqc \
-    "INSERT INTO ax_backups (backup_kind, status, location) VALUES ('$KIND','RUNNING','$DEST') RETURNING id")
-fi
+ID="$EXISTING_ID"
+mark_failed() {
+  if [[ -n "${ID:-}" ]]; then
+    psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -v id="$ID" <<'SQL' >/dev/null 2>&1 || true
+UPDATE ax_backups
+   SET status = 'FAILED',
+       finished_at = now(),
+       error_message = 'see logs'
+ WHERE id = :'id';
+SQL
+  fi
+}
+trap mark_failed ERR
 
-trap 'psql "$MIGRATION_DATABASE_URL" -c "UPDATE ax_backups SET status='"'"'FAILED'"'"', finished_at=now(), error_message='"'"'see logs'"'"' WHERE id='"'"'$ID'"'"'" >/dev/null 2>&1 || true' ERR
+if [[ -n "$EXISTING_ID" ]]; then
+  psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -Atq -v id="$ID" -v dest="$DEST" <<'SQL' >/dev/null
+UPDATE ax_backups
+   SET status = 'RUNNING',
+       location = :'dest',
+       started_at = now()
+ WHERE id = :'id';
+SQL
+else
+  ID=$(psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -Atq -v kind="$KIND" -v dest="$DEST" <<'SQL'
+INSERT INTO ax_backups (backup_kind, status, location)
+VALUES (:'kind', 'RUNNING', :'dest')
+RETURNING id;
+SQL
+)
+fi
 
 if [[ "$KIND" != "LAKE" ]]; then
   PG_SERVER_MAJOR=$(psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -Atqc "SELECT current_setting('server_version_num')::int / 10000")
@@ -46,23 +68,33 @@ fi
 if [[ "$KIND" != "DATABASE" ]]; then
   # 湖目录在数据库中（lake_catalog 模式），数据文件只追加：复制目录与数据文件即可得到一致快照
   LINK_ARGS=()
-  if [[ -d "$AXPOINT_BACKUP_DIR/latest/files/lake" ]]; then
-    LATEST_LAKE="$(cd "$AXPOINT_BACKUP_DIR/latest/files/lake" && pwd -P)"
+  if [[ -d "$BACKUP_ROOT/latest/files/lake" ]]; then
+    LATEST_LAKE="$(cd "$BACKUP_ROOT/latest/files/lake" && pwd -P)"
     LINK_ARGS=(--link-dest="$LATEST_LAKE")
   fi
-  rsync -a "${LINK_ARGS[@]}" "$AXPOINT_DATA_ROOT/lake/" "$DEST/files/lake/"
-  rsync -a "$AXPOINT_DATA_ROOT/assets/" "$DEST/files/assets/"
+  if [[ -d "$AXPOINT_DATA_ROOT/lake" ]]; then
+    rsync -a "${LINK_ARGS[@]:+${LINK_ARGS[@]}}" "$AXPOINT_DATA_ROOT/lake/" "$DEST/files/lake/"
+  fi
+  if [[ -d "$AXPOINT_DATA_ROOT/assets" ]]; then
+    rsync -a "$AXPOINT_DATA_ROOT/assets/" "$DEST/files/assets/"
+  fi
 fi
 
 (cd "$DEST" && find . -type f ! -name 'MANIFEST.sha256' -print0 | sort -z | xargs -0 -r sha256sum > MANIFEST.sha256)
 MIG=$(psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -Atqc "SELECT COALESCE(max(version), 0) FROM _sqlx_migrations")
-SIZE=$(du -sb "$DEST" | cut -f1)
+SIZE=$(find "$DEST" -type f -exec ls -ln {} + | awk '{sum += $5} END {printf "%.0f\n", sum + 0}')
 FILES=$(wc -l < "$DEST/MANIFEST.sha256" | awk '{print $1}')
 
-psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -Atqc \
-  "UPDATE ax_backups SET status='SUCCEEDED', finished_at=now(), size_bytes=$SIZE,
-     manifest=jsonb_build_object('migration', $MIG, 'files', $FILES) WHERE id='$ID'" >/dev/null
+psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -Atq -v id="$ID" -v size="$SIZE" -v mig="$MIG" -v files="$FILES" <<'SQL' >/dev/null
+UPDATE ax_backups
+   SET status = 'SUCCEEDED',
+       finished_at = now(),
+       size_bytes = :'size'::bigint,
+       manifest = jsonb_build_object('migration', :'mig'::bigint, 'files', :'files'::bigint)
+ WHERE id = :'id';
+SQL
+trap - ERR
 
-ln -sfn "$DEST" "$AXPOINT_BACKUP_DIR/latest"
-find "$AXPOINT_BACKUP_DIR" -maxdepth 1 -mindepth 1 -type d -mtime +"${AXPOINT_BACKUP_KEEP_DAYS:-14}" -exec rm -rf {} +
+ln -sfn "$DEST" "$BACKUP_ROOT/latest"
+find "$SNAPSHOTS_DIR" -maxdepth 1 -mindepth 1 -type d -mtime +"${AXPOINT_BACKUP_KEEP_DAYS:-14}" -exec rm -rf {} +
 echo "backup: $DEST"

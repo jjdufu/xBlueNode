@@ -136,7 +136,7 @@ export function InsertableEdge({
             {isDropTarget ? (
               <span
                 data-testid={`flow-edge-drop-badge-${edgeDef.from}-${edgeDef.to}`}
-                className="rounded-full border border-xblue bg-xblue px-2 py-0.5 text-[10px] font-medium text-white shadow-sm whitespace-nowrap"
+                className="rounded-full border border-primary bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground shadow-sm whitespace-nowrap"
               >
                 {data?.dropInsertLabel ?? "Drop to insert"}
               </span>
@@ -152,7 +152,7 @@ export function InsertableEdge({
                   className={cn(
                     "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-mono-tech shadow-xs transition-colors cursor-pointer whitespace-nowrap",
                     selected
-                      ? "border-xblue bg-xblue text-white"
+                      ? "border-primary bg-primary text-primary-foreground"
                       : whenExpr
                         ? "border-xblue/40 bg-xblue-soft text-xblue hover:border-xblue"
                         : "border-border bg-card/90 text-muted-foreground hover:text-foreground hover:border-xblue"
@@ -168,7 +168,6 @@ export function InsertableEdge({
                     type="button"
                     data-testid={`flow-edge-insert-btn-${edgeDef.from}-${edgeDef.to}`}
                     aria-label={data?.insertAriaLabel ?? "Insert operator"}
-                    title={data?.insertAriaLabel ?? "Insert operator"}
                     onClick={(e) => {
                       e.stopPropagation();
                       data?.onOpenInsertPopover(data.edgeIndex, {
@@ -178,14 +177,14 @@ export function InsertableEdge({
                         flowY: labelY,
                       });
                     }}
-                    className="group inline-flex h-6 w-6 items-center justify-center rounded-full cursor-pointer"
+                    className="group inline-flex h-6 w-6 items-center justify-center rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/50"
                   >
                     <span
                       className={cn(
                         "inline-flex items-center justify-center rounded-full transition-all duration-150",
                         hovered
-                          ? "h-5 w-5 bg-xblue text-white shadow-sm"
-                          : "h-1.5 w-1.5 bg-xblue/80 group-hover:h-5 group-hover:w-5 group-hover:bg-xblue group-hover:text-white"
+                          ? "h-5 w-5 bg-primary text-primary-foreground shadow-sm"
+                          : "h-1.5 w-1.5 bg-primary/80 group-hover:h-5 group-hover:w-5 group-hover:bg-primary group-hover:text-primary-foreground group-focus-visible:h-5 group-focus-visible:w-5 group-focus-visible:bg-primary group-focus-visible:text-primary-foreground"
                       )}
                     >
                       <Plus
@@ -193,7 +192,7 @@ export function InsertableEdge({
                           "h-3 w-3 transition-opacity duration-150",
                           hovered
                             ? "opacity-100"
-                            : "opacity-0 group-hover:opacity-100"
+                            : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
                         )}
                       />
                     </span>

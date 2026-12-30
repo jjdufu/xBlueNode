@@ -89,6 +89,8 @@ fn sample_node_type() -> NodeTypeSpec {
         semantic_layer_tier: None,
         domain_group: None,
         actions: Vec::new(),
+        state_machine: None,
+        authoritative_mappings: BTreeMap::new(),
     }
 }
 
@@ -608,6 +610,8 @@ fn build_node_type(
         semantic_layer_tier: None,
         domain_group: None,
         actions: Vec::new(),
+        state_machine: None,
+        authoritative_mappings: BTreeMap::new(),
     }
 }
 

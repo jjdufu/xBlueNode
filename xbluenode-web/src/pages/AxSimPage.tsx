@@ -1,16 +1,21 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
   Activity,
+  BarChart3,
+  Cpu,
   ExternalLink,
   GitBranch,
+  GitBranchPlus,
   GitCompare,
+  GitFork,
   Kanban,
   Layers,
   Play,
   Plus,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import {
@@ -26,16 +31,24 @@ import {
   type ScenarioRecord,
 } from "@/lib/api/axsim";
 import { axopsApi } from "@/lib/api/axops";
+import { axflowApi, type FlowRecord } from "@/lib/api/axflow";
 import { ActionList } from "@/components/axsim/ActionList";
+import { CausalDiscoveryModal } from "@/components/axsim/CausalDiscoveryModal";
+import { CausalRcaDrawer } from "@/components/axsim/CausalRcaDrawer";
 import { DecisionPanel } from "@/components/axsim/DecisionPanel";
+import { FmuCoSimPanel } from "@/components/axsim/FmuCoSimPanel";
 import { GoalDeadlineBanner } from "@/components/axsim/GoalDeadlineBanner";
 import { ImpactGraph } from "@/components/axsim/ImpactGraph";
 import { ImpactTable } from "@/components/axsim/ImpactTable";
+import { OptimizeSolverDrawer } from "@/components/axsim/OptimizeSolverDrawer";
 import { OverlayEditor } from "@/components/axsim/OverlayEditor";
 import { PanelReplayPanel } from "@/components/axsim/PanelReplayPanel";
+import { PartialMergeModal } from "@/components/axsim/PartialMergeModal";
 import { ReplayTimeline } from "@/components/axsim/ReplayTimeline";
 import { SandboxWizard } from "@/components/axsim/SandboxWizard";
 import { ScenarioCompare } from "@/components/axsim/ScenarioCompare";
+import { SchemaDriftBanner } from "@/components/axsim/SchemaDriftBanner";
+import { SensitivityTornadoPanel } from "@/components/axsim/SensitivityTornadoPanel";
 import { SimAsk } from "@/components/axsim/SimAsk";
 import {
   Badge,
@@ -57,6 +70,8 @@ type WorkbenchTab =
   | "topology"
   | "simulate"
   | "compare"
+  | "sensitivity"
+  | "fmu"
   | "decisions"
   | "replays";
 
@@ -82,6 +97,8 @@ function resolveSimTab(raw: string | null): WorkbenchTab {
   const val = (raw ?? "").trim().toLowerCase();
   if (val === "topology" || val === "overlay") return "topology";
   if (val === "compare" || val === "ask") return "compare";
+  if (val === "sensitivity" || val === "tornado") return "sensitivity";
+  if (val === "fmu" || val === "physics" || val === "co-sim") return "fmu";
   if (val === "decisions") return "decisions";
   if (val === "replays" || val === "replay" || val === "panel-replay") {
     return "replays";
@@ -103,6 +120,12 @@ export function AxSimPage() {
     () => sandboxParam ?? ""
   );
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [optimizeOpen, setOptimizeOpen] = useState(false);
+  const [discoveryOpen, setDiscoveryOpen] = useState(false);
+  const [rcaOpen, setRcaOpen] = useState(false);
+  const [partialMergeScenario, setPartialMergeScenario] =
+    useState<ScenarioRecord | null>(null);
+  const [partialMergeFlows, setPartialMergeFlows] = useState<FlowRecord[]>([]);
   const [activeTab, setActiveTab] = useState<WorkbenchTab>(() =>
     resolveSimTab(tabParam)
   );
@@ -151,6 +174,18 @@ export function AxSimPage() {
   );
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const sandboxesReqIdRef = useRef(0);
+  const detailsReqIdRef = useRef(0);
+  const detailsAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      detailsAbortRef.current?.abort();
+    };
+  }, []);
   const [trackedDecisions, setTrackedDecisions] = useState<
     TrackedSimDecision[]
   >([]);
@@ -158,6 +193,7 @@ export function AxSimPage() {
   const [createdWorkItemCode, setCreatedWorkItemCode] = useState<string | null>(
     null
   );
+  const [syncingDriftBase, setSyncingDriftBase] = useState(false);
 
   const formatScopeLabel = useCallback(
     (sb: AxSandboxRecord | null): string => {
@@ -246,69 +282,120 @@ export function AxSimPage() {
   };
 
   const loadSandboxes = useCallback(async () => {
+    const reqId = ++sandboxesReqIdRef.current;
     try {
       const raw = await axsimApi.listSandboxes();
+      if (!mountedRef.current || reqId !== sandboxesReqIdRef.current) return;
       const list = Array.isArray(raw) ? raw.map(normalizeSandbox) : [];
       setSandboxes(list);
       setSelectedSandboxId((prev) => {
         if (prev && list.some((s) => s.id === prev)) return prev;
         return list[0]?.id ?? "";
       });
-    } catch {
-      // Ignore offline/initial failure
+    } catch (err) {
+      if (!mountedRef.current || reqId !== sandboxesReqIdRef.current) return;
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tx("加载推演沙盘失败", "Failed to load sandboxes")
+      );
     }
-  }, []);
+  }, [tx]);
 
-  const loadSandboxDetails = useCallback(async (sandboxId: string) => {
-    if (!sandboxId) {
-      setGraphNodes([]);
-      setGraphLinks([]);
-      setOverlayHash("");
-      setScenarios([]);
-      setSelectedScenarioId("");
-      return;
-    }
+  const loadSandboxDetails = useCallback(
+    async (sandboxId: string) => {
+      detailsAbortRef.current?.abort();
+      const controller = new AbortController();
+      detailsAbortRef.current = controller;
+      const reqId = ++detailsReqIdRef.current;
 
-    setGraphLoading(true);
-    try {
-      const [graphRes, scenariosRes] = await Promise.all([
-        axsimApi.getSandboxGraph(sandboxId).catch(() => null),
-        axsimApi.listScenarios(sandboxId).catch(() => []),
-      ]);
+      if (!sandboxId) {
+        setGraphNodes([]);
+        setGraphLinks([]);
+        setOverlayHash("");
+        setScenarios([]);
+        setSelectedScenarioId("");
+        setGraphLoading(false);
+        return;
+      }
 
-      const safeNodes = Array.isArray(graphRes?.nodes) ? graphRes.nodes : [];
-      const safeLinks = Array.isArray(graphRes?.links) ? graphRes.links : [];
-      const safeHash =
-        typeof graphRes?.overlay_hash === "string"
-          ? graphRes.overlay_hash
-          : "";
-      setGraphNodes(safeNodes);
-      setGraphLinks(safeLinks);
-      setOverlayHash(safeHash);
-
-      const safeScenarios = Array.isArray(scenariosRes) ? scenariosRes : [];
-      setScenarios((prev) => {
-        const byId = new Map<string, ScenarioRecord>();
-        for (const s of prev) {
-          if (s.sandbox_id === sandboxId) {
-            byId.set(s.id, s);
-          }
+      setGraphLoading(true);
+      try {
+        const [graphRes, scenariosRes] = await Promise.allSettled([
+          axsimApi.getSandboxGraph(sandboxId),
+          axsimApi.listScenarios(sandboxId),
+        ]);
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          reqId !== detailsReqIdRef.current
+        ) {
+          return;
         }
-        for (const s of safeScenarios) {
-          if (!byId.has(s.id)) {
-            byId.set(s.id, s);
-          }
+
+        if (graphRes.status === "fulfilled") {
+          const safeNodes = Array.isArray(graphRes.value?.nodes)
+            ? graphRes.value.nodes
+            : [];
+          const safeLinks = Array.isArray(graphRes.value?.links)
+            ? graphRes.value.links
+            : [];
+          const safeHash =
+            typeof graphRes.value?.overlay_hash === "string"
+              ? graphRes.value.overlay_hash
+              : "";
+          setGraphNodes(safeNodes);
+          setGraphLinks(safeLinks);
+          setOverlayHash(safeHash);
+        } else {
+          setErrorMsg(
+            graphRes.reason instanceof Error
+              ? graphRes.reason.message
+              : tx("加载沙盘图谱失败", "Failed to load sandbox graph")
+          );
         }
-        return Array.from(byId.values());
-      });
-      setSelectedScenarioId((prev) => {
-        if (prev) return prev;
-        return safeScenarios[0]?.id ?? "";
-      });
-    } finally {
-      setGraphLoading(false);
-    }
-  }, []);
+
+        if (scenariosRes.status === "fulfilled") {
+          const safeScenarios = Array.isArray(scenariosRes.value)
+            ? scenariosRes.value
+            : [];
+          setScenarios((prev) => {
+            const byId = new Map<string, ScenarioRecord>();
+            for (const s of prev) {
+              if (s.sandbox_id === sandboxId) {
+                byId.set(s.id, s);
+              }
+            }
+            for (const s of safeScenarios) {
+              if (!byId.has(s.id)) {
+                byId.set(s.id, s);
+              }
+            }
+            return Array.from(byId.values());
+          });
+          setSelectedScenarioId((prev) => {
+            if (prev) return prev;
+            return safeScenarios[0]?.id ?? "";
+          });
+        } else {
+          setErrorMsg(
+            scenariosRes.reason instanceof Error
+              ? scenariosRes.reason.message
+              : tx("加载推演方案失败", "Failed to load scenarios")
+          );
+        }
+      } finally {
+        if (
+          mountedRef.current &&
+          !controller.signal.aborted &&
+          reqId === detailsReqIdRef.current
+        ) {
+          setGraphLoading(false);
+        }
+      }
+    },
+    [tx]
+  );
 
   useEffect(() => {
     void loadSandboxes();
@@ -335,27 +422,42 @@ export function AxSimPage() {
     [scenarios, selectedScenarioId]
   );
 
+  const activeScenarioId = activeScenario?.id ?? "";
+  const activeScenarioStatus = activeScenario?.status ?? "";
+
   // Poll running scenario until terminal state
   useEffect(() => {
     if (
-      !activeScenario ||
-      (activeScenario.status !== "PENDING" &&
-        activeScenario.status !== "RUNNING")
+      !activeScenarioId ||
+      (activeScenarioStatus !== "PENDING" && activeScenarioStatus !== "RUNNING")
     ) {
       return;
     }
     let cancelled = false;
+    let consecutiveErrors = 0;
+    const MAX_POLL_ERRORS = 5;
     const timer = window.setInterval(() => {
       void (async () => {
         try {
-          const latest = await axsimApi.getScenario(activeScenario.id);
+          const latest = await axsimApi.getScenario(activeScenarioId);
+          consecutiveErrors = 0;
           if (!cancelled && latest && latest.id) {
             setScenarios((prev) =>
               prev.map((s) => (s.id === latest.id ? latest : s))
             );
           }
-        } catch {
-          // keep polling
+        } catch (err) {
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= MAX_POLL_ERRORS) {
+            window.clearInterval(timer);
+            if (!cancelled) {
+              setErrorMsg(
+                err instanceof Error
+                  ? err.message
+                  : tx("推演状态轮询失败", "Scenario polling failed")
+              );
+            }
+          }
         }
       })();
     }, 1200);
@@ -363,7 +465,7 @@ export function AxSimPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeScenario]);
+  }, [activeScenarioId, activeScenarioStatus, tx]);
 
   const staleCount = useMemo(
     () => scenarios.filter((s) => s.is_stale).length,
@@ -458,6 +560,23 @@ export function AxSimPage() {
     ]);
   };
 
+  const handleDriftRefreshBase = async () => {
+    if (!activeSandbox || !canSimRun) return;
+    setSyncingDriftBase(true);
+    setErrorMsg(null);
+    try {
+      const res = await axsimApi.refreshBase(activeSandbox.id);
+      if (res.sandbox) {
+        handleSandboxUpdated(res.sandbox);
+      }
+      await handleOverlayChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingDriftBase(false);
+    }
+  };
+
   const handleScenarioCreated = (scenario: ScenarioRecord) => {
     setScenarios((prev) => {
       const exists = prev.some((s) => s.id === scenario.id);
@@ -507,6 +626,23 @@ export function AxSimPage() {
     setActiveTab("simulate");
   };
 
+  const handleOpenPartialMergeFromOptimize = async (
+    scenario: ScenarioRecord
+  ) => {
+    setOptimizeOpen(false);
+    setPartialMergeScenario(scenario);
+    if (partialMergeFlows.length === 0) {
+      try {
+        const res = await axflowApi.listFlows({ limit: 50 });
+        if (Array.isArray(res?.items)) {
+          setPartialMergeFlows(res.items);
+        }
+      } catch {
+        // Ignore if AxFlow unavailable
+      }
+    }
+  };
+
   const tabItems: readonly TabOption<WorkbenchTab>[] = [
     {
       key: "topology",
@@ -526,6 +662,18 @@ export function AxSimPage() {
       label: tx("对比与追问", "Compare & Copilot"),
       icon: <GitCompare className="h-3.5 w-3.5" />,
       testId: "axsim-tab-compare",
+    },
+    {
+      key: "sensitivity",
+      label: tx("敏感性", "Sensitivity"),
+      icon: <BarChart3 className="h-3.5 w-3.5" />,
+      testId: "axsim-tab-sensitivity",
+    },
+    {
+      key: "fmu",
+      label: tx("物理仿真", "Physics"),
+      icon: <Cpu className="h-3.5 w-3.5" />,
+      testId: "axsim-tab-fmu",
     },
     {
       key: "decisions",
@@ -550,6 +698,34 @@ export function AxSimPage() {
         }
         actions={
           <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setOptimizeOpen(true)}
+              disabled={!selectedSandboxId}
+              data-testid="axsim-open-optimize"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-xblue" />
+              {tx("自动寻优", "Optimize")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDiscoveryOpen(true)}
+              data-testid="axsim-open-discovery"
+            >
+              <GitBranchPlus className="h-3.5 w-3.5 text-xblue" />
+              {tx("因果发现", "Discover")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setRcaOpen(true)}
+              data-testid="axsim-open-rca"
+            >
+              <GitFork className="h-3.5 w-3.5 text-xblue" />
+              {tx("根因归因", "Root Cause")}
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -585,7 +761,7 @@ export function AxSimPage() {
           <Select
             value={selectedSandboxId}
             onChange={(e) => setSelectedSandboxId(e.target.value)}
-            className="min-w-[220px] font-medium"
+            className="w-full sm:w-auto sm:min-w-[220px] max-w-full font-medium"
             data-testid="sandbox-selector"
           >
             {sandboxes.length === 0 && (
@@ -643,9 +819,34 @@ export function AxSimPage() {
         onOverlayChanged={() => void handleOverlayChanged()}
       />
 
+      {activeSandbox?.schema_drifted && (
+        <SchemaDriftBanner
+          sandbox={activeSandbox}
+          canRefresh={canSimRun}
+          refreshing={syncingDriftBase}
+          onRefreshBase={() => void handleDriftRefreshBase()}
+        />
+      )}
+
       {errorMsg && (
-        <Card className="p-3 border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300">
-          {errorMsg}
+        <Card className="p-3 border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+          <span>{errorMsg}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setErrorMsg(null);
+                void loadSandboxes();
+                if (selectedSandboxId) {
+                  void loadSandboxDetails(selectedSandboxId);
+                }
+              }}
+            >
+              {tx("重试", "Retry")}
+            </Button>
+          </div>
         </Card>
       )}
 
@@ -687,6 +888,8 @@ export function AxSimPage() {
       {/* Tab Content */}
       {activeTab === "replays" ? (
         <PanelReplayPanel />
+      ) : activeTab === "fmu" ? (
+        <FmuCoSimPanel sandboxId={selectedSandboxId} />
       ) : !selectedSandboxId ? (
         <EmptyState
           title={tx("暂无推演沙盘", "No simulation sandboxes")}
@@ -946,11 +1149,20 @@ export function AxSimPage() {
             </div>
           )}
 
+          {activeTab === "sensitivity" && (
+            <SensitivityTornadoPanel
+              sandboxId={selectedSandboxId}
+              nodes={graphNodes}
+              actions={effectiveActions}
+            />
+          )}
+
           {activeTab === "decisions" && (
             <div className="space-y-4">
               <DecisionPanel
                 scenario={activeScenario}
                 nodes={graphNodes}
+                schemaDrifted={Boolean(activeSandbox?.schema_drifted)}
                 onDecisionTracked={handleDecisionTracked}
               />
 
@@ -1075,6 +1287,55 @@ export function AxSimPage() {
             </div>
           )}
         </>
+      )}
+
+      {/* Phase 7 Scientific Optimization, Causal Discovery & RCA Overlays */}
+      <OptimizeSolverDrawer
+        open={optimizeOpen}
+        onClose={() => setOptimizeOpen(false)}
+        sandboxId={selectedSandboxId}
+        nodes={graphNodes}
+        onScenarioCreated={(scenario) => {
+          handleScenarioCreated(scenario);
+          void loadSandboxDetails(selectedSandboxId);
+        }}
+        onOpenPartialMerge={(scenario) =>
+          void handleOpenPartialMergeFromOptimize(scenario)
+        }
+      />
+
+      <CausalDiscoveryModal
+        open={discoveryOpen}
+        onClose={() => setDiscoveryOpen(false)}
+      />
+
+      <CausalRcaDrawer
+        open={rcaOpen}
+        onClose={() => setRcaOpen(false)}
+        nodes={graphNodes}
+        links={graphLinks}
+      />
+
+      {partialMergeScenario && (
+        <PartialMergeModal
+          open={true}
+          onClose={() => setPartialMergeScenario(null)}
+          scenario={partialMergeScenario}
+          nodes={graphNodes}
+          flows={partialMergeFlows}
+          schemaDrifted={Boolean(activeSandbox?.schema_drifted)}
+          defaultTitle={tx(
+            `采纳寻优方案：${partialMergeScenario.name}`,
+            `Adopt Optimized Plan: ${partialMergeScenario.name}`
+          )}
+          defaultTolerance="0.05"
+          defaultFlowId=""
+          onCreated={(dec) => {
+            handleDecisionTracked(dec);
+            setPartialMergeScenario(null);
+            handleChangeTab("decisions");
+          }}
+        />
       )}
     </div>
   );

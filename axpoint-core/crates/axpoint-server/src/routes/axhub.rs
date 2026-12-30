@@ -10,12 +10,13 @@ use axpoint_domain::axhub::{
     CatalogSearchHit, ColumnMeta, Connection, ConnectionPreviewRequest, ConnectionStatus,
     ConnectionTestResult, ConnectorSpecDto, CreateConnectionRequest, CreateDatasetRequest,
     CreateGlossaryTermRequest, CreateQualityRuleRequest, CreateWebhookRequest,
-    CreateWebhookResponse, Dataset, DatasetListQuery, DiscoveredObject, EnqueueUploadResponse,
-    GlossaryTerm, LakePreviewRequest, LakeSnapshotInfo, LineageEdge, NewConnectionInput,
-    NewUploadInput, PaginatedList, PreviewResponse, QualityRule, SealedCredential,
-    SidecarConnectorRequest, SidecarPreviewRequest, SyncDatasetResponse, SyncJob,
-    UpdateColumnMetaRequest, UpdateConnectionInput, UpdateConnectionRequest, UpdateDatasetRequest,
-    UploadRecord, WebhookAuthScheme, WebhookConfig,
+    CreateWebhookResponse, Dataset, DatasetListQuery, DecomposePreviewRequest,
+    DecomposePreviewResponse, DiscoveredObject, GlossaryTerm, LakePreviewRequest, LakeSnapshotInfo,
+    LineageEdge, NewConnectionInput, PaginatedList, PreviewResponse, QualityRule, SealedCredential,
+    SidecarConnectorRequest, SidecarDecomposePreviewRequest, SidecarPreviewRequest,
+    SyncDatasetRequest, SyncDatasetResponse, SyncJob, UpdateColumnMetaRequest,
+    UpdateConnectionInput, UpdateConnectionRequest, UpdateDatasetRequest, WebhookAuthScheme,
+    WebhookConfig,
 };
 use axpoint_domain::enums::{ConnectorType, JobKind, Permission, SyncMode};
 use axpoint_domain::platform::NewJob;
@@ -24,7 +25,7 @@ use axpoint_domain::ports::{
 };
 use axpoint_security::{AuthPrincipal, CredentialKeyring};
 use axum::body::Bytes;
-use axum::extract::{Multipart, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -81,6 +82,7 @@ pub(crate) const fn secret_fields_for(connector_type: ConnectorType) -> &'static
         ConnectorType::FileUpload | ConnectorType::Sqlite | ConnectorType::Hbase => &[],
         ConnectorType::S3 => &["access_key_id", "secret_access_key"],
         ConnectorType::Sftp => &["password", "private_key"],
+        ConnectorType::Hdfs => &["token", "keytab_b64", "password"],
         ConnectorType::Postgres
         | ConnectorType::Mysql
         | ConnectorType::Mssql
@@ -94,6 +96,7 @@ pub(crate) const fn secret_fields_for(connector_type: ConnectorType) -> &'static
         | ConnectorType::Doris
         | ConnectorType::Starrocks => &["password"],
         ConnectorType::Hive => &["password", "keytab_b64"],
+        ConnectorType::Trino => &["password", "token"],
         ConnectorType::Mongodb
         | ConnectorType::Redis
         | ConnectorType::Cassandra
@@ -474,6 +477,10 @@ pub(crate) fn router() -> Router<AppState> {
         )
         .route("/axhub/datasets/{id}/preview", get(preview_dataset_handler))
         .route(
+            "/axhub/datasets/{id}/decompose-preview",
+            post(decompose_dataset_preview_handler),
+        )
+        .route(
             "/axhub/datasets/{id}/snapshots",
             get(list_snapshots_handler),
         )
@@ -491,9 +498,7 @@ pub(crate) fn router() -> Router<AppState> {
             delete(delete_quality_rule_handler),
         )
         .route("/axhub/datasets/{id}/lineage", get(get_lineage_handler))
-        .route("/axhub/uploads", post(upload_file_handler))
-        .route("/axhub/uploads/preview", post(preview_upload_handler))
-        .route("/axhub/uploads/{id}", get(get_upload_handler))
+        .merge(super::axhub_uploads::router())
         .route(
             "/axhub/webhooks",
             get(list_webhooks_handler).post(create_webhook_handler),
@@ -826,10 +831,14 @@ async fn create_dataset_handler(
     ApiJson(req): ApiJson<CreateDatasetRequest>,
 ) -> Result<Json<Dataset>, HttpError> {
     principal.require(Permission::DataSync)?;
-    if matches!(req.sync_mode, SyncMode::Upsert | SyncMode::LogCdc) && req.primary_key.is_empty() {
+    if matches!(
+        req.sync_mode,
+        SyncMode::Upsert | SyncMode::LogCdc | SyncMode::SnapshotPkDiff
+    ) && req.primary_key.is_empty()
+    {
         return Err(HttpError(AppError::bad(
             "INVALID_ARGUMENT",
-            "UPSERT or LOG_CDC sync_mode requires non-empty primary_key",
+            "UPSERT, LOG_CDC, or SNAPSHOT_PK_DIFF sync_mode requires non-empty primary_key",
         )));
     }
     if let Some(ref cron_expr) = req.schedule_cron {
@@ -916,8 +925,30 @@ async fn sync_dataset_handler(
     State(state): State<AppState>,
     principal: AuthPrincipal,
     ApiPath(id): ApiPath<Uuid>,
+    body: Bytes,
 ) -> Result<(StatusCode, Json<SyncDatasetResponse>), HttpError> {
     principal.require(Permission::DataSync)?;
+    let req: SyncDatasetRequest = if body.is_empty() || body.iter().all(u8::is_ascii_whitespace) {
+        SyncDatasetRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|err| AppError::bad("INVALID_ARGUMENT", format!("invalid sync body: {err}")))?
+    };
+
+    if req.full_refresh {
+        state
+            .store
+            .set_dataset_cursor(&principal.tenant_id, id, None)
+            .await?;
+    } else if let Some(ref custom_cursor) = req.reset_cursor {
+        let trimmed = custom_cursor.trim();
+        let next_cursor = (!trimmed.is_empty()).then_some(trimmed);
+        state
+            .store
+            .set_dataset_cursor(&principal.tenant_id, id, next_cursor)
+            .await?;
+    }
+
     let res = state
         .store
         .enqueue_sync_job(&principal.tenant_id, id)
@@ -949,6 +980,40 @@ async fn list_sync_jobs_handler(
         .list_sync_jobs(&principal.tenant_id, id, limit, query.cursor.as_deref())
         .await?;
     Ok(Json(list))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DatasetPreviewMode {
+    SqlWithPolicy,
+    SidecarLake,
+    Denied,
+}
+
+fn decide_dataset_preview_mode(
+    policy: &axpoint_domain::guard::PolicyContext,
+    dataset_id: Uuid,
+    snapshot_id: Option<i64>,
+) -> DatasetPreviewMode {
+    let id_str = dataset_id.to_string();
+    if policy.denied_datasets.contains(&id_str) {
+        return DatasetPreviewMode::Denied;
+    }
+    if policy.bypass_row_policies {
+        return DatasetPreviewMode::SidecarLake;
+    }
+    if snapshot_id.is_some() {
+        let row_policy_restricted = policy
+            .datasets
+            .get(&id_str)
+            .is_none_or(|spec| spec.duckdb_row_filter.is_some());
+        if row_policy_restricted {
+            DatasetPreviewMode::Denied
+        } else {
+            DatasetPreviewMode::SidecarLake
+        }
+    } else {
+        DatasetPreviewMode::SqlWithPolicy
+    }
 }
 
 async fn preview_dataset_handler(
@@ -991,6 +1056,11 @@ async fn preview_dataset_handler(
     )
     .await?;
 
+    let preview_mode = decide_dataset_preview_mode(&policy, id, query.snapshot_id);
+    if preview_mode == DatasetPreviewMode::Denied {
+        return Err(HttpError(AppError::Forbidden("POLICY_DENIED")));
+    }
+
     if ds.last_snapshot_id.is_none() && ds.row_count == 0 {
         return Ok(Json(PreviewResponse {
             columns: ds.schema_json,
@@ -998,7 +1068,7 @@ async fn preview_dataset_handler(
         }));
     }
 
-    if query.snapshot_id.is_none() && !policy.bypass_row_policies {
+    if preview_mode == DatasetPreviewMode::SqlWithPolicy {
         let (session, _) =
             crate::routes::analytics::acquire_tenant_session(&state, &principal.tenant_id, false)
                 .await?;
@@ -1045,6 +1115,7 @@ async fn preview_dataset_handler(
 
 async fn list_snapshots_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     principal: AuthPrincipal,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<Vec<LakeSnapshotInfo>>, HttpError> {
@@ -1054,6 +1125,17 @@ async fn list_snapshots_handler(
         .get_dataset(&principal.tenant_id, id)
         .await?
         .ok_or(AppError::NotFound("DATASET_NOT_FOUND"))?;
+    let client_ip = crate::routes::auth::extract_client_ip(&headers);
+    let _ = axpoint_server::policy::authorize_resource_for_store(
+        &state.store,
+        &state.cedar,
+        &principal,
+        Permission::DataRead,
+        axpoint_domain::guard::GrantResourceKind::Dataset,
+        &id.to_string(),
+        &client_ip,
+    )
+    .await?;
     let snaps = state
         .sidecar
         .list_snapshots(&principal.tenant_id, &ds.lake_table)
@@ -1155,246 +1237,6 @@ async fn get_lineage_handler(
         .get_dataset_lineage(&principal.tenant_id, id, depth)
         .await?;
     Ok(Json(serde_json::json!({ "edges": edges })))
-}
-
-fn parse_bool_field(raw: &str, default_val: bool) -> bool {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" => true,
-        "false" | "0" | "no" => false,
-        _ => default_val,
-    }
-}
-
-struct ParsedMultipartUpload {
-    file_name: String,
-    raw_bytes: Vec<u8>,
-    to_knowledge: bool,
-    to_datasets: bool,
-    dataset_prefix: Option<String>,
-    options: BTreeMap<String, String>,
-}
-
-async fn read_upload_multipart(
-    mut multipart: Multipart,
-) -> Result<ParsedMultipartUpload, HttpError> {
-    let mut file_name = String::from("upload.bin");
-    let mut file_bytes: Option<Vec<u8>> = None;
-    let mut to_knowledge = true;
-    let mut to_datasets = true;
-    let mut dataset_prefix: Option<String> = None;
-    let mut options: BTreeMap<String, String> = BTreeMap::new();
-
-    while let Some(field) = multipart.next_field().await.map_err(|err| {
-        HttpError(AppError::bad(
-            "INVALID_ARGUMENT",
-            format!("multipart error: {err}"),
-        ))
-    })? {
-        let name = field.name().unwrap_or_default().to_owned();
-        if name == "tenant_id" {
-            return Err(HttpError(AppError::bad(
-                "INVALID_ARGUMENT",
-                "tenant_id parameter is forbidden",
-            )));
-        }
-        if name == "file" {
-            if let Some(orig) = field.file_name() {
-                let clean_name = orig.rsplit(['/', '\\']).next().unwrap_or(orig).trim();
-                if !clean_name.is_empty() {
-                    file_name = clean_name.to_owned();
-                }
-            }
-            let bytes = field.bytes().await.map_err(|err| {
-                HttpError(AppError::bad(
-                    "INVALID_ARGUMENT",
-                    format!("read file failed: {err}"),
-                ))
-            })?;
-            file_bytes = Some(bytes.to_vec());
-            continue;
-        }
-        let text_val = field.text().await.map_err(|err| {
-            HttpError(AppError::bad(
-                "INVALID_ARGUMENT",
-                format!("invalid field '{name}': {err}"),
-            ))
-        })?;
-        match name.as_str() {
-            "to_knowledge" => to_knowledge = parse_bool_field(&text_val, true),
-            "to_datasets" => to_datasets = parse_bool_field(&text_val, true),
-            "dataset_prefix" => {
-                let trimmed = text_val.trim();
-                if !trimmed.is_empty() {
-                    dataset_prefix = Some(sanitize_dataset_prefix(trimmed));
-                }
-            }
-            "log_format" | "json_explode" | "ocr" | "record_tag" | "split_by"
-            | "parse_nested_json"
-                if !text_val.trim().is_empty() =>
-            {
-                options.insert(name, text_val.trim().to_owned());
-            }
-            _ => {}
-        }
-    }
-
-    let raw_bytes = file_bytes
-        .ok_or_else(|| HttpError(AppError::bad("INVALID_ARGUMENT", "missing 'file' field")))?;
-    if raw_bytes.is_empty() {
-        return Err(HttpError(AppError::bad(
-            "INVALID_ARGUMENT",
-            "uploaded file cannot be empty",
-        )));
-    }
-
-    Ok(ParsedMultipartUpload {
-        file_name,
-        raw_bytes,
-        to_knowledge,
-        to_datasets,
-        dataset_prefix,
-        options,
-    })
-}
-
-async fn upload_file_handler(
-    State(state): State<AppState>,
-    principal: AuthPrincipal,
-    multipart: Multipart,
-) -> Result<(StatusCode, Json<EnqueueUploadResponse>), HttpError> {
-    principal.require(Permission::DataSync)?;
-    let ParsedMultipartUpload {
-        file_name,
-        raw_bytes,
-        to_knowledge,
-        to_datasets,
-        dataset_prefix,
-        options,
-    } = read_upload_multipart(multipart).await?;
-
-    let sha256 = hex::encode(Sha256::digest(&raw_bytes));
-    if let Some(existing) = state
-        .store
-        .find_committed_upload_by_sha(&principal.tenant_id, &sha256)
-        .await?
-    {
-        return Ok((
-            StatusCode::OK,
-            Json(EnqueueUploadResponse {
-                upload_id: existing.id,
-                job_id: None,
-                deduplicated: true,
-            }),
-        ));
-    }
-
-    let upload_id = Uuid::new_v4();
-    let upload_dir = state
-        .data_root
-        .join("tenants")
-        .join(&principal.tenant_id)
-        .join("uploads")
-        .join(upload_id.to_string());
-    tokio::fs::create_dir_all(&upload_dir)
-        .await
-        .map_err(|err| {
-            HttpError(AppError::Config(format!(
-                "failed to create upload directory: {err}"
-            )))
-        })?;
-    let blob_path = upload_dir.join(&sha256);
-    tokio::fs::write(&blob_path, &raw_bytes)
-        .await
-        .map_err(|err| HttpError(AppError::Config(format!("failed to persist upload: {err}"))))?;
-
-    let size_bytes = i64::try_from(raw_bytes.len()).unwrap_or(i64::MAX);
-    state
-        .store
-        .create_upload(
-            &principal.tenant_id,
-            NewUploadInput {
-                id: upload_id,
-                created_by: Some(principal.user_id),
-                filename: file_name.clone(),
-                sha256: sha256.clone(),
-                size_bytes,
-            },
-        )
-        .await?;
-
-    let prefix = dataset_prefix.unwrap_or_else(|| sanitize_dataset_prefix(&file_name));
-    let job_id = state
-        .store
-        .enqueue(
-            &principal.tenant_id,
-            NewJob::new(
-                JobKind::ParseFile,
-                serde_json::json!({
-                    "upload_id": upload_id,
-                    "filename": file_name,
-                    "sha256": sha256,
-                    "to_knowledge": to_knowledge,
-                    "to_datasets": to_datasets,
-                    "dataset_prefix": prefix,
-                    "options": options,
-                    "owner_user_id": principal.user_id,
-                }),
-            )
-            .with_idempotency_key(format!("upload:{upload_id}")),
-        )
-        .await?;
-
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(EnqueueUploadResponse {
-            upload_id,
-            job_id: Some(job_id),
-            deduplicated: false,
-        }),
-    ))
-}
-
-async fn preview_upload_handler(
-    State(state): State<AppState>,
-    principal: AuthPrincipal,
-    multipart: Multipart,
-) -> Result<Json<axpoint_domain::axhub::UnifiedParseResponse>, HttpError> {
-    principal.require(Permission::DataSync)?;
-    let ParsedMultipartUpload {
-        file_name,
-        raw_bytes,
-        options,
-        ..
-    } = read_upload_multipart(multipart).await?;
-    let timezone = state
-        .store
-        .get_tenant_timezone(&principal.tenant_id)
-        .await?;
-    let parsed = state
-        .sidecar
-        .parse_preview(
-            &principal.tenant_id,
-            &timezone,
-            &file_name,
-            raw_bytes,
-            &options,
-        )
-        .await?;
-    Ok(Json(parsed))
-}
-
-async fn get_upload_handler(
-    State(state): State<AppState>,
-    principal: AuthPrincipal,
-    ApiPath(id): ApiPath<Uuid>,
-) -> Result<Json<UploadRecord>, HttpError> {
-    principal.require(Permission::DataRead)?;
-    let rec = state
-        .store
-        .get_upload(&principal.tenant_id, id)
-        .await?
-        .ok_or(AppError::NotFound("UPLOAD_NOT_FOUND"))?;
-    Ok(Json(rec))
 }
 
 async fn list_webhooks_handler(
@@ -1620,6 +1462,51 @@ async fn list_glossary_handler(
     }))
 }
 
+async fn decompose_dataset_preview_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(id): ApiPath<Uuid>,
+    body: Bytes,
+) -> Result<Json<DecomposePreviewResponse>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let req: DecomposePreviewRequest =
+        if body.is_empty() || body.iter().all(u8::is_ascii_whitespace) {
+            DecomposePreviewRequest::default()
+        } else {
+            serde_json::from_slice(&body).map_err(|err| {
+                AppError::bad("INVALID_ARGUMENT", format!("invalid decompose body: {err}"))
+            })?
+        };
+    if !(10..=20_000).contains(&req.sample_rows) {
+        return Err(HttpError(AppError::bad(
+            "LIMIT_OUT_OF_RANGE",
+            "sample_rows must be in 10..=20000",
+        )));
+    }
+    if !(0.5..=1.0).contains(&req.purity_threshold) || !req.purity_threshold.is_finite() {
+        return Err(HttpError(AppError::bad(
+            "INVALID_ARGUMENT",
+            "purity_threshold must be in [0.5, 1.0]",
+        )));
+    }
+    let ds = state
+        .store
+        .get_dataset(&principal.tenant_id, id)
+        .await?
+        .ok_or(AppError::NotFound("DATASET_NOT_FOUND"))?;
+    let sidecar_req = SidecarDecomposePreviewRequest {
+        tenant_id: principal.tenant_id.clone(),
+        lake_table: ds.lake_table,
+        sample_rows: req.sample_rows,
+        purity_threshold: req.purity_threshold,
+    };
+    let resp = state
+        .sidecar
+        .decompose_lake_preview(&principal.tenant_id, &sidecar_req)
+        .await?;
+    Ok(Json(resp))
+}
+
 async fn create_glossary_handler(
     State(state): State<AppState>,
     principal: AuthPrincipal,
@@ -1647,4 +1534,92 @@ async fn delete_glossary_handler(
         return Err(HttpError(AppError::NotFound("GLOSSARY_TERM_NOT_FOUND")));
     }
     Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axpoint_domain::guard::{DatasetPolicySpec, PolicyContext};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn snapshot_preview_blocks_row_policy_bypass_and_fails_closed() {
+        let ds_id = Uuid::new_v4();
+        let mut datasets = BTreeMap::new();
+        datasets.insert(
+            ds_id.to_string(),
+            DatasetPolicySpec {
+                duckdb_row_filter: Some(String::from("region = 'EAST'")),
+                column_masks: BTreeMap::new(),
+            },
+        );
+        let restricted_ctx = PolicyContext {
+            bypass_row_policies: false,
+            reveal_pii_authorized: false,
+            datasets,
+            node_types: BTreeMap::new(),
+            denied_datasets: BTreeSet::new(),
+        };
+
+        assert_eq!(
+            decide_dataset_preview_mode(&restricted_ctx, ds_id, None),
+            DatasetPreviewMode::SqlWithPolicy
+        );
+        assert_eq!(
+            decide_dataset_preview_mode(&restricted_ctx, ds_id, Some(42)),
+            DatasetPreviewMode::Denied
+        );
+
+        let missing_ds_id = Uuid::new_v4();
+        assert_eq!(
+            decide_dataset_preview_mode(&restricted_ctx, missing_ds_id, Some(42)),
+            DatasetPreviewMode::Denied
+        );
+
+        let mut unrestricted_map = BTreeMap::new();
+        unrestricted_map.insert(
+            ds_id.to_string(),
+            DatasetPolicySpec {
+                duckdb_row_filter: None,
+                column_masks: BTreeMap::new(),
+            },
+        );
+        let unrestricted_ctx = PolicyContext {
+            bypass_row_policies: false,
+            reveal_pii_authorized: false,
+            datasets: unrestricted_map,
+            node_types: BTreeMap::new(),
+            denied_datasets: BTreeSet::new(),
+        };
+        assert_eq!(
+            decide_dataset_preview_mode(&unrestricted_ctx, ds_id, Some(42)),
+            DatasetPreviewMode::SidecarLake
+        );
+
+        let admin_ctx = PolicyContext {
+            bypass_row_policies: true,
+            reveal_pii_authorized: false,
+            datasets: BTreeMap::new(),
+            node_types: BTreeMap::new(),
+            denied_datasets: BTreeSet::new(),
+        };
+        assert_eq!(
+            decide_dataset_preview_mode(&admin_ctx, ds_id, Some(42)),
+            DatasetPreviewMode::SidecarLake
+        );
+
+        let mut denied_set = BTreeSet::new();
+        denied_set.insert(ds_id.to_string());
+        let denied_ctx = PolicyContext {
+            bypass_row_policies: true,
+            reveal_pii_authorized: false,
+            datasets: BTreeMap::new(),
+            node_types: BTreeMap::new(),
+            denied_datasets: denied_set,
+        };
+        assert_eq!(
+            decide_dataset_preview_mode(&denied_ctx, ds_id, Some(42)),
+            DatasetPreviewMode::Denied
+        );
+    }
 }

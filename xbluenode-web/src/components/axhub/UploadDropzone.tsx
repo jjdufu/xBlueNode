@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
 import {
+  Cpu,
   Database,
   Eye,
   FileText,
@@ -10,6 +12,8 @@ import {
   Upload,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { translateV7StudioGraphEnum } from "@/i18n/v7StudioGraph";
+import type { ParserEngine } from "@/lib/api/enums";
 import {
   axhubApi,
   type UnifiedParsePreviewResponse,
@@ -33,14 +37,57 @@ export interface UploadDropzoneProps {
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+const CHUNKED_UPLOAD_THRESHOLD_BYTES = 16 * 1024 * 1024;
+const DEFAULT_UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024;
+const LARGE_PREVIEW_SLICE_BYTES = 2 * 1024 * 1024;
+
+const PARSER_ENGINE_OPTIONS: readonly ParserEngine[] = [
+  "AUTO",
+  "PYMUPDF",
+  "MINERU",
+  "DOCLING",
+];
+
+function isStructuredTableFilename(name: string): boolean {
+  const lower = name.toLowerCase();
+  return [
+    ".csv",
+    ".tsv",
+    ".json",
+    ".jsonl",
+    ".ndjson",
+    ".parquet",
+    ".pq",
+  ].some((ext) => lower.endsWith(ext));
+}
+
+function isLineOrientedTextFilename(name: string): boolean {
+  const lower = name.toLowerCase();
+  return [".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".log", ".txt"].some(
+    (ext) => lower.endsWith(ext)
+  );
+}
+
+interface UploadProgressState {
+  filename: string;
+  uploadedBytes: number;
+  totalBytes: number;
+  currentPart: number;
+  totalParts: number;
+  phase: "uploading" | "assembling";
 }
 
 export function UploadDropzone({
   onCommitted,
   onSelectDatasetId,
 }: UploadDropzoneProps) {
-  const { tx, fmtNum, fmtTime } = useI18n();
+  const { locale, tx, tEnum, fmtNum, fmtTime } = useI18n();
   const { can } = usePrincipal();
   const canSync = can("DATA_SYNC");
 
@@ -49,45 +96,65 @@ export function UploadDropzone({
   const dragDepthRef = useRef(0);
 
   const [dragging, setDragging] = useState(false);
-  const [toKnowledge, setToKnowledge] = useState(true);
+  const [toKnowledge, setToKnowledge] = useState(false);
   const [toDatasets, setToDatasets] = useState(true);
   const [datasetPrefix, setDatasetPrefix] = useState("");
   const [splitBy, setSplitBy] = useState("");
   const [parseNestedJson, setParseNestedJson] = useState(true);
   const [jsonExplode, setJsonExplode] = useState(true);
   const [ocrEnabled, setOcrEnabled] = useState(false);
+  const [parserEngine, setParserEngine] = useState<ParserEngine>("AUTO");
   const [logFormat, setLogFormat] = useState("");
   const [customLogRegex, setCustomLogRegex] = useState("");
 
   const [uploads, setUploads] = useState<UploadRecord[]>([]);
   const [dedupFlags, setDedupFlags] = useState<Record<string, boolean>>({});
+  const [engineByUploadId, setEngineByUploadId] = useState<
+    Record<string, ParserEngine>
+  >({});
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] =
+    useState<UploadProgressState | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [previewFile, setPreviewFile] = useState<File | null>(null);
   const [previewResult, setPreviewResult] =
     useState<UnifiedParsePreviewResponse | null>(null);
+  const [previewMarkdownRaw, setPreviewMarkdownRaw] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const buildUploadForm = (file: File): FormData => {
+  const collectParseOptions = (): Record<string, string> => {
+    const opts: Record<string, string> = {
+      json_explode: jsonExplode ? "AUTO" : "NONE",
+      ocr: ocrEnabled ? "FORCE" : "OFF",
+      parse_nested_json: parseNestedJson ? "AUTO" : "OFF",
+      parser_engine: parserEngine,
+    };
+    if (splitBy.trim()) {
+      opts.split_by = splitBy.trim();
+    }
+    if (logFormat === "custom_regex") {
+      if (customLogRegex.trim()) {
+        opts.log_format = `regex:${customLogRegex.trim()}`;
+      }
+    } else if (logFormat) {
+      opts.log_format = logFormat;
+    }
+    return opts;
+  };
+
+  const buildUploadForm = (file: File, effectiveToKnowledge?: boolean): FormData => {
     const form = new FormData();
     form.append("file", file);
-    form.append("to_knowledge", String(toKnowledge));
+    const useKnowledge =
+      effectiveToKnowledge !== undefined ? effectiveToKnowledge : toKnowledge;
+    form.append("to_knowledge", String(useKnowledge));
     form.append("to_datasets", String(toDatasets));
     if (datasetPrefix.trim()) {
       form.append("dataset_prefix", datasetPrefix.trim());
     }
-    form.append("json_explode", jsonExplode ? "AUTO" : "NONE");
-    form.append("ocr", ocrEnabled ? "FORCE" : "OFF");
-    if (splitBy.trim()) {
-      form.append("split_by", splitBy.trim());
-    }
-    form.append("parse_nested_json", parseNestedJson ? "AUTO" : "OFF");
-    if (logFormat === "custom_regex") {
-      if (customLogRegex.trim()) {
-        form.append("log_format", `regex:${customLogRegex.trim()}`);
-      }
-    } else if (logFormat) {
-      form.append("log_format", logFormat);
+    const opts = collectParseOptions();
+    for (const [k, v] of Object.entries(opts)) {
+      form.append(k, v);
     }
     return form;
   };
@@ -98,7 +165,26 @@ export function UploadDropzone({
     setErrorMsg(null);
     setPreviewFile(file);
     try {
-      const form = buildUploadForm(file);
+      let targetFile = file;
+      if (
+        file.size > LARGE_PREVIEW_SLICE_BYTES &&
+        isLineOrientedTextFilename(file.name)
+      ) {
+        const headBuf = await file
+          .slice(0, LARGE_PREVIEW_SLICE_BYTES)
+          .arrayBuffer();
+        const bytes = new Uint8Array(headBuf);
+        let cut = bytes.length;
+        for (let i = bytes.length - 1; i >= 0; i -= 1) {
+          if (bytes[i] === 10) {
+            cut = i;
+            break;
+          }
+        }
+        const safeSlice = cut > 0 ? bytes.subarray(0, cut) : bytes;
+        targetFile = new File([safeSlice], file.name, { type: file.type });
+      }
+      const form = buildUploadForm(targetFile, false);
       const res = await axhubApi.previewUpload(form);
       setPreviewResult(res);
     } catch (err) {
@@ -109,22 +195,95 @@ export function UploadDropzone({
     }
   };
 
+  const uploadSingleFileChunked = async (file: File) => {
+    const useKnowledge =
+      toKnowledge &&
+      !(isStructuredTableFilename(file.name) && file.size >= 50 * 1024 * 1024);
+    const init = await axhubApi.initChunkedUpload({
+      filename: file.name,
+      total_size_bytes: file.size,
+      chunk_size_bytes: DEFAULT_UPLOAD_CHUNK_BYTES,
+      to_knowledge: useKnowledge,
+      to_datasets: toDatasets,
+      dataset_prefix: datasetPrefix.trim() || undefined,
+      options: collectParseOptions(),
+    });
+    const chunkSize = init.chunk_size_bytes || DEFAULT_UPLOAD_CHUNK_BYTES;
+    const totalParts = Math.max(1, Math.ceil(file.size / chunkSize));
+    let uploadedBytes = 0;
+
+    try {
+      for (let partNo = 1; partNo <= totalParts; partNo += 1) {
+        const start = (partNo - 1) * chunkSize;
+        const end = Math.min(file.size, start + chunkSize);
+        const blob = file.slice(start, end);
+        setUploadProgress({
+          filename: file.name,
+          uploadedBytes,
+          totalBytes: file.size,
+          currentPart: partNo,
+          totalParts,
+          phase: "uploading",
+        });
+
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            await axhubApi.uploadChunkPart(init.session_id, partNo, blob);
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (lastErr) {
+          throw lastErr;
+        }
+        uploadedBytes = end;
+        setUploadProgress({
+          filename: file.name,
+          uploadedBytes,
+          totalBytes: file.size,
+          currentPart: partNo,
+          totalParts,
+          phase: partNo === totalParts ? "assembling" : "uploading",
+        });
+      }
+
+      return await axhubApi.completeChunkedUpload(init.session_id, totalParts);
+    } catch (err) {
+      await axhubApi.abortChunkedUpload(init.session_id).catch(() => undefined);
+      throw err;
+    }
+  };
+
   const handleFiles = async (fileList: FileList | File[]) => {
     if (!canSync) return;
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
     setUploading(true);
+    setUploadProgress(null);
     setErrorMsg(null);
 
     try {
       for (const file of files) {
-        const form = buildUploadForm(file);
-
-        const enqueued = await axhubApi.uploadFile(form);
+        const enqueued =
+          file.size > CHUNKED_UPLOAD_THRESHOLD_BYTES
+            ? await uploadSingleFileChunked(file)
+            : await axhubApi.uploadFile(
+                buildUploadForm(
+                  file,
+                  toKnowledge || !isStructuredTableFilename(file.name)
+                )
+              );
         if (enqueued.deduplicated) {
           setDedupFlags((prev) => ({ ...prev, [enqueued.upload_id]: true }));
         }
+        setEngineByUploadId((prev) => ({
+          ...prev,
+          [enqueued.upload_id]: parserEngine,
+        }));
 
         const initialRecord = await axhubApi.getUpload(enqueued.upload_id);
         setUploads((prev) => {
@@ -140,22 +299,33 @@ export function UploadDropzone({
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
-  useEffect(() => {
-    const activeIds = uploads
-      .filter((u) => u.status === "PENDING" || u.status === "PARSED")
-      .map((u) => u.id);
+  const onCommittedRef = useRef(onCommitted);
+  onCommittedRef.current = onCommitted;
 
-    if (activeIds.length === 0) {
+  const activePollKey = uploads
+    .filter((u) => u.status === "PENDING" || u.status === "PARSED")
+    .map((u) => u.id)
+    .sort()
+    .join(",");
+
+  useEffect(() => {
+    if (!activePollKey) {
       return;
     }
 
+    const activeIds = activePollKey.split(",");
     let cancelled = false;
+    let consecutiveErrors = 0;
+    const MAX_POLL_ERRORS = 5;
+
     const timer = window.setInterval(() => {
       void (async () => {
         let newlyCommitted = false;
+        let lastErr: unknown = null;
         const updatedMap = new Map<string, UploadRecord>();
 
         for (const id of activeIds) {
@@ -165,19 +335,33 @@ export function UploadDropzone({
             if (latest.status === "COMMITTED") {
               newlyCommitted = true;
             }
-          } catch {
-            // Keep polling until terminal state
+          } catch (err) {
+            lastErr = err;
           }
         }
 
-        if (cancelled || updatedMap.size === 0) return;
+        if (cancelled) return;
 
+        if (updatedMap.size === 0) {
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= MAX_POLL_ERRORS) {
+            window.clearInterval(timer);
+            setErrorMsg(
+              lastErr instanceof Error
+                ? lastErr.message
+                : tx("上传状态轮询失败", "Upload status polling failed")
+            );
+          }
+          return;
+        }
+
+        consecutiveErrors = 0;
         setUploads((prev) =>
           prev.map((item) => updatedMap.get(item.id) ?? item)
         );
 
-        if (newlyCommitted && onCommitted) {
-          await onCommitted();
+        if (newlyCommitted && onCommittedRef.current) {
+          await onCommittedRef.current();
         }
       })();
     }, 1200);
@@ -186,7 +370,7 @@ export function UploadDropzone({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [uploads, onCommitted]);
+  }, [activePollKey, tx]);
 
   const refreshSingle = async (id: string) => {
     try {
@@ -218,7 +402,7 @@ export function UploadDropzone({
           {tx("双轨文件解析入湖", "Dual-Track File Ingestion")}
         </h2>
         <Badge variant="outline">
-          CSV · XLSX · DOCX · PDF · JSON · LOG
+          CSV · XLSX · DOCX · PDF · JSON · PARQUET · LOG
         </Badge>
       </div>
 
@@ -239,7 +423,27 @@ export function UploadDropzone({
       )}
 
       {/* Upload Options */}
-      <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs items-start">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 text-xs items-start">
+        <div className="space-y-1">
+          <label className="text-muted-foreground block">
+            {tx("解析模式", "Parser Mode")}
+          </label>
+          <Select
+            value={parserEngine}
+            disabled={!canSync}
+            onChange={(e) => setParserEngine(e.target.value as ParserEngine)}
+            className="w-full"
+            aria-label={tx("解析模式", "Parser Mode")}
+            data-testid="axhub-parser-engine-select"
+          >
+            {PARSER_ENGINE_OPTIONS.map((engine) => (
+              <option key={engine} value={engine}>
+                {translateV7StudioGraphEnum(engine, locale)}
+              </option>
+            ))}
+          </Select>
+        </div>
+
         <div className="space-y-1">
           <label className="text-muted-foreground block">
             {tx("数据集前缀", "Dataset Prefix")}
@@ -436,9 +640,17 @@ export function UploadDropzone({
                 {fmtNum(previewResult.tables.length, 0)}{" "}
                 {tx("张数据表", "Tables")}
               </Badge>
-              {previewResult.engine && (
-                <Badge variant="outline">{previewResult.engine}</Badge>
-              )}
+              <Badge
+                variant="outline"
+                className="gap-1 font-mono-tech"
+                data-testid="axhub-parser-engine-badge"
+              >
+                <Cpu className="h-3 w-3 text-xblue" />
+                {translateV7StudioGraphEnum(
+                  previewResult.engine || parserEngine,
+                  locale
+                )}
+              </Badge>
               {previewFile && (
                 <span className="font-mono-tech text-[11px] text-muted-foreground">
                   {formatBytes(previewFile.size)}
@@ -517,6 +729,36 @@ export function UploadDropzone({
               );
             })}
           </div>
+          {previewResult.markdown && previewResult.markdown.trim().length > 0 && (
+            <div
+              className="rounded-md border border-border bg-background p-2.5 space-y-1.5"
+              data-testid="axhub-markdown-preview"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-1.5">
+                <span className="font-semibold text-[11px] text-foreground">
+                  {tx("公式与表格还原预览", "Formula & Table Preview")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMarkdownRaw((v) => !v)}
+                  className="text-[11px] text-xblue hover:underline cursor-pointer"
+                >
+                  {previewMarkdownRaw
+                    ? tx("排版视图", "Rendered")
+                    : tx("源码视图", "Markdown")}
+                </button>
+              </div>
+              {previewMarkdownRaw ? (
+                <pre className="max-h-52 overflow-auto font-mono-tech text-[11px] leading-relaxed whitespace-pre-wrap text-foreground/90">
+                  {previewResult.markdown}
+                </pre>
+              ) : (
+                <div className="max-h-52 overflow-auto prose prose-xs dark:prose-invert max-w-none text-xs leading-relaxed [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-border [&_th]:bg-muted/30 [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1">
+                  <ReactMarkdown>{previewResult.markdown}</ReactMarkdown>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -594,10 +836,48 @@ export function UploadDropzone({
         </div>
         <div className="text-[11px] text-muted-foreground mt-1">
           {tx(
-            "支持单文件 ≤ 50MB · SHA-256 哈希自动幂等去重",
-            "Max 50MB per file · Automatic SHA-256 deduplication"
+            "支持 10GB+ 超大 CSV/JSON/Parquet 自动分片流式上传 · SHA-256 自动去重",
+            "Supports 10GB+ CSV/JSON/Parquet via automatic chunked streaming · SHA-256 dedup"
           )}
         </div>
+        {uploadProgress && (
+          <div
+            className="mt-3 max-w-md mx-auto space-y-1 text-left"
+            data-testid="upload-chunk-progress"
+          >
+            <div className="flex items-center justify-between text-[11px] font-mono-tech">
+              <span className="truncate max-w-[60%]">
+                {uploadProgress.filename}
+              </span>
+              <span>
+                {uploadProgress.phase === "assembling"
+                  ? tx("服务端合片校验中…", "Assembling on server…")
+                  : `${Math.round(
+                      (uploadProgress.uploadedBytes /
+                        Math.max(1, uploadProgress.totalBytes)) *
+                        100
+                    )}% · ${formatBytes(uploadProgress.uploadedBytes)} / ${formatBytes(
+                      uploadProgress.totalBytes
+                    )} (${uploadProgress.currentPart}/${uploadProgress.totalParts})`}
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className="h-full bg-xblue transition-all duration-150"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round(
+                      (uploadProgress.uploadedBytes /
+                        Math.max(1, uploadProgress.totalBytes)) *
+                        100
+                    )
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Upload Records */}
@@ -630,12 +910,20 @@ export function UploadDropzone({
                       {tx("幂等复用", "Deduplicated")}
                     </Badge>
                   )}
+                  {engineByUploadId[rec.id] && (
+                    <Badge variant="neutral" className="font-mono-tech">
+                      {translateV7StudioGraphEnum(
+                        engineByUploadId[rec.id],
+                        locale
+                      )}
+                    </Badge>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
                   {renderUploadStatus(rec)}
                   {rec.error_code && (
-                    <Badge variant="danger">{rec.error_code}</Badge>
+                    <Badge variant="danger">{tEnum(rec.error_code)}</Badge>
                   )}
                   <span className="font-mono-tech text-[11px] text-muted-foreground">
                     {fmtTime(rec.created_at, true)}

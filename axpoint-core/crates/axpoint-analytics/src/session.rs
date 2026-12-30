@@ -288,7 +288,15 @@ impl LiveConnectionSpec {
             }
             if matches!(
                 conn.connector_type,
-                ConnectorType::Postgres | ConnectorType::Mysql | ConnectorType::Sqlite
+                ConnectorType::Postgres
+                    | ConnectorType::Kingbase
+                    | ConnectorType::Opengauss
+                    | ConnectorType::Mysql
+                    | ConnectorType::Doris
+                    | ConnectorType::Starrocks
+                    | ConnectorType::Tidb
+                    | ConnectorType::Oceanbase
+                    | ConnectorType::Sqlite
             ) {
                 out.push(Self {
                     id: conn.id,
@@ -301,6 +309,90 @@ impl LiveConnectionSpec {
         }
         out
     }
+
+    /// Resolves the default physical schema name inside an attached `live_<name>` `DuckDB` catalog.
+    #[must_use]
+    pub fn default_schema_name(&self) -> String {
+        if let Some(explicit) = self
+            .config
+            .get("schema")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return String::from(explicit);
+        }
+        match self.connector_type {
+            ConnectorType::Postgres | ConnectorType::Kingbase | ConnectorType::Opengauss => {
+                String::from("public")
+            }
+            ConnectorType::Mysql
+            | ConnectorType::Doris
+            | ConnectorType::Starrocks
+            | ConnectorType::Tidb
+            | ConnectorType::Oceanbase => self
+                .config
+                .get("database")
+                .or_else(|| self.config.get("db"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| String::from("main"), String::from),
+            _ => String::from("main"),
+        }
+    }
+}
+
+/// Safely attempts to load the pre-installed `duckpgq` community extension and activate its
+/// `SQL/PGQ` grammar on `conn` without ever downloading extensions at runtime (`03-STEP49` §49.0).
+///
+/// Returns `true` when `duckpgq` is installed and active; returns `false` cleanly otherwise.
+#[must_use]
+pub fn try_enable_duckpgq(conn: &duckdb::Connection) -> bool {
+    if conn
+        .execute_batch("SET autoinstall_known_extensions = false;")
+        .is_err()
+    {
+        return false;
+    }
+    match conn.execute_batch("LOAD duckpgq; SET active_grammar_extensions = ['duckpgq'];") {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::debug!(
+                error = %err,
+                "duckpgq extension unavailable in DuckDB session; falling back to CTE compiler"
+            );
+            false
+        }
+    }
+}
+
+/// Probes whether the pre-installed `duckpgq` community extension is available in-process
+/// without downloading extensions at runtime (`03-STEP49` §49.0).
+#[must_use]
+pub fn probe_duckpgq_available() -> bool {
+    duckdb::Connection::open_in_memory().is_ok_and(|conn| try_enable_duckpgq(&conn))
+}
+
+/// Controlled execution request for a materialized `DuckPGQ` `GRAPH_TABLE` query (`03-STEP49` §49.0).
+#[derive(Debug, Clone)]
+pub struct DuckpgqBatchExec<'a> {
+    /// Setup SQL statements (`CREATE OR REPLACE TEMP TABLE ...`, `CREATE OR REPLACE PROPERTY GRAPH ...`).
+    pub setup_sqls: Vec<String>,
+    /// Final `GRAPH_TABLE (...)` query returning Arrow batches.
+    pub query_sql: String,
+    /// Cleanup SQL statements (`DROP PROPERTY GRAPH IF EXISTS ...`, `DROP TABLE IF EXISTS ...`).
+    pub cleanup_sqls: Vec<String>,
+    /// Query timeout budget in milliseconds.
+    pub timeout_ms: Option<u64>,
+    /// Tenant catalog for column PII metadata.
+    pub catalog: &'a TenantCatalog,
+    /// Guarded fallback metadata used for column lineage and PII serialization.
+    pub guarded: &'a GuardedSql,
+    /// Whether unmasked PII was requested.
+    pub reveal_pii: bool,
+    /// Whether caller is authorized to reveal raw PII.
+    pub has_pii_raw_read: bool,
 }
 
 /// Hardened per-tenant in-memory `DuckDB` session (`05-STEP04` §04.2).
@@ -311,6 +403,7 @@ pub struct TenantDb {
     tenant_id: String,
     built_at: Instant,
     attached_live: HashSet<String>,
+    duckpgq_available: bool,
     catalog: StdRwLock<TenantCatalog>,
 }
 
@@ -336,8 +429,24 @@ impl TenantDb {
     pub fn build(
         tenant_id: &str,
         cfg: &AnalyticsConfig,
+        catalog: TenantCatalog,
+        live_sources: &[LiveConnectionSpec],
+    ) -> Result<Self, AppError> {
+        Self::build_with_mask_keys(tenant_id, cfg, catalog, live_sources, None)
+    }
+
+    /// Synchronously builds and locks down a hardened in-memory `DuckDB` instance with an
+    /// optional preloaded [`MaskKeyRing`] (`None` falls back to `MaskKeyRing::from_env()`).
+    ///
+    /// # Errors
+    /// Returns [`AppError::BadRequest`] if `tenant_id` is invalid, or [`AppError::Config`] /
+    /// [`AppError::Database`] if `DuckDB`, `DuckLake`, `MaskKeyRing::from_env`, or platform `PostgreSQL` attachment fails.
+    pub fn build_with_mask_keys(
+        tenant_id: &str,
+        cfg: &AnalyticsConfig,
         mut catalog: TenantCatalog,
         live_sources: &[LiveConnectionSpec],
+        mask_keys: Option<&MaskKeyRing>,
     ) -> Result<Self, AppError> {
         validate_tenant_ident(tenant_id)?;
         catalog.tenant_id = String::from(tenant_id);
@@ -346,6 +455,9 @@ impl TenantDb {
             .map_err(|err| AppError::Config(format!("duckdb open_in_memory failed: {err}")))?;
         conn.execute_batch("SET autoinstall_known_extensions = false;")
             .map_err(|err| AppError::Config(format!("duckdb disable autoinstall failed: {err}")))?;
+        if let Err(err) = conn.execute_batch("LOAD icu;") {
+            tracing::debug!(error = %err, "optional DuckDB icu extension not preloaded");
+        }
 
         let mut allowed_dirs = BTreeSet::new();
         attach_ducklake(&conn, cfg, &mut allowed_dirs)?;
@@ -370,7 +482,8 @@ impl TenantDb {
             catalog.insert_live_connection(live_name);
         }
 
-        register_mask_udfs(&conn, tenant_id, None)?;
+        register_mask_udfs(&conn, tenant_id, mask_keys)?;
+        let duckpgq_available = try_enable_duckpgq(&conn);
         lock_duckdb_security(&conn, cfg, &allowed_dirs)?;
 
         let interrupt_handle = conn.interrupt_handle();
@@ -381,6 +494,7 @@ impl TenantDb {
             tenant_id: String::from(tenant_id),
             built_at: Instant::now(),
             attached_live,
+            duckpgq_available,
             catalog: StdRwLock::new(catalog),
         })
     }
@@ -396,13 +510,26 @@ impl TenantDb {
         catalog: TenantCatalog,
         live_sources: Vec<LiveConnectionSpec>,
     ) -> Result<Arc<Self>, AppError> {
+        Self::build_async_with_mask_keys(tenant_id, cfg, catalog, live_sources, None).await
+    }
+
+    /// Builds a [`TenantDb`] on the blocking threadpool using an optional preloaded [`MaskKeyRing`].
+    ///
+    /// # Errors
+    /// Propagates any error from [`TenantDb::build_with_mask_keys`] or blocking task join failure.
+    pub async fn build_async_with_mask_keys(
+        tenant_id: &str,
+        cfg: AnalyticsConfig,
+        catalog: TenantCatalog,
+        live_sources: Vec<LiveConnectionSpec>,
+        mask_keys: Option<Arc<MaskKeyRing>>,
+    ) -> Result<Arc<Self>, AppError> {
         let tid = String::from(tenant_id);
-        let built =
-            tokio::task::spawn_blocking(move || Self::build(&tid, &cfg, catalog, &live_sources))
-                .await
-                .map_err(|err| {
-                    AppError::Database(format!("duckdb session build join failed: {err}"))
-                })??;
+        let built = tokio::task::spawn_blocking(move || {
+            Self::build_with_mask_keys(&tid, &cfg, catalog, &live_sources, mask_keys.as_deref())
+        })
+        .await
+        .map_err(|err| AppError::Database(format!("duckdb session build join failed: {err}")))??;
         Ok(Arc::new(built))
     }
 
@@ -415,6 +542,7 @@ impl TenantDb {
     pub fn from_connection(tenant_id: &str, conn: duckdb::Connection) -> Result<Self, AppError> {
         validate_tenant_ident(tenant_id)?;
         register_mask_udfs(&conn, tenant_id, None)?;
+        let duckpgq_available = try_enable_duckpgq(&conn);
         let interrupt_handle = conn.interrupt_handle();
         Ok(Self {
             conn: Arc::new(StdMutex::new(conn)),
@@ -423,8 +551,15 @@ impl TenantDb {
             tenant_id: String::from(tenant_id),
             built_at: Instant::now(),
             attached_live: HashSet::new(),
+            duckpgq_available,
             catalog: StdRwLock::new(TenantCatalog::new(tenant_id)),
         })
+    }
+
+    /// Returns `true` when the `duckpgq` community extension is loaded on this session.
+    #[must_use]
+    pub const fn duckpgq_available(&self) -> bool {
+        self.duckpgq_available
     }
 
     /// Returns the owning `tenant_id`.
@@ -558,6 +693,54 @@ impl TenantDb {
                 has_pii_raw_read,
                 catalog,
                 guarded,
+            },
+        )
+    }
+
+    /// Executes a `DuckPGQ` temp-table setup, `GRAPH_TABLE` query, and cleanup under `exec_gate`.
+    ///
+    /// # Errors
+    /// Returns `PERMISSION_DENIED`, `QUERY_TIMEOUT` (`504`), `SQL_REJECTED`, or `Database`.
+    pub async fn execute_duckpgq_statements(
+        &self,
+        exec: DuckpgqBatchExec<'_>,
+    ) -> Result<SerializedQueryOutput, AppError> {
+        if exec.reveal_pii && !exec.has_pii_raw_read {
+            return Err(AppError::Forbidden("PERMISSION_DENIED"));
+        }
+        let started = Instant::now();
+        let budget = resolve_timeout_duration(exec.timeout_ms);
+
+        let _gate = tokio::time::timeout(budget, self.exec_gate.lock())
+            .await
+            .map_err(|_| AppError::Timeout("QUERY_TIMEOUT"))?;
+
+        let remaining = budget.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(AppError::Timeout("QUERY_TIMEOUT"));
+        }
+
+        let (schema, batches) = self
+            .run_duckpgq_arrow_with_timeout(
+                exec.setup_sqls,
+                exec.query_sql.clone(),
+                exec.cleanup_sqls,
+                remaining,
+            )
+            .await?;
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        batches_to_query_result(
+            &schema,
+            &batches,
+            ResultSerializeOptions {
+                effective_max_rows: exec.guarded.effective_max_rows,
+                sql: exec.query_sql,
+                duration_ms,
+                reveal_pii: exec.reveal_pii,
+                has_pii_raw_read: exec.has_pii_raw_read,
+                catalog: exec.catalog,
+                guarded: exec.guarded,
             },
         )
     }
@@ -805,12 +988,129 @@ impl TenantDb {
             ))),
         }
     }
+
+    async fn run_duckpgq_arrow_with_timeout(
+        &self,
+        setup_sqls: Vec<String>,
+        query_sql: String,
+        cleanup_sqls: Vec<String>,
+        timeout: Duration,
+    ) -> Result<(arrow::datatypes::SchemaRef, Vec<RecordBatch>), AppError> {
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+        let ih = Arc::clone(&self.interrupt_handle);
+        let flag = Arc::clone(&timed_out);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = tokio::time::sleep(timeout) => {
+                    flag.store(true, Ordering::SeqCst);
+                    ih.interrupt();
+                }
+                _ = cancel_rx => {}
+            }
+        });
+
+        let conn_arc = Arc::clone(&self.conn);
+        let blocking_res = tokio::task::spawn_blocking(move || {
+            let conn_guard = match conn_arc.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            run_duckpgq_on_conn(&conn_guard, &setup_sqls, &query_sql, &cleanup_sqls)
+        })
+        .await;
+
+        let _watchdog_stopped = cancel_tx.send(());
+
+        match blocking_res {
+            Ok(Ok(pair)) => {
+                if timed_out.load(Ordering::SeqCst) {
+                    return Err(AppError::Timeout("QUERY_TIMEOUT"));
+                }
+                Ok(pair)
+            }
+            Ok(Err(err)) => {
+                if timed_out.load(Ordering::SeqCst) {
+                    Err(AppError::Timeout("QUERY_TIMEOUT"))
+                } else {
+                    Err(err)
+                }
+            }
+            Err(join_err) => Err(AppError::Database(format!(
+                "duckpgq blocking query task failed: {join_err}"
+            ))),
+        }
+    }
+}
+
+/// Runs `DuckPGQ` setup statements, `GRAPH_TABLE` query, and best-effort cleanup on `conn`.
+///
+/// # Errors
+/// Returns `QUERY_TIMEOUT`, `SQL_REJECTED`, or `Database` if setup or query fails.
+pub fn run_duckpgq_on_conn(
+    conn: &duckdb::Connection,
+    setup_sqls: &[String],
+    query_sql: &str,
+    cleanup_sqls: &[String],
+) -> Result<(arrow::datatypes::SchemaRef, Vec<RecordBatch>), AppError> {
+    let mut setup_err: Option<AppError> = None;
+    for stmt_sql in setup_sqls {
+        if let Err(err) = conn.execute_batch(stmt_sql) {
+            let msg = err.to_string();
+            setup_err = Some(if is_interrupt_error(&msg) {
+                AppError::Timeout("QUERY_TIMEOUT")
+            } else {
+                map_duckdb_exec_error(&msg)
+            });
+            break;
+        }
+    }
+
+    let query_res = if let Some(err) = setup_err {
+        Err(err)
+    } else {
+        match conn.prepare(query_sql) {
+            Ok(mut stmt) => match stmt.query_arrow([]) {
+                Ok(arrow_stream) => {
+                    let schema = arrow_stream.get_schema();
+                    let batches: Vec<RecordBatch> = arrow_stream.collect();
+                    Ok((schema, batches))
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    Err(if is_interrupt_error(&msg) {
+                        AppError::Timeout("QUERY_TIMEOUT")
+                    } else {
+                        map_duckdb_exec_error(&msg)
+                    })
+                }
+            },
+            Err(err) => {
+                let msg = err.to_string();
+                Err(if is_interrupt_error(&msg) {
+                    AppError::Timeout("QUERY_TIMEOUT")
+                } else {
+                    map_duckdb_exec_error(&msg)
+                })
+            }
+        }
+    };
+
+    for clean_sql in cleanup_sqls {
+        if let Err(err) = conn.execute_batch(clean_sql) {
+            tracing::debug!(error = %err, "cleanup temp DuckPGQ object failed");
+        }
+    }
+
+    query_res
 }
 
 /// LRU cache of per-tenant hardened [`TenantDb`] instances (`05-STEP04` §04.2).
 pub struct SessionPool {
     inner: AsyncMutex<LruCache<String, Arc<TenantDb>>>,
     cfg: AnalyticsConfig,
+    mask_keys: Option<Arc<MaskKeyRing>>,
 }
 
 /// Type alias for [`SessionPool`] used by higher-level `AxAnalytics` consumers.
@@ -844,7 +1144,15 @@ impl SessionPool {
         Self {
             inner: AsyncMutex::new(LruCache::new(cap)),
             cfg,
+            mask_keys: None,
         }
+    }
+
+    /// Injects the startup [`MaskKeyRing`] used when registering per-tenant `DuckDB` masking UDFs.
+    #[must_use]
+    pub fn with_mask_keys(mut self, mask_keys: Arc<MaskKeyRing>) -> Self {
+        self.mask_keys = Some(mask_keys);
+        self
     }
 
     /// Returns the pool's [`AnalyticsConfig`].
@@ -881,9 +1189,14 @@ impl SessionPool {
             }
         }
 
-        let built =
-            TenantDb::build_async(tenant_id, self.cfg.clone(), catalog, live_sources.to_vec())
-                .await?;
+        let built = TenantDb::build_async_with_mask_keys(
+            tenant_id,
+            self.cfg.clone(),
+            catalog,
+            live_sources.to_vec(),
+            self.mask_keys.clone(),
+        )
+        .await?;
 
         let mut cache = self.inner.lock().await;
         if let Some(raced) = cache.get(tenant_id).cloned() {
@@ -907,11 +1220,12 @@ impl SessionPool {
             }
         }
 
-        let built = TenantDb::build_async(
+        let built = TenantDb::build_async_with_mask_keys(
             tenant_id,
             self.cfg.clone(),
             TenantCatalog::new(tenant_id),
             Vec::new(),
+            self.mask_keys.clone(),
         )
         .await?;
 
@@ -1488,7 +1802,8 @@ fn attach_platform_postgres(
          CREATE OR REPLACE VIEW ax.links AS
              SELECT id::VARCHAR AS id, link_type,
                     src_node_id::VARCHAR AS src_node_id, dst_node_id::VARCHAR AS dst_node_id,
-                    weight, properties::VARCHAR AS properties
+                    weight, properties::VARCHAR AS properties,
+                    metrics::VARCHAR AS metrics, updated_at
                FROM ax_pg.public.xb_links
               WHERE tenant_id = '{escaped_tid}' AND subgraph_slug = 'main';
          CREATE OR REPLACE VIEW ax.metric_points AS
@@ -1561,17 +1876,30 @@ fn attach_live_sources(
 
         let alias_quoted = sql_escape_double_quoted(&format!("live_{norm_name}"));
         let attach_res = match spec.connector_type {
-            ConnectorType::Postgres => {
+            ConnectorType::Postgres | ConnectorType::Kingbase | ConnectorType::Opengauss => {
                 build_live_postgres_sql(&spec.config, &secrets, &alias_quoted).and_then(|sql| {
                     conn.execute_batch(&sql)
                         .map_err(|e| AppError::Upstream(e.to_string()))
                 })
             }
-            ConnectorType::Mysql => build_live_mysql_sql(&spec.config, &secrets, &alias_quoted)
-                .and_then(|sql| {
-                    conn.execute_batch(&sql)
-                        .map_err(|e| AppError::Upstream(e.to_string()))
-                }),
+            ConnectorType::Mysql
+            | ConnectorType::Doris
+            | ConnectorType::Starrocks
+            | ConnectorType::Tidb
+            | ConnectorType::Oceanbase => {
+                let default_port = match spec.connector_type {
+                    ConnectorType::Doris | ConnectorType::Starrocks => 9030,
+                    ConnectorType::Tidb => 4000,
+                    ConnectorType::Oceanbase => 2881,
+                    _ => 3306,
+                };
+                build_live_mysql_sql(&spec.config, &secrets, &alias_quoted, default_port).and_then(
+                    |sql| {
+                        conn.execute_batch(&sql)
+                            .map_err(|e| AppError::Upstream(e.to_string()))
+                    },
+                )
+            }
             ConnectorType::Sqlite => {
                 build_live_sqlite_sql(&spec.config, &alias_quoted, allowed_dirs).and_then(|sql| {
                     conn.execute_batch(&sql)
@@ -1638,16 +1966,26 @@ fn cfg_str<'a>(
     None
 }
 
-fn cfg_port(config: &serde_json::Map<String, serde_json::Value>, default_port: u16) -> String {
-    if let Some(val) = config.get("port") {
-        if let Some(n) = val.as_u64() {
-            return n.to_string();
-        }
-        if let Some(s) = val.as_str().filter(|s| !s.is_empty()) {
-            return String::from(s);
+fn cfg_port_any(
+    config: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+    default_port: u16,
+) -> String {
+    for &key in keys {
+        if let Some(val) = config.get(key) {
+            if let Some(n) = val.as_u64() {
+                return n.to_string();
+            }
+            if let Some(s) = val.as_str().filter(|s| !s.is_empty()) {
+                return String::from(s);
+            }
         }
     }
     default_port.to_string()
+}
+
+fn cfg_port(config: &serde_json::Map<String, serde_json::Value>, default_port: u16) -> String {
+    cfg_port_any(config, &["port"], default_port)
 }
 
 fn build_live_postgres_sql(
@@ -1689,9 +2027,10 @@ fn build_live_mysql_sql(
     config: &serde_json::Map<String, serde_json::Value>,
     secrets: &BTreeMap<String, String>,
     alias_quoted: &str,
+    default_port: u16,
 ) -> Result<String, AppError> {
     let host = cfg_str(config, secrets, &["host"]).unwrap_or("localhost");
-    let port = cfg_port(config, 3306);
+    let port = cfg_port_any(config, &["query_port", "port"], default_port);
     let database = cfg_str(config, secrets, &["database", "dbname"])
         .ok_or_else(|| AppError::Config(String::from("mysql live connection missing database")))?;
     let mut pairs = vec![

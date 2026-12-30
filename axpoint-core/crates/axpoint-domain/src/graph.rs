@@ -1282,6 +1282,94 @@ pub struct AlgoResultsResponse {
     pub next_cursor: Option<String>,
 }
 
+const fn default_graph_science_seed() -> u64 {
+    42
+}
+
+const fn default_graph_science_timeout_sec() -> u32 {
+    60
+}
+
+/// Pure topology edge metadata sent to Sidecar `/graph/science/run` after Core RLS & visibility pruning (`03-STEP49` §49.1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidecarGraphEdgeInput {
+    /// Source node UUID.
+    pub src: Uuid,
+    /// Destination node UUID.
+    pub dst: Uuid,
+    /// Relationship type name (layer identifier for multiplex Leiden).
+    pub edge_type: String,
+    /// Positive numeric weight / capacity.
+    #[serde(default = "default_sidecar_edge_weight")]
+    pub weight: f64,
+    /// Optional event timestamp for `Raphtory` temporal motif / temporal `PageRank` views.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_ts: Option<DateTime<Utc>>,
+    /// Optional hyperedge identifier grouping member vertices for `HyperNetX`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hyperedge_id: Option<String>,
+}
+
+const fn default_sidecar_edge_weight() -> f64 {
+    1.0
+}
+
+/// Request payload for Sidecar `POST /graph/science/run` (`01-STEP47` §47.0 & `03-STEP49` §49.1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidecarGraphScienceRequest {
+    /// Tenant identifier matching `X-AxPoint-Tenant`.
+    pub tenant_id: String,
+    /// Scientific graph algorithm to execute.
+    pub algo: GraphAlgo,
+    /// Visible node UUIDs (zero PII attributes leave Core).
+    pub nodes: Vec<Uuid>,
+    /// Visible topology edges after `AxGuard` state-driven pruning.
+    pub edges: Vec<SidecarGraphEdgeInput>,
+    /// Algorithm-specific parameter object (e.g. `resolution`, `window_start`, `s_order`).
+    #[serde(default = "default_empty_json_object")]
+    pub params: serde_json::Value,
+    /// Deterministic PRNG seed (default `42`).
+    #[serde(default = "default_graph_science_seed")]
+    pub random_seed: u64,
+    /// Hard execution timeout in seconds (`<= 120`, default `60`).
+    #[serde(default = "default_graph_science_timeout_sec")]
+    pub timeout_sec: u32,
+}
+
+/// Per-node score or community output from Sidecar `/graph/science/run` (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidecarGraphNodeScore {
+    /// Business node UUID.
+    pub node_id: Uuid,
+    /// Optional centrality / flow / temporal score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    /// Optional community / component identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community: Option<i64>,
+    /// Optional multi-level hierarchical community path (e.g. `NESTED_SBM`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hierarchy_path: Vec<i64>,
+}
+
+/// Response payload from Sidecar `POST /graph/science/run` (`01-STEP47` §47.0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidecarGraphScienceResponse {
+    /// Executed algorithm.
+    pub algo: GraphAlgo,
+    /// Concrete scientific engine invoked (e.g. `"igraph+leidenalg"`, `"raphtory"`, `"hypernetx"`, `"graph-tool"`).
+    #[serde(alias = "engine")]
+    pub engine_used: String,
+    /// Wall-clock duration in milliseconds.
+    pub duration_ms: u64,
+    /// Global algorithm diagnostics JSON (e.g. `max_flow_value`, `motif_counts`, `dl_entropy`).
+    #[serde(default = "default_empty_json_object", alias = "diagnostics_json")]
+    pub summary: serde_json::Value,
+    /// Per-node scores/communities to persist in `xb_graph_algo_results`.
+    #[serde(default, alias = "scores")]
+    pub results: Vec<SidecarGraphNodeScore>,
+}
+
 /// Builds a serialized `HyperLogLog++` (`p = 14`) JSON byte vector from string observations.
 ///
 /// # Errors

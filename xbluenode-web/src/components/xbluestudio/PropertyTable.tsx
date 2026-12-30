@@ -16,10 +16,12 @@ import {
   Button,
   Drawer,
   EmptyState,
+  IconButton,
   Input,
   Select,
   StatText,
   Switch,
+  Tooltip,
 } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 
@@ -227,21 +229,20 @@ export function PropertyTable({ properties, onChange }: PropertyTableProps) {
                         {row.unit}
                       </span>
                     )}
-                    <Badge
-                      variant={isMetric ? "xblue" : "outline"}
-                      title={row.data_type}
-                    >
+                    <Badge variant={isMetric ? "xblue" : "outline"}>
                       {tEnum(row.data_type)}
                     </Badge>
                     {canEdit && (
-                      <button
-                        type="button"
-                        onClick={() => removeRow(idx)}
-                        className="rounded-md p-1 text-muted-foreground hover:text-red-600 hover:bg-hover-bg cursor-pointer"
-                        title={tx("删除字段", "Delete field")}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <Tooltip content={tx("删除字段", "Delete field")} side="top">
+                        <IconButton
+                          size="xs"
+                          onClick={() => removeRow(idx)}
+                          aria-label={tx("删除字段", "Delete field")}
+                          className="text-muted-foreground hover:text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </IconButton>
+                      </Tooltip>
                     )}
                   </div>
                 </div>
@@ -577,14 +578,16 @@ export function PropertyTable({ properties, onChange }: PropertyTableProps) {
                   </td>
                   {canEdit && (
                     <td className="p-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() => removeRow(idx)}
-                        className="rounded-md p-1.5 text-muted-foreground hover:text-red-600 hover:bg-hover-bg cursor-pointer"
-                        title={tx("删除字段", "Delete field")}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <Tooltip content={tx("删除字段", "Delete field")} side="top">
+                        <IconButton
+                          size="xs"
+                          onClick={() => removeRow(idx)}
+                          aria-label={tx("删除字段", "Delete field")}
+                          className="text-muted-foreground hover:text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </IconButton>
+                      </Tooltip>
                     </td>
                   )}
                 </tr>

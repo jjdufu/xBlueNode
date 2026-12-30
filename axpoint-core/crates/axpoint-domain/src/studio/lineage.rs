@@ -543,6 +543,7 @@ mod tests {
                 links: Vec::new(),
                 on_source_delete: crate::studio::doc::OnSourceDelete::Keep,
                 mode: MappingMode::Full,
+                ..MappingSpec::default()
             }],
         }
     }

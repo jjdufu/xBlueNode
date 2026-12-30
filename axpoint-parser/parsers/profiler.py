@@ -61,8 +61,12 @@ PII_PROFILE_SAMPLE_LIMIT = 200
 
 _NON_PERSON_COL_RE = re.compile(
     r"(?i)(?:city|province|region|country|warehouse|status|category|factory|product|material|"
-    r"attribution|diagnostics|metrics|spec_json|config_json|"
-    r"城市|省份|地区|区域|大区|仓库|状态|类别|类型|工厂|物料|商品|产品)"
+    r"vno|plate|vehicle|vin|device|terminal|hub|corridor|attribution|diagnostics|metrics|"
+    r"spec_json|config_json|"
+    r"城市|省份|地区|区域|大区|仓库|状态|类别|类型|工厂|物料|商品|产品|车牌|车辆|终端)"
+)
+_CN_PLATE_RE = re.compile(
+    r"^[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领][A-Z][A-Z0-9]{5,6}$"
 )
 _LATIN_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z .'\-]{1,48}$")
 _PLACEHOLDER_STRS = frozenset({"n/a", "na", "null", "none", "unknown", "nil", "true", "false"})
@@ -167,7 +171,7 @@ def detect_pii_category(
                 elif is_valid_email(stripped):
                     row_cats.add("EMAIL")
 
-            if suppress_name:
+            if suppress_name or _CN_PLATE_RE.fullmatch(stripped):
                 row_cats.discard("NAME")
 
             for cat in row_cats:
@@ -793,6 +797,7 @@ def profile_polars_df(
     *,
     timezone_str: str = "Asia/Shanghai",
     type_overrides: dict[str, DataType] | None = None,
+    source_comments: Sequence[str] | dict[str, str] | None = None,
 ) -> list[ColumnProfile]:
     """Generate ColumnProfile list directly from an already-typed Polars DataFrame."""
     profiles: list[ColumnProfile] = []
@@ -834,6 +839,13 @@ def profile_polars_df(
             if len(seen) >= 10:
                 break
 
+        if isinstance(source_comments, dict):
+            col_comment = source_comments.get(col, "")
+        elif source_comments is not None and idx < len(source_comments):
+            col_comment = source_comments[idx]
+        else:
+            col_comment = ""
+
         profiles.append(
             ColumnProfile(
                 name=col,
@@ -846,6 +858,7 @@ def profile_polars_df(
                 sample_values=seen,
                 pii_category=pii_cat,
                 pii_hit_ratio=pii_ratio,
+                source_comment=col_comment,
             )
         )
     return profiles

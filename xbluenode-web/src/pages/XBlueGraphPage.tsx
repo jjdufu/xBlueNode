@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import {
   ChevronDown,
@@ -61,6 +61,7 @@ import {
   AlgoPanel,
   type AlgoVisualMode,
 } from "@/components/xbluegraph/AlgoPanel";
+import { TemporalWindowSlider } from "@/components/analytics/TemporalWindowSlider";
 import {
   GraphPatternBar,
   type GraphPatternFilterValues,
@@ -180,19 +181,34 @@ export function XBlueGraphPage({
   const [activeSubgraph, setActiveSubgraph] = useState(initialSubgraphParam);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  const graphReqIdRef = useRef(0);
+  const graphAbortRef = useRef<AbortController | null>(null);
+  const hyperReqIdRef = useRef(0);
+  const hyperAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      graphAbortRef.current?.abort();
+      hyperAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadInitialGraph = useCallback(
     async (targetSubgraph?: string) => {
       const slug = targetSubgraph ?? activeSubgraph;
+      graphAbortRef.current?.abort();
+      const controller = new AbortController();
+      graphAbortRef.current = controller;
+      const reqId = ++graphReqIdRef.current;
+
       setLoading(true);
       setErrorMsg(null);
       try {
-        const sub = await xblueApi
-          .querySubgraph({
-            subgraph: slug && slug !== "main" ? slug : undefined,
-            limit: 300,
-          })
-          .catch(() => ({ nodes: [], links: [], truncated: false }));
+        const sub = await xblueApi.querySubgraph({
+          subgraph: slug && slug !== "main" ? slug : undefined,
+          limit: 300,
+        });
+        if (controller.signal.aborted || reqId !== graphReqIdRef.current) return;
         let subNodes = Array.isArray(sub?.nodes) ? sub.nodes : [];
         const subLinks = Array.isArray(sub?.links) ? sub.links : [];
 
@@ -203,6 +219,9 @@ export function XBlueGraphPage({
           const focused = await xblueApi
             .getNode(initialNodeIdParam)
             .catch(() => null);
+          if (controller.signal.aborted || reqId !== graphReqIdRef.current) {
+            return;
+          }
           if (focused) {
             subNodes = [focused, ...subNodes];
           }
@@ -220,14 +239,10 @@ export function XBlueGraphPage({
           setExpandedClusterIds(new Set());
           setLayoutRevision((v) => v + 1);
         } else if (!slug || slug === "main") {
-          const fallback = await xblueApi
-            .listNodes({ limit: 300 })
-            .catch(() => ({
-              items: [],
-              nodes: [],
-              links: [],
-              next_cursor: null,
-            }));
+          const fallback = await xblueApi.listNodes({ limit: 300 });
+          if (controller.signal.aborted || reqId !== graphReqIdRef.current) {
+            return;
+          }
           const fbNodes =
             Array.isArray(fallback?.items) && fallback.items.length > 0
               ? fallback.items
@@ -253,30 +268,37 @@ export function XBlueGraphPage({
           setExpandedClusterIds(new Set());
         }
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
+        if (!controller.signal.aborted && reqId === graphReqIdRef.current) {
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+        }
       } finally {
-        setLoading(false);
+        if (reqId === graphReqIdRef.current) {
+          setLoading(false);
+        }
       }
     },
     [activeSubgraph, initialNodeIdParam]
   );
 
-  const handleSubgraphChange = useCallback(
-    (nextSubgraph: string) => {
-      setActiveSubgraph(nextSubgraph);
-      setTypeFilter("");
-      setHighlightedPathIds([]);
-      setSelectedComponentId("");
-      setExpandedClusterIds(new Set());
-      void loadInitialGraph(nextSubgraph);
-    },
-    [loadInitialGraph]
-  );
+  const handleSubgraphChange = useCallback((nextSubgraph: string) => {
+    setActiveSubgraph(nextSubgraph);
+    setTypeFilter("");
+    setHighlightedPathIds([]);
+    setSelectedComponentId("");
+    setExpandedClusterIds(new Set());
+  }, []);
 
   const loadHypergraph = useCallback(async () => {
+    hyperAbortRef.current?.abort();
+    const controller = new AbortController();
+    hyperAbortRef.current = controller;
+    const reqId = ++hyperReqIdRef.current;
+
     setLoading(true);
+    setErrorMsg(null);
     try {
       const data = await api.topology();
+      if (controller.signal.aborted || reqId !== hyperReqIdRef.current) return;
       const safeNodes = Array.isArray(data?.nodes) ? data.nodes : [];
       const safeEdges = Array.isArray(data?.edges) ? data.edges : [];
       setHypergraph({
@@ -288,10 +310,15 @@ export function XBlueGraphPage({
           ? prev
           : (safeNodes[0]?.id ?? null)
       );
-    } catch {
-      setHypergraph({ nodes: [], edges: [] });
+    } catch (err) {
+      if (!controller.signal.aborted && reqId === hyperReqIdRef.current) {
+        setHypergraph({ nodes: [], edges: [] });
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoading(false);
+      if (reqId === hyperReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -718,7 +745,7 @@ export function XBlueGraphPage({
   };
 
   const headerBadges = (
-    <div className="flex items-center gap-3 pl-1 text-xs text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-3 pl-1 text-xs text-muted-foreground">
       <span className="inline-flex items-baseline gap-1">
         <span>{tx("节点", "Nodes")}</span>
         <strong
@@ -746,7 +773,7 @@ export function XBlueGraphPage({
   );
 
   const headerActions = (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0">
       <SegmentedControl<GraphLayer>
         value={graphLayer}
         onChange={setGraphLayer}
@@ -802,17 +829,30 @@ export function XBlueGraphPage({
 
       {errorMsg && (
         <div
-          className="shrink-0 rounded border border-red-500/30 bg-red-500/5 px-3 py-1.5 text-xs flex items-center justify-between"
+          className="shrink-0 rounded border border-red-500/30 bg-red-500/5 px-3 py-1.5 text-xs flex items-center justify-between gap-2"
           data-testid="graph-error-banner"
         >
           <span className="text-red-600 dark:text-red-400">{errorMsg}</span>
-          <button
-            type="button"
-            className="text-muted-foreground hover:text-foreground cursor-pointer"
-            onClick={() => setErrorMsg(null)}
-          >
-            {tx("关闭", "Close")}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="text-xblue hover:underline cursor-pointer"
+              onClick={() =>
+                void (graphLayer === "business"
+                  ? loadInitialGraph()
+                  : loadHypergraph())
+              }
+            >
+              {tx("重试", "Retry")}
+            </button>
+            <button
+              type="button"
+              className="text-muted-foreground hover:text-foreground cursor-pointer"
+              onClick={() => setErrorMsg(null)}
+            >
+              {tx("关闭", "Close")}
+            </button>
+          </div>
         </div>
       )}
 
@@ -886,6 +926,22 @@ export function XBlueGraphPage({
                       onResetPattern={handleResetPattern}
                     />
                   )}
+
+                  <TemporalWindowSlider
+                    subgraph={activeSubgraph}
+                    compact
+                    onHighlightNodes={(entries) => {
+                      setAlgoMode("SCORE_SIZE");
+                      setAlgoEntries(entries);
+                      setColorMode("ALGO");
+                      setHighlightedPathIds(
+                        entries
+                          .filter((e) => (e.score ?? 0) > 0)
+                          .slice(0, 12)
+                          .map((e) => e.node_id)
+                      );
+                    }}
+                  />
 
                   <Card className="flex-1 min-h-0 p-0 overflow-hidden relative flex flex-col">
                     {layoutMode === "EGO" && canvasNodes.length > 0 && (
@@ -1349,6 +1405,7 @@ export function XBlueGraphPage({
 
                                   {sideTab === "algo" && (
                                     <AlgoPanel
+                                      subgraph={activeSubgraph}
                                       onApplyVisualMapping={(mode, entries) => {
                                         setAlgoMode(mode);
                                         setAlgoEntries(entries);

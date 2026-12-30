@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   Link2,
   RefreshCw,
   Search,
+  X,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { axhubApi, type Dataset } from "@/lib/api/axhub";
@@ -18,7 +19,7 @@ import {
   type AuditVerifyResponse,
   type GuardUserRecord,
 } from "@/lib/api/axguard";
-import { Badge, Button, Card, Input, Select } from "@/components/ui/primitives";
+import { AlertBanner, Badge, Button, Card, Input, Select } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
@@ -205,9 +206,37 @@ export function AuditExplorer({
     [buildFilterParams]
   );
 
+  const initialLoadDoneRef = useRef(false);
+
   useEffect(() => {
-    void loadAuditData();
+    if (!initialLoadDoneRef.current) {
+      initialLoadDoneRef.current = true;
+      void loadAuditData();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void loadAuditData();
+    }, 300);
+    return () => window.clearTimeout(timer);
   }, [loadAuditData]);
+
+  const hasAuditFilters = Boolean(
+    actionFilter ||
+      usernameFilter.trim() ||
+      resourceFilter.trim() ||
+      statusCodeFilter.trim() ||
+      fromTime ||
+      toTime
+  );
+
+  const resetAuditFilters = () => {
+    setActionFilter("");
+    setUsernameFilter("");
+    setResourceFilter("");
+    setStatusCodeFilter("");
+    setFromTime("");
+    setToTime("");
+  };
 
   const handleVerifyChain = async () => {
     setVerifying(true);
@@ -282,12 +311,21 @@ export function AuditExplorer({
   return (
     <div className="space-y-4" data-testid="axguard-audit-panel">
       {banner && (
-        <div
-          role="status"
-          className="rounded-md border border-border bg-muted/50 px-3 py-2 text-xs"
+        <AlertBanner
+          variant="error"
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void loadAuditData()}
+            >
+              {tx("重试", "Retry")}
+            </Button>
+          }
         >
           {banner}
-        </div>
+        </AlertBanner>
       )}
 
       {/* Hash Chain Tamper-Evident Verification Banner */}
@@ -551,7 +589,7 @@ export function AuditExplorer({
       </div>
 
       {/* Multi-Dimensional Filter Bar + Export CSV */}
-      <Card className="p-3.5 flex flex-wrap items-end gap-2.5">
+      <Card className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
         <div className="space-y-1">
           <label className="block text-[11px] text-muted-foreground">
             {tx("动作类型", "Action")}
@@ -559,7 +597,7 @@ export function AuditExplorer({
           <Select
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}
-            className="h-8"
+            className="h-8 w-full"
           >
             <option value="">{tx("全部动作", "All Actions")}</option>
             {AUDIT_ACTIONS.map((act) => (
@@ -578,7 +616,7 @@ export function AuditExplorer({
             placeholder="ops_admin"
             value={usernameFilter}
             onChange={(e) => setUsernameFilter(e.target.value)}
-            className="h-8 w-32 text-xs font-mono-tech"
+            className="h-8 w-full text-xs font-mono-tech"
           />
         </div>
 
@@ -590,7 +628,7 @@ export function AuditExplorer({
             placeholder="dataset:..."
             value={resourceFilter}
             onChange={(e) => setResourceFilter(e.target.value)}
-            className="h-8 w-40 text-xs font-mono-tech"
+            className="h-8 w-full text-xs font-mono-tech"
           />
         </div>
 
@@ -603,7 +641,7 @@ export function AuditExplorer({
             placeholder="200"
             value={statusCodeFilter}
             onChange={(e) => setStatusCodeFilter(e.target.value)}
-            className="h-8 w-24 text-xs font-mono-tech"
+            className="h-8 w-full text-xs font-mono-tech"
           />
         </div>
 
@@ -615,7 +653,7 @@ export function AuditExplorer({
             type="datetime-local"
             value={fromTime}
             onChange={(e) => setFromTime(e.target.value)}
-            className="h-8 w-44 text-xs font-mono-tech"
+            className="h-8 w-full text-xs font-mono-tech"
           />
         </div>
 
@@ -627,11 +665,22 @@ export function AuditExplorer({
             type="datetime-local"
             value={toTime}
             onChange={(e) => setToTime(e.target.value)}
-            className="h-8 w-44 text-xs font-mono-tech"
+            className="h-8 w-full text-xs font-mono-tech"
           />
         </div>
 
-        <div className="flex items-center gap-2 ml-auto">
+        <div className="sm:col-span-2 flex flex-wrap items-center justify-end gap-2">
+          {hasAuditFilters && (
+            <Button
+              variant="ghost"
+              size="sm"
+              type="button"
+              onClick={resetAuditFilters}
+            >
+              <X className="h-3.5 w-3.5" />
+              {tx("重置", "Reset")}
+            </Button>
+          )}
           <Button
             variant="outline"
             type="button"
@@ -708,13 +757,22 @@ export function AuditExplorer({
                   return (
                     <Fragment key={entry.id}>
                       <tr
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setExpandedId((prev) =>
+                              prev === entry.id ? null : entry.id
+                            );
+                          }
+                        }}
                         onClick={() =>
                           setExpandedId((prev) =>
                             prev === entry.id ? null : entry.id
                           )
                         }
                         className={cn(
-                          "hover:bg-hover-bg cursor-pointer transition-colors",
+                          "hover:bg-hover-bg focus-visible:outline-none focus-visible:bg-hover-bg cursor-pointer transition-colors",
                           isBroken && "bg-xblue-soft/60 font-medium"
                         )}
                       >
@@ -725,7 +783,7 @@ export function AuditExplorer({
                             <ChevronRight className="h-3.5 w-3.5" />
                           )}
                         </td>
-                        <td className="px-3 py-2 font-mono-tech whitespace-nowrap">
+                        <td className="px-3 py-2 font-mono-tech tabular-nums whitespace-nowrap">
                           #{entry.id}
                           {isBroken && (
                             <Badge variant="danger" className="ml-1.5">
@@ -733,14 +791,14 @@ export function AuditExplorer({
                             </Badge>
                           )}
                         </td>
-                        <td className="px-3 py-2 font-mono-tech text-muted-foreground whitespace-nowrap">
+                        <td className="px-3 py-2 font-mono-tech tabular-nums text-muted-foreground whitespace-nowrap">
                           {fmtTime(entry.created_at)}
                         </td>
                         <td className="px-3 py-2 font-mono-tech whitespace-nowrap">
                           {entry.username}
                         </td>
                         <td className="px-3 py-2 whitespace-nowrap">
-                          <Badge variant="outline" title={entry.action}>
+                          <Badge variant="outline">
                             {tEnum(entry.action)}
                           </Badge>
                         </td>
@@ -750,7 +808,7 @@ export function AuditExplorer({
                         >
                           {displayTarget}
                         </td>
-                        <td className="px-3 py-2 font-mono-tech whitespace-nowrap">
+                        <td className="px-3 py-2 font-mono-tech tabular-nums whitespace-nowrap">
                           <Badge
                             variant={
                               entry.status_code >= 400 ? "danger" : "outline"

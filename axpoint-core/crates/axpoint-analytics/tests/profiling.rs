@@ -375,6 +375,8 @@ fn build_sales_order_mapping_fixture() -> (NodeTypeSpec, MappingSpec) {
         semantic_layer_tier: None,
         domain_group: None,
         actions: Vec::new(),
+        state_machine: None,
+        authoritative_mappings: BTreeMap::default(),
     };
 
     let mut attributes = BTreeMap::new();
@@ -410,6 +412,7 @@ fn build_sales_order_mapping_fixture() -> (NodeTypeSpec, MappingSpec) {
         }],
         on_source_delete: OnSourceDelete::Keep,
         mode: MappingMode::Incremental,
+        ..Default::default()
     };
     (node_type, spec)
 }
@@ -570,6 +573,8 @@ async fn session_pool_ducklake_profile_and_preview_end_to_end() -> Result<(), Ap
         semantic_layer_tier: None,
         domain_group: None,
         actions: Vec::new(),
+        state_machine: None,
+        authoritative_mappings: BTreeMap::default(),
     };
     let mut attrs = BTreeMap::new();
     attrs.insert(String::from("status"), String::from("status"));
@@ -590,6 +595,7 @@ async fn session_pool_ducklake_profile_and_preview_end_to_end() -> Result<(), Ap
         links: Vec::new(),
         on_source_delete: OnSourceDelete::Keep,
         mode: MappingMode::Incremental,
+        ..Default::default()
     };
 
     let preview = preview_mapping_rows(

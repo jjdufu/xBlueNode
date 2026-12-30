@@ -16,6 +16,7 @@ import {
   type TransformDraft,
 } from "@/lib/api/analytics";
 import { usePrincipal } from "@/lib/permissions";
+import type { SyncMode } from "@/lib/api/enums";
 import { ResultGrid } from "@/components/analytics/ResultGrid";
 import {
   Badge,
@@ -23,6 +24,7 @@ import {
   Card,
   Input,
   SegmentedControl,
+  Select,
   StatusBadge,
   Textarea,
 } from "@/components/ui/primitives";
@@ -52,6 +54,10 @@ export function TransformWizard({
   const [sourceDatasetIds, setSourceDatasetIds] = useState<string[]>([]);
   const [sourceFilter, setSourceFilter] = useState("");
   const [targetName, setTargetName] = useState("");
+  const [syncMode, setSyncMode] = useState<SyncMode>("SNAPSHOT");
+  const [cursorColumn, setCursorColumn] = useState("");
+  const [primaryKeyText, setPrimaryKeyText] = useState("");
+  const [scheduleCron, setScheduleCron] = useState("");
 
   const [draft, setDraft] = useState<TransformDraft | null>(null);
   const [editedSql, setEditedSql] = useState("");
@@ -140,6 +146,10 @@ export function TransformWizard({
     setErrorMsg(null);
     setAppliedInfo(null);
     try {
+      const pkCols = primaryKeyText
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
       const created = await analyticsApi.createTransformDraft({
         instruction:
           instruction.trim() ||
@@ -147,6 +157,10 @@ export function TransformWizard({
         ...(mode === "sql" ? { sql_text: directSql.trim() } : {}),
         source_datasets: sourceDatasetIds,
         target_dataset_name: effectiveTargetName,
+        sync_mode: syncMode,
+        ...(cursorColumn.trim() ? { cursor_column: cursorColumn.trim() } : {}),
+        ...(pkCols.length > 0 ? { primary_key: pkCols } : {}),
+        ...(scheduleCron.trim() ? { schedule_cron: scheduleCron.trim() } : {}),
       });
       setDraft(created);
       setEditedSql(created.sql_text);
@@ -411,6 +425,70 @@ export function TransformWizard({
               </div>
             </div>
 
+            <div className="rounded border border-border/70 bg-background/40 p-2.5 space-y-2">
+              <div className="space-y-1">
+                <label className="block font-medium text-muted-foreground">
+                  {tx("物化模式（支持增量水位线）", "Materialization Mode")}
+                </label>
+                <Select
+                  value={syncMode}
+                  disabled={!canTransform}
+                  onChange={(e) => setSyncMode(e.target.value as SyncMode)}
+                  className="h-8 w-full font-mono-tech text-[11px]"
+                  data-testid="transform-sync-mode"
+                >
+                  <option value="SNAPSHOT">SNAPSHOT · {tx("全量重建", "Full Rebuild")}</option>
+                  <option value="APPEND">APPEND · {tx("水位线增量追加", "Incremental Append")}</option>
+                  <option value="UPSERT">UPSERT · {tx("主键增量合并", "Incremental Merge")}</option>
+                </Select>
+              </div>
+              {syncMode !== "SNAPSHOT" && (
+                <div className="grid grid-cols-1 gap-2">
+                  <Input
+                    value={cursorColumn}
+                    disabled={!canTransform}
+                    onChange={(e) => setCursorColumn(e.target.value)}
+                    placeholder={tx("水位线列 (如 pos_time)", "Watermark col (e.g. pos_time)")}
+                    className="h-7 font-mono-tech text-[11px]"
+                  />
+                  {syncMode === "UPSERT" ? (
+                    <Input
+                      value={primaryKeyText}
+                      disabled={!canTransform}
+                      onChange={(e) => setPrimaryKeyText(e.target.value)}
+                      placeholder={tx("合并主键 (逗号分隔，如 vno)", "Merge keys (comma-separated, e.g. vno)")}
+                      className="h-7 font-mono-tech text-[11px]"
+                    />
+                  ) : (
+                    <Input
+                      value={scheduleCron}
+                      disabled={!canTransform}
+                      onChange={(e) => setScheduleCron(e.target.value)}
+                      placeholder={tx("可选定时 Cron (如 0 * * * *)", "Optional Cron (e.g. 0 * * * *)")}
+                      className="h-7 font-mono-tech text-[11px]"
+                    />
+                  )}
+                </div>
+              )}
+              {syncMode === "UPSERT" && (
+                <Input
+                  value={scheduleCron}
+                  disabled={!canTransform}
+                  onChange={(e) => setScheduleCron(e.target.value)}
+                  placeholder={tx("可选定时调度 Cron (如 0 * * * *)", "Optional schedule cron (e.g. 0 * * * *)")}
+                  className="h-7 font-mono-tech text-[11px]"
+                />
+              )}
+              {syncMode !== "SNAPSHOT" && (
+                <p className="text-[10px] text-muted-foreground">
+                  {tx(
+                    "增量运行时自动按 cursor_column > 上次水位线 下推过滤；复杂聚合可在 SQL 中使用 {{watermark}} 宏。",
+                    "Auto-pushes cursor_column > last_watermark; or embed {{watermark}} inside SQL CTEs."
+                  )}
+                </p>
+              )}
+            </div>
+
             <div className="space-y-1">
               <label className="font-medium text-muted-foreground">
                 {tx("目标数据集标识", "Target Dataset Name")}
@@ -420,7 +498,7 @@ export function TransformWizard({
                   value={targetName}
                   disabled={!canTransform}
                   onChange={(e) => setTargetName(e.target.value)}
-                  placeholder="clean_orders_summary"
+                  placeholder="dws_derived_summary"
                   className="h-8 text-xs font-mono-tech"
                   data-testid="transform-target-name"
                 />

@@ -111,3 +111,85 @@ def test_ssrf_still_blocks_cloud_metadata_when_private_allowed() -> None:
         check_outbound_url("http://93.184.216.34/v1/items", allow_private_network=False)
         == "http://93.184.216.34/v1/items"
     )
+
+
+def test_lake_and_sync_endpoints_reject_mismatched_tenant_header(
+    secured_client: TestClient,
+) -> None:
+    hdrs = _auth_headers(**{"X-AxPoint-Tenant": "acme"})
+
+    cases = [
+        ("GET", "/lake/snapshots?lake_table=orders&tenant_id=victim", None),
+        ("POST", "/lake/maintenance", {"tenant_id": "victim"}),
+        ("POST", "/lake/drop_table", {"tenant_id": "victim", "lake_table": "orders"}),
+        ("DELETE", "/lake/drop_table?lake_table=orders&tenant_id=victim", None),
+        ("DELETE", "/lake/tables/orders?tenant_id=victim", None),
+        ("POST", "/lake/preview", {"tenant_id": "victim", "lake_table": "orders", "limit": 5}),
+        (
+            "POST",
+            "/lake/commit_staging",
+            {"tenant_id": "victim", "parse_id": "p1", "items": []},
+        ),
+        (
+            "POST",
+            "/connectors/sync",
+            {
+                "tenant_id": "victim",
+                "dataset_id": "d1",
+                "batch_id": "b1",
+                "connector_type": "FILE_UPLOAD",
+                "config": {},
+                "source_ref": {},
+                "lake_table": "orders",
+                "sync_mode": "SNAPSHOT",
+            },
+        ),
+    ]
+    for method, path, payload in cases:
+        resp = secured_client.request(method, path, headers=hdrs, json=payload)
+        assert resp.status_code == 403, f"{method} {path} returned {resp.status_code}: {resp.text}"
+        assert resp.json()["error_code"] == "PERMISSION_DENIED"
+
+
+@pytest.mark.asyncio
+async def test_parse_route_runs_in_worker_thread_without_blocking_health(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import asyncio
+    import time
+
+    import httpx
+    from httpx import ASGITransport
+
+    import main as main_mod
+
+    monkeypatch.setenv("AXPOINT_INTERNAL_TOKEN", TEST_TOKEN)
+    monkeypatch.setenv("AXPOINT_DATA_ROOT", str(tmp_path))
+
+    def _slow_parse(*_args: object, **_kwargs: object) -> tuple[str, str, str]:
+        time.sleep(0.25)
+        return ("doc", "hello", "text")
+
+    monkeypatch.setattr(main_mod, "parse_bytes_to_markdown", _slow_parse)
+
+    transport = ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        t0 = time.perf_counter()
+        parse_task = asyncio.create_task(
+            client.post(
+                "/parse",
+                headers=_auth_headers(),
+                files={"file": ("hello.txt", b"hello world", "text/plain")},
+            )
+        )
+        await asyncio.sleep(0.03)
+        health_t0 = time.perf_counter()
+        health_resp = await client.get("/health")
+        health_elapsed = time.perf_counter() - health_t0
+        parse_resp = await parse_task
+        total_elapsed = time.perf_counter() - t0
+
+        assert health_resp.status_code == 200
+        assert parse_resp.status_code == 200
+        assert health_elapsed < 0.15, f"/health was blocked for {health_elapsed:.3f}s"
+        assert total_elapsed >= 0.20

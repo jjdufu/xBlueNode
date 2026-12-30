@@ -188,13 +188,13 @@ CDC_DS_ID=$(api POST /api/axhub/datasets "$(jq -nc --arg cid "$CDC_CONN_ID" --ar
   display_name: "第29步履约单",
   source_kind: "SQL_TABLE",
   source_ref: { schema: "public", table: $tbl },
-  sync_mode: "LOG_CDC",
+  sync_mode: "SNAPSHOT_PK_DIFF",
   primary_key: ["order_id"],
   schema_policy: "ADDITIVE"
 }')" | jq -r .id)
 
 wait_job "$(api POST "/api/axhub/datasets/$CDC_DS_ID/sync" | jq -r .job_id)"
-expect_json "cdc-initial-rows" "$(api GET "/api/axhub/datasets/$CDC_DS_ID")" '.row_count == 3 and .sync_mode == "LOG_CDC"'
+expect_json "cdc-initial-rows" "$(api GET "/api/axhub/datasets/$CDC_DS_ID")" '.row_count == 3 and .sync_mode == "SNAPSHOT_PK_DIFF"'
 
 # 确保 main 子图存在 Step29CdcOrder 类型并建立 on_source_delete = DELETE 映射
 MAIN_SCHEMA=$(api GET "/api/xblue/schema?subgraph=main")

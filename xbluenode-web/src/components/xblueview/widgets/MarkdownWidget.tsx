@@ -25,21 +25,21 @@ export function MarkdownWidget({ widget, data }: MarkdownWidgetProps) {
 
   return (
     <div
-      className="h-full overflow-y-auto text-xs leading-relaxed space-y-2 pr-1"
+      className="h-full overflow-y-auto overflow-x-hidden text-xs leading-relaxed space-y-1.5 pr-1 break-words"
       data-testid={`widget-markdown-${widget.id}`}
     >
       <Markdown
         components={{
           h1: ({ children }) => (
-            <h3 className="text-sm font-semibold border-b border-border pb-1">
+            <h3 className="text-sm font-semibold border-b border-border pb-1 break-words">
               {children}
             </h3>
           ),
           h2: ({ children }) => (
-            <h4 className="text-xs font-semibold text-foreground">{children}</h4>
+            <h4 className="text-xs font-semibold text-foreground break-words">{children}</h4>
           ),
           p: ({ children }) => (
-            <p className="text-xs text-muted-foreground leading-relaxed">
+            <p className="text-xs text-muted-foreground leading-snug break-words">
               {children}
             </p>
           ),
@@ -54,7 +54,7 @@ export function MarkdownWidget({ widget, data }: MarkdownWidgetProps) {
             </ol>
           ),
           code: ({ children }) => (
-            <code className="rounded bg-muted px-1 py-0.5 font-mono-tech text-[11px] text-foreground">
+            <code className="rounded bg-muted px-1 py-0.5 font-mono-tech text-[11px] text-foreground break-all">
               {children}
             </code>
           ),

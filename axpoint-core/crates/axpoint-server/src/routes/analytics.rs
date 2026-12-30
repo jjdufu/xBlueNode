@@ -19,8 +19,9 @@ use axpoint_domain::analytics::{
     AskFeedbackRequest, AskIntent, AskRequest, AskResponse, AskTurnRecord, AxqlCompilePlan,
     AxqlQueryRequest, AxqlQueryResponse, CatalogDatasetNode, CreateMetricRequest,
     CreateSavedQueryRequest, CreateTransformDraftRequest, ExplainResult, FewShotTurn,
-    GroundingEvalRunRecord, GroundingEvalRunResponse, LiveConnectionNode, MetricDef, MetricQuery,
-    MetricQueryResult, MultiMetricQuery, NewAskTurnInput, NewQueryHistoryEntry, NewScoreModelInput,
+    ForecastRunRecord, ForecastRunRequest, ForecastRunResponse, GroundingEvalRunRecord,
+    GroundingEvalRunResponse, LiveConnectionNode, MetricDef, MetricQuery, MetricQueryResult,
+    MultiMetricQuery, NewAskTurnInput, NewQueryHistoryEntry, NewScoreModelInput,
     NewTransformDraftInput, PivotResult, PivotSpec, PlatformViewNode, PromoteScoreModelResponse,
     QueryColumn, QueryHistoryEntry, QueryHistoryKind, QueryHistoryListQuery, QueryHistoryStatus,
     QueryRequest, QueryResult, RunSavedQueryRequest, SavedQuery, SavedQueryKind,
@@ -31,13 +32,15 @@ use axpoint_domain::axhub::{
     CreateDatasetRequest, Dataset, DatasetListQuery, DatasetStatus, PaginatedList, SchemaPolicy,
 };
 use axpoint_domain::enums::{
-    AuditAction, DataType, EndpointKind, Environment, Permission, PiiCategory, SourceKind, SyncMode,
+    AuditAction, DataType, EndpointKind, Environment, ForecastModelKind, Permission, PiiCategory,
+    SourceKind, SyncMode,
 };
 use axpoint_domain::guard::GrantResourceKind;
 use axpoint_domain::platform::AuditRecord;
 use axpoint_domain::ports::{
     AgentRepository as _, AnalyticsQueryPort, AnalyticsRepository as _, ConnectionRepository as _,
-    DatasetRepository as _, FlowRepository as _, GuardRepository as _, StudioRepository as _,
+    DatasetRepository as _, FlowRepository as _, GuardRepository as _, SidecarPort,
+    StudioRepository as _,
 };
 use axpoint_domain::studio::SchemaDoc;
 use axpoint_domain::{AppError, ChatQueryScope};
@@ -135,6 +138,8 @@ pub(crate) fn router() -> Router<AppState> {
             "/analytics/score-models/{id}/promote",
             post(promote_score_model_handler),
         )
+        .route("/analytics/forecast/run", post(run_forecast_handler))
+        .route("/analytics/forecast/runs", get(list_forecast_runs_handler))
 }
 
 /// Loads all active datasets, column metadata, and live-query connection specs for `tenant_id`.
@@ -204,13 +209,64 @@ pub(crate) async fn load_tenant_catalog_and_live(
     let live_specs = LiveConnectionSpec::from_connections(&conns);
     for spec in &live_specs {
         catalog.insert_live_connection(&spec.name);
+        catalog.register_live_connection_meta(spec.id, &spec.name, spec.default_schema_name());
     }
+
+    populate_catalog_registered_views(state, tenant_id, Uuid::nil(), false, &mut catalog).await?;
 
     let published_schemas = load_published_tenant_schemas(state, tenant_id, &catalog).await;
     catalog.allowed_joins = compile_ontology_join_edges(&published_schemas);
     catalog.published_schemas = published_schemas;
 
     Ok((catalog, all_datasets, nodes, live_specs))
+}
+
+async fn populate_catalog_registered_views(
+    state: &AppState,
+    tenant_id: &str,
+    caller_user_id: Uuid,
+    include_all_saved: bool,
+    catalog: &mut TenantCatalog,
+) -> Result<(), AppError> {
+    catalog.registered_views.clear();
+    let data_apis = state.store.list_data_apis(tenant_id).await?;
+    for api in data_apis {
+        catalog.insert_registered_view(axpoint_analytics::RegisteredViewSpec {
+            slug: api.slug,
+            sql_template: api.sql_template,
+            params_schema: api.params_schema,
+            enabled: api.enabled,
+        });
+    }
+    let saved_queries = state
+        .store
+        .list_saved_queries(tenant_id, caller_user_id, include_all_saved)
+        .await?;
+    for sq in saved_queries {
+        if matches!(sq.kind, SavedQueryKind::Sql | SavedQueryKind::Ask)
+            && let Some(sql_text) = sq.spec.get("sql").and_then(serde_json::Value::as_str)
+            && catalog.registered_view(&sq.name).is_none()
+        {
+            catalog.insert_registered_view(axpoint_analytics::RegisteredViewSpec {
+                slug: sq.name,
+                sql_template: String::from(sql_text),
+                params_schema: sq.parameters,
+                enabled: true,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn normalize_schema_doc_mappings(doc: &mut SchemaDoc, catalog: &TenantCatalog) {
+    for m in &mut doc.mappings {
+        if m.source_mode == axpoint_domain::enums::MappingSourceMode::LakeDataset
+            && let Ok(ds_uuid) = Uuid::parse_str(m.dataset.trim())
+            && let Some(entry) = catalog.dataset_by_id(ds_uuid)
+        {
+            m.dataset.clone_from(&entry.name);
+        }
+    }
 }
 
 async fn load_published_tenant_schemas(
@@ -247,13 +303,7 @@ pub(crate) async fn load_single_published_schema(
         .await
         .ok()?;
     let mut doc = resp.doc;
-    for m in &mut doc.mappings {
-        if let Ok(ds_uuid) = Uuid::parse_str(m.dataset.trim())
-            && let Some(entry) = catalog.dataset_by_id(ds_uuid)
-        {
-            m.dataset.clone_from(&entry.name);
-        }
-    }
+    normalize_schema_doc_mappings(&mut doc, catalog);
     (!doc.node_types.is_empty() || !doc.mappings.is_empty()).then_some(doc)
 }
 
@@ -329,7 +379,9 @@ fn build_platform_view_nodes() -> Vec<PlatformViewNode> {
                 col("to_id", DataType::String),
                 col("weight", DataType::Float64),
                 col("props", DataType::Json),
+                col("metrics", DataType::Json),
                 col("created_at", DataType::Timestamp),
+                col("updated_at", DataType::Timestamp),
             ],
         },
         PlatformViewNode {
@@ -453,30 +505,94 @@ async fn build_caller_policy_for_subgraph(
     subgraph_slug: &str,
     reveal_pii: bool,
 ) -> Result<axpoint_domain::guard::PolicyContext, AppError> {
-    if let Some(auth) = caller.auth {
-        return axpoint_server::policy::build_policy_context_for_subgraph(
+    let resolved_owned;
+    let auth_ref: &AuthPrincipal = if let Some(auth) = caller.auth {
+        auth
+    } else if let Some(ap) = caller.analytics {
+        resolved_owned = crate::agent_bridge::resolve_auth_principal(state, ap).await?;
+        &resolved_owned
+    } else {
+        return Err(AppError::Unauthorized("TOKEN_INVALID"));
+    };
+
+    let profile =
+        axpoint_server::policy::load_effective_guard_profile(&state.store, auth_ref).await?;
+    let has_global_pii_raw = profile.permissions.contains(&Permission::PiiRawRead);
+
+    if reveal_pii && !has_global_pii_raw {
+        match axpoint_server::policy::build_policy_context_for_subgraph(
             &state.store,
             &state.cedar,
-            auth,
+            auth_ref,
+            subgraph_slug,
+            true,
+            &caller.client_ip,
+        )
+        .await
+        {
+            Ok(mut pol) => {
+                let _edge_exempt = state
+                    .store
+                    .enrich_policy_context_with_edge_types(
+                        caller.tenant_id,
+                        subgraph_slug,
+                        &profile,
+                        true,
+                        &mut pol,
+                    )
+                    .await?;
+                Ok(pol)
+            }
+            Err(AppError::Forbidden("PERMISSION_DENIED")) => {
+                let mut pol = axpoint_server::policy::build_policy_context_for_subgraph(
+                    &state.store,
+                    &state.cedar,
+                    auth_ref,
+                    subgraph_slug,
+                    false,
+                    &caller.client_ip,
+                )
+                .await?;
+                let edge_exempt = state
+                    .store
+                    .enrich_policy_context_with_edge_types(
+                        caller.tenant_id,
+                        subgraph_slug,
+                        &profile,
+                        true,
+                        &mut pol,
+                    )
+                    .await?;
+                if !edge_exempt {
+                    return Err(AppError::Forbidden("PERMISSION_DENIED"));
+                }
+                pol.reveal_pii_authorized = true;
+                Ok(pol)
+            }
+            Err(other) => Err(other),
+        }
+    } else {
+        let mut pol = axpoint_server::policy::build_policy_context_for_subgraph(
+            &state.store,
+            &state.cedar,
+            auth_ref,
             subgraph_slug,
             reveal_pii,
             &caller.client_ip,
         )
-        .await;
+        .await?;
+        let _edge_exempt = state
+            .store
+            .enrich_policy_context_with_edge_types(
+                caller.tenant_id,
+                subgraph_slug,
+                &profile,
+                reveal_pii,
+                &mut pol,
+            )
+            .await?;
+        Ok(pol)
     }
-    if let Some(ap) = caller.analytics {
-        let resolved = crate::agent_bridge::resolve_auth_principal(state, ap).await?;
-        return axpoint_server::policy::build_policy_context_for_subgraph(
-            &state.store,
-            &state.cedar,
-            &resolved,
-            subgraph_slug,
-            reveal_pii,
-            &caller.client_ip,
-        )
-        .await;
-    }
-    Err(AppError::Unauthorized("TOKEN_INVALID"))
 }
 
 async fn record_audit_and_flush(
@@ -625,6 +741,65 @@ async fn execute_sql_with_telemetry(
             Err(err)
         }
     }
+}
+
+/// Executes guarded SQL for an authenticated principal (used by `routes/data_api.rs`).
+pub(crate) async fn execute_sql_for_auth(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    client_ip: String,
+    req: QueryRequest,
+) -> Result<QueryResult, AppError> {
+    execute_sql_with_telemetry(
+        state,
+        CallerCtx::from_auth_with_ip(principal, client_ip),
+        req,
+    )
+    .await
+}
+
+/// Validates a parameterized Data API SQL template against tenant catalog + `sql_guard` using typed sample params.
+pub(crate) async fn validate_data_api_sql(
+    state: &AppState,
+    tenant_id: &str,
+    sql_template: &str,
+    params_schema: &[axpoint_domain::analytics::QueryParamSpec],
+) -> Result<(), AppError> {
+    let trimmed = sql_template.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "sql_template cannot be empty",
+        ));
+    }
+    let (catalog, _, _, _) = load_tenant_catalog_and_live(state, tenant_id, false).await?;
+    let mut sample_params = BTreeMap::new();
+    for spec in params_schema {
+        let val = spec
+            .default
+            .clone()
+            .unwrap_or_else(|| match spec.data_type {
+                DataType::Int64 => serde_json::json!(0),
+                DataType::Float64 | DataType::Decimal => serde_json::json!(0.0),
+                DataType::Boolean => serde_json::json!(false),
+                DataType::Date => serde_json::json!("2026-01-01"),
+                DataType::Timestamp => serde_json::json!("2026-01-01T00:00:00Z"),
+                _ => serde_json::json!(""),
+            });
+        sample_params.insert(spec.name.clone(), val);
+    }
+    let _guarded = axpoint_analytics::guard(
+        trimmed,
+        &catalog,
+        &axpoint_analytics::GuardOptions {
+            max_rows: 100,
+            allow_live: false,
+            params: sample_params,
+            policy: None,
+            ..axpoint_analytics::GuardOptions::default()
+        },
+    )?;
+    Ok(())
 }
 
 async fn run_sql_handler(
@@ -2132,6 +2307,56 @@ async fn get_ask_session_handler(
     Ok(Json(turns))
 }
 
+struct TransformIncrementalOpts {
+    cursor_column: Option<String>,
+    primary_key: Vec<String>,
+    schedule_cron: Option<String>,
+}
+
+fn validate_transform_incremental_opts(
+    req: &CreateTransformDraftRequest,
+) -> Result<TransformIncrementalOpts, AppError> {
+    let schedule_cron = req
+        .schedule_cron
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if let Some(ref cron_expr) = schedule_cron {
+        let _ = crate::routes::to_six_field_cron(cron_expr)?;
+    }
+    let cursor_column = req
+        .cursor_column
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let primary_key: Vec<String> = req
+        .primary_key
+        .iter()
+        .map(|k| k.trim())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if req.sync_mode == SyncMode::Append && cursor_column.is_none() {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "APPEND derived view requires cursor_column",
+        ));
+    }
+    if req.sync_mode == SyncMode::Upsert && primary_key.is_empty() && cursor_column.is_none() {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "UPSERT derived view requires primary_key or cursor_column",
+        ));
+    }
+    Ok(TransformIncrementalOpts {
+        cursor_column,
+        primary_key,
+        schedule_cron,
+    })
+}
+
 async fn create_transform_draft_handler(
     State(state): State<AppState>,
     principal: AuthPrincipal,
@@ -2205,6 +2430,8 @@ async fn create_transform_draft_handler(
         tracing::warn!(error = %err, "record_query_history for transform draft failed");
     }
 
+    let inc = validate_transform_incremental_opts(&req)?;
+
     let draft = state
         .store
         .create_transform_draft(
@@ -2216,6 +2443,10 @@ async fn create_transform_draft_handler(
                 sql_text: plan.clean_sql,
                 preview: plan.preview,
                 target_dataset_name: req.target_dataset_name,
+                sync_mode: req.sync_mode,
+                cursor_column: inc.cursor_column,
+                primary_key: inc.primary_key,
+                schedule_cron: inc.schedule_cron,
             },
         )
         .await?;
@@ -2328,15 +2559,19 @@ async fn apply_transform_draft_handler(
                     "clean_sql": plan.clean_sql,
                     "depends_on": plan.depends_on,
                 }),
-                sync_mode: SyncMode::Snapshot,
-                primary_key: Vec::new(),
-                cursor_column: None,
+                sync_mode: existing.sync_mode,
+                primary_key: existing.primary_key.clone(),
+                cursor_column: existing.cursor_column.clone(),
                 delete_column: None,
                 schema_policy: SchemaPolicy::Evolve,
-                schedule_cron: None,
+                schedule_cron: existing.schedule_cron.clone(),
                 continuous_stream: false,
                 cdc_slot_meta: serde_json::json!({}),
-                tags: vec![String::from("derived")],
+                tags: if existing.sync_mode == SyncMode::Snapshot {
+                    vec![String::from("derived")]
+                } else {
+                    vec![String::from("derived"), String::from("incremental")]
+                },
             },
         )
         .await?;
@@ -2564,17 +2799,32 @@ async fn compile_axql_artifact_for_caller(
     caller: &CallerCtx<'_>,
     req: &AxqlQueryRequest,
     catalog: &TenantCatalog,
+    duckpgq_available: bool,
 ) -> Result<(axpoint_analytics::CompiledAxqlArtifact, bool), AppError> {
     Box::pin(async move {
         let (parsed, knowledge_calls) = axpoint_analytics::extract_axql_knowledge_requests(req)?;
         let subgraph_slug = normalize_axql_subgraph(req.subgraph_slug.as_deref());
         authorize_caller_subgraph(state, caller, subgraph_slug).await?;
+        let mut effective_catalog = catalog.clone();
+        effective_catalog.has_live_permission = caller.has_live;
+        populate_catalog_registered_views(
+            state,
+            caller.tenant_id,
+            caller.user_id,
+            caller.has_data_admin,
+            &mut effective_catalog,
+        )
+        .await?;
+
         let (published, policy) = tokio::try_join!(
             state
                 .store
                 .get_published_schema(caller.tenant_id, subgraph_slug),
             build_caller_policy_for_subgraph(state, caller, subgraph_slug, req.reveal_pii),
         )?;
+        let mut schema_doc = published.doc;
+        normalize_schema_doc_mappings(&mut schema_doc, &effective_catalog);
+
         let knowledge_map = resolve_axql_knowledge_map(
             state,
             caller.tenant_id,
@@ -2584,15 +2834,31 @@ async fn compile_axql_artifact_for_caller(
         )
         .await?;
         let raw_pii = policy.reveal_pii_authorized;
-        let artifact = axpoint_analytics::compile_parsed_axql(
-            &parsed,
-            req,
-            &published.doc,
-            catalog,
-            Some(&policy),
-            caller.has_pii_raw || raw_pii,
-            &knowledge_map,
-        )?;
+        let compile_env = axpoint_analytics::AxqlCompileEnv {
+            schema_doc: &schema_doc,
+            catalog: &effective_catalog,
+            policy: Some(&policy),
+            has_pii_raw_read: caller.has_pii_raw || raw_pii,
+            knowledge_results: &knowledge_map,
+            options: axpoint_analytics::CompileAxqlOptions { duckpgq_available },
+        };
+        let first_artifact =
+            axpoint_analytics::compile_parsed_axql_with_options(&parsed, req, compile_env)?;
+        let is_builder_token = caller
+            .auth
+            .is_some_and(|p| p.token_profile == axpoint_domain::enums::TokenProfile::Builder);
+        let artifact = if is_builder_token
+            && !first_artifact.plan.federated_live_sources.is_empty()
+            && first_artifact.guarded.effective_max_rows > 500
+        {
+            let capped_req = AxqlQueryRequest {
+                max_rows: Some(500),
+                ..req.clone()
+            };
+            axpoint_analytics::compile_parsed_axql_with_options(&parsed, &capped_req, compile_env)?
+        } else {
+            first_artifact
+        };
         Ok((artifact, raw_pii))
     })
     .await
@@ -2605,7 +2871,9 @@ async fn compile_axql_with_caller(
 ) -> Result<AxqlCompilePlan, AppError> {
     let (catalog, _, _, _) =
         load_tenant_catalog_and_live(state, caller.tenant_id, caller.has_live).await?;
-    let (artifact, _) = compile_axql_artifact_for_caller(state, &caller, &req, &catalog).await?;
+    let duckpgq_available = axpoint_analytics::probe_duckpgq_available();
+    let (artifact, _) =
+        compile_axql_artifact_for_caller(state, &caller, &req, &catalog, duckpgq_available).await?;
     Ok(artifact.plan)
 }
 
@@ -2617,10 +2885,12 @@ async fn execute_axql_with_telemetry(
     let started = Instant::now();
     let (session, catalog) =
         acquire_tenant_session(state, caller.tenant_id, caller.has_live).await?;
+    let duckpgq_available = session.duckpgq_available();
 
     let outcome = async {
         let (artifact, raw_pii) =
-            compile_axql_artifact_for_caller(state, &caller, &req, &catalog).await?;
+            compile_axql_artifact_for_caller(state, &caller, &req, &catalog, duckpgq_available)
+                .await?;
         let resp = axpoint_analytics::execute_compiled_axql(
             &session,
             artifact,
@@ -2877,8 +3147,7 @@ impl AnalyticsQueryPort for AppState {
         tenant_id: &str,
         req: &axpoint_domain::analytics::SidecarScoreEvaluateRequest,
     ) -> Result<axpoint_domain::analytics::SidecarScoreEvaluateResponse, AppError> {
-        axpoint_domain::ports::SidecarPort::evaluate_tabular_score(&*self.sidecar, tenant_id, req)
-            .await
+        SidecarPort::evaluate_tabular_score(&*self.sidecar, tenant_id, req).await
     }
 
     async fn train_tabular_ranker(
@@ -2886,8 +3155,7 @@ impl AnalyticsQueryPort for AppState {
         tenant_id: &str,
         req: &axpoint_domain::analytics::SidecarScoreTrainRequest,
     ) -> Result<axpoint_domain::analytics::SidecarScoreTrainResponse, AppError> {
-        axpoint_domain::ports::SidecarPort::train_tabular_ranker(&*self.sidecar, tenant_id, req)
-            .await
+        SidecarPort::train_tabular_ranker(&*self.sidecar, tenant_id, req).await
     }
 }
 
@@ -3049,4 +3317,193 @@ async fn promote_score_model_handler(
         tracing::warn!(error = %err, "score model promote audit flush failed");
     }
     Ok(Json(resp))
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListForecastRunsQuery {
+    limit: Option<u32>,
+}
+
+/// Validates embargo invariants, executes `SidecarPort::run_forecast`, and persists [`ForecastRunRecord`].
+///
+/// # Errors
+/// Returns `400 INVALID_ARGUMENT` on malformed fields or anti-leakage embargo violation, or
+/// upstream/database errors.
+pub(crate) async fn execute_forecast_run_with_sidecar<S: SidecarPort>(
+    store: &axpoint_db::PgStore,
+    sidecar: &S,
+    tenant_id: &str,
+    created_by: Option<Uuid>,
+    req: &ForecastRunRequest,
+) -> Result<ForecastRunResponse, AppError> {
+    validate_forecast_run_request(req)?;
+    let mut resp = sidecar.run_forecast(tenant_id, req).await?;
+    let spec_json = serde_json::to_value(req).map_err(|err| {
+        AppError::bad(
+            "INVALID_ARGUMENT",
+            format!("serialize forecast spec: {err}"),
+        )
+    })?;
+    let record = ForecastRunRecord {
+        id: Uuid::new_v4(),
+        dataset_name: req.dataset_name.trim().to_owned(),
+        model_kind: req.model_kind,
+        reconciliation: req.reconciliation,
+        horizon_steps: req.horizon_steps,
+        embargo_steps: req.embargo_steps,
+        conformal_alpha: req.conformal_alpha,
+        status: String::from("SUCCEEDED"),
+        spec_json,
+        metrics_json: resp.metrics_json.clone(),
+        output_dataset: resp
+            .output_dataset
+            .clone()
+            .or_else(|| req.output_dataset.clone()),
+        created_by,
+        created_at: Utc::now(),
+    };
+    let saved = store.save_forecast_run(tenant_id, &record).await?;
+    resp.run_id = Some(saved.id);
+    Ok(resp)
+}
+
+fn validate_forecast_run_request(req: &ForecastRunRequest) -> Result<(), AppError> {
+    if req.dataset_name.trim().is_empty()
+        || req.time_col.trim().is_empty()
+        || req.entity_col.trim().is_empty()
+        || req.value_col.trim().is_empty()
+    {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "dataset_name, time_col, entity_col, and value_col must be non-empty",
+        ));
+    }
+    if !(1..=365).contains(&req.horizon_steps) {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            format!(
+                "horizon_steps must be in 1..=365, got {}",
+                req.horizon_steps
+            ),
+        ));
+    }
+    if req.embargo_steps < 0 {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            "embargo_steps must be >= 0",
+        ));
+    }
+    if req.model_kind == ForecastModelKind::LightgbmConformal
+        && req.embargo_steps < req.horizon_steps
+    {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            format!(
+                "embargo_steps ({}) must be >= horizon_steps ({}) for LIGHTGBM_CONFORMAL",
+                req.embargo_steps, req.horizon_steps
+            ),
+        ));
+    }
+    if let Some(alpha) = req.conformal_alpha
+        && (!alpha.is_finite() || alpha <= 0.0 || alpha >= 0.5)
+    {
+        return Err(AppError::bad(
+            "INVALID_ARGUMENT",
+            format!("conformal_alpha must be in (0.0, 0.5), got {alpha}"),
+        ));
+    }
+    Ok(())
+}
+
+async fn run_forecast_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: AuthPrincipal,
+    ApiJson(req): ApiJson<ForecastRunRequest>,
+) -> Result<Json<ForecastRunResponse>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let user_id = (!principal.user_id.is_nil()).then_some(principal.user_id);
+    let resp = execute_forecast_run_with_sidecar(
+        &state.store,
+        state.sidecar.as_ref(),
+        &principal.tenant_id,
+        user_id,
+        &req,
+    )
+    .await?;
+
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id,
+        username: principal.username.clone(),
+        action: AuditAction::ForecastRun,
+        resource_ref: format!("forecast:{}", req.dataset_name.trim()),
+        status_code: 200,
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
+        trace_id: current_trace_id(),
+        detail_json: serde_json::json!({
+            "run_id": resp.run_id,
+            "model_kind": resp.model_kind,
+            "horizon_steps": req.horizon_steps,
+            "embargo_steps": req.embargo_steps,
+        }),
+        created_at: Utc::now(),
+    });
+    if let Err(err) = state.audit.flush().await {
+        tracing::warn!(error = %err, "forecast run audit flush failed");
+    }
+    Ok(Json(resp))
+}
+
+async fn list_forecast_runs_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiQuery(query): ApiQuery<ListForecastRunsQuery>,
+) -> Result<Json<Vec<ForecastRunRecord>>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let runs = state
+        .store
+        .list_forecast_runs(&principal.tenant_id, query.limit.unwrap_or(50))
+        .await?;
+    Ok(Json(runs))
+}
+
+#[cfg(test)]
+mod step49_unit_tests {
+    use super::*;
+    use axpoint_domain::enums::ForecastReconciliation;
+
+    #[test]
+    fn lightgbm_conformal_enforces_embargo_ge_horizon() {
+        let bad_req = ForecastRunRequest {
+            dataset_name: String::from("sales_daily"),
+            time_col: String::from("dt"),
+            entity_col: String::from("sku"),
+            value_col: String::from("qty"),
+            model_kind: ForecastModelKind::LightgbmConformal,
+            reconciliation: ForecastReconciliation::None,
+            horizon_steps: 14,
+            embargo_steps: 7,
+            conformal_alpha: Some(0.1),
+            hierarchy_edges: Vec::new(),
+            season_length: Some(7),
+            output_dataset: None,
+            random_seed: 42,
+        };
+        let err = validate_forecast_run_request(&bad_req);
+        assert!(matches!(
+            err,
+            Err(AppError::BadRequest {
+                code: "INVALID_ARGUMENT",
+                ..
+            })
+        ));
+
+        let ok_req = ForecastRunRequest {
+            embargo_steps: 14,
+            ..bad_req
+        };
+        assert!(validate_forecast_run_request(&ok_req).is_ok());
+    }
 }

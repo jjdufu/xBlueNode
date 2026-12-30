@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 import {
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   Sun,
 } from "lucide-react";
 import { ApiError } from "@/lib/api/client";
+import { isEnterSubmit } from "@/lib/keyboard";
 import {
   postEmbedChat,
   streamEmbedChat,
@@ -56,6 +57,13 @@ export function AgentEmbedPage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const localMsgIdRef = useRef<number>(-1);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
 
   const classifyEmbedError = useCallback(
     (err: unknown): EmbedErrorBannerState => {
@@ -462,7 +470,7 @@ export function AgentEmbedPage() {
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
+                  if (isEnterSubmit(e)) {
                     e.preventDefault();
                     void handleSend();
                   }

@@ -266,7 +266,13 @@ export function ChartPanel({
   useEffect(() => {
     if (!isCanvasChart) {
       if (chartRef.current) {
-        chartRef.current.dispose();
+        try {
+          if (!chartRef.current.isDisposed()) {
+            chartRef.current.dispose();
+          }
+        } catch {
+          // Ignore ZRender dispose error
+        }
         chartRef.current = null;
       }
       return;
@@ -280,7 +286,11 @@ export function ChartPanel({
 
     const handleResize = () => {
       if (chartRef.current && !chartRef.current.isDisposed()) {
-        chartRef.current.resize();
+        try {
+          chartRef.current.resize();
+        } catch {
+          // Ignore transient ECharts resize error
+        }
       }
     };
 
@@ -291,8 +301,12 @@ export function ChartPanel({
     return () => {
       window.removeEventListener("resize", handleResize);
       resizeObserver.disconnect();
-      if (!chart.isDisposed()) {
-        chart.dispose();
+      try {
+        if (!chart.isDisposed()) {
+          chart.dispose();
+        }
+      } catch {
+        // Ignore ZRender unmount error
       }
       chartRef.current = null;
     };
@@ -426,8 +440,12 @@ export function ChartPanel({
       locale: isZh ? "zh" : "en",
     });
 
-    chart.setOption(enhanced as echarts.EChartsOption, true);
-    chart.resize();
+    try {
+      chart.setOption(enhanced as echarts.EChartsOption, true);
+      chart.resize();
+    } catch {
+      // Ignore transient ZRender draw error
+    }
   }, [activeKind, isCanvasChart, isDark, isZh, rows, tx, xField, yField]);
 
   const kpiSummary = useMemo(() => {
@@ -461,7 +479,7 @@ export function ChartPanel({
     >
       {/* Chart Header & Switcher */}
       <div className="shrink-0 border-b border-border bg-muted/25 px-3 py-2 text-xs space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="h-3.5 w-3.5 text-xblue shrink-0" />
             <span className="font-medium truncate">

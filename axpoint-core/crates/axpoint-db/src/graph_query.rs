@@ -6,20 +6,33 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::time::Instant;
 
 use axpoint_domain::AppError;
-use axpoint_domain::enums::GraphAlgo;
+use axpoint_domain::enums::{GraphAlgo, GraphAlgoBackend, Permission, PiiCategory};
 use axpoint_domain::graph::{
     AlgoResultRow, AlgoResultsQuery, AlgoResultsResponse, AlgoRunRequest, AlgoRunResponse,
-    AlgoTopEntry, LinkRecord, NeighborQuery, PathQuery, PathResponse, SubgraphQuery,
-    SubgraphResponse, TraversalDirection, compute_params_hash,
+    AlgoTopEntry, LinkListQuery, LinkRecord, NeighborQuery, PathQuery, PathResponse,
+    SidecarGraphEdgeInput, SidecarGraphScienceRequest, SubgraphQuery, SubgraphResponse,
+    TraversalDirection, compute_params_hash,
 };
-use axpoint_domain::ports::GraphQueryPort;
+use axpoint_domain::guard::{
+    GuardPrincipalProfile, NodeTypePolicySpec, PolicyContext, PolicyTargetKind,
+};
+use axpoint_domain::ports::{
+    GraphQueryPort, GuardRepository as _, SidecarPort, StudioRepository as _,
+};
+use axpoint_domain::studio::EdgeTypeSpec;
 use axpoint_domain::topology::BlueNode;
+use axpoint_security::cedar_authz::dept_lineage;
+use axpoint_security::masking::{MaskKeyRing, mask_json_properties};
+use axpoint_security::row_policy::{
+    EdgeTypePolicyInput, insert_edge_policy, is_edge_policy_key, lookup_edge_policy,
+    resolve_edge_type_policy, strip_edge_policy_key,
+};
 use chrono::{DateTime, Utc};
 use petgraph::Direction;
 use petgraph::algo::{dijkstra, kosaraju_scc};
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::EdgeRef;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, QueryBuilder, Row, Transaction};
 use uuid::Uuid;
 
 use crate::PgStore;
@@ -357,65 +370,7 @@ impl GraphQueryPort for PgStore {
         algo: GraphAlgo,
         req: AlgoRunRequest,
     ) -> Result<AlgoRunResponse, AppError> {
-        let started = Instant::now();
-        let subgraph_slug = req
-            .subgraph
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("main");
-        let params_hash = compute_subgraph_algo_hash(algo, subgraph_slug, &req);
-
-        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
-        let type_filter = (!req.type_names.is_empty()).then_some(req.type_names.as_slice());
-        let link_filter = (!req.link_types.is_empty()).then_some(req.link_types.as_slice());
-        let (metas, edges) =
-            load_algo_subgraph_tx(&mut tx, subgraph_slug, type_filter, link_filter).await?;
-
-        if edges.len() > crate::graph_algo_duckdb::DUCKDB_PUSHDOWN_MAX_EDGES {
-            return Err(AppError::bad(
-                "LIMIT_OUT_OF_RANGE",
-                "subgraph exceeds 10,000,000 edges limit for algorithm execution",
-            ));
-        }
-
-        let edge_count = edges.len();
-        let node_count = metas.len();
-        let (backend, outcomes) = if edge_count <= crate::graph_algo_duckdb::PETGRAPH_MAX_EDGES {
-            let out = solve_petgraph_in_memory(algo, &metas, &edges, &req.params)?;
-            (axpoint_domain::enums::GraphAlgoBackend::PetgraphMemory, out)
-        } else {
-            let out = solve_duckdb_pushdown_worker(algo, &metas, edges, req.params.clone())?;
-            (axpoint_domain::enums::GraphAlgoBackend::DuckdbPushdown, out)
-        };
-
-        let computed_at = Utc::now();
-        persist_algo_outcomes_tx(
-            &mut tx,
-            tenant_id,
-            algo,
-            &params_hash,
-            computed_at,
-            &outcomes,
-        )
-        .await?;
-
-        tx.commit()
-            .await
-            .map_err(|err| AppError::Database(format!("commit run_algorithm tx failed: {err}")))?;
-
-        let top = rank_top_entries(&outcomes, 50);
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-        Ok(AlgoRunResponse {
-            algo,
-            backend,
-            params_hash,
-            node_count,
-            edge_count,
-            duration_ms,
-            top,
-        })
+        run_algorithm_local_only(self, tenant_id, algo, req, None).await
     }
 
     async fn list_algorithm_results(
@@ -530,7 +485,7 @@ impl GraphQueryPort for PgStore {
         &self,
         tenant_id: &str,
         node_ids: &[Uuid],
-        node_type_policies: &BTreeMap<String, axpoint_domain::guard::NodeTypePolicySpec>,
+        node_type_policies: &BTreeMap<String, NodeTypePolicySpec>,
     ) -> Result<HashSet<Uuid>, AppError> {
         Self::filter_visible_node_ids(self, tenant_id, node_ids, node_type_policies).await
     }
@@ -615,6 +570,1064 @@ impl PgStore {
             truncated,
         })
     }
+
+    /// Compiles and inserts `PolicyTargetKind::EdgeType` row and column masking policies for all
+    /// declared `edge_types` in `subgraph_slug` into `policy` (`02-STEP42` §42.2).
+    ///
+    /// Returns `Ok(true)` if at least one `EDGE_TYPE` column policy `exempt` selector matched `profile`.
+    ///
+    /// # Errors
+    /// Returns [`AppError`] if loading governance records fails or an invalid predicate is encountered.
+    pub async fn enrich_policy_context_with_edge_types(
+        &self,
+        tenant_id: &str,
+        subgraph_slug: &str,
+        profile: &GuardPrincipalProfile,
+        reveal_pii_requested: bool,
+        policy: &mut PolicyContext,
+    ) -> Result<bool, AppError> {
+        let clean_slug = {
+            let trimmed = subgraph_slug.trim();
+            if trimmed.is_empty() { "main" } else { trimmed }
+        };
+        let edge_types = load_effective_edge_types(self, tenant_id, clean_slug).await?;
+        if edge_types.is_empty() {
+            return Ok(false);
+        }
+
+        let departments = self.list_departments(tenant_id).await?;
+        let row_policies = self.list_row_policies(tenant_id).await?;
+        let row_defaults = self.list_row_policy_defaults(tenant_id).await?;
+        let column_policies = self.list_column_policies(tenant_id).await?;
+        let active_grants = self.list_active_grants(tenant_id).await?;
+        let lineage = dept_lineage(&profile.dept_id, &departments);
+        let has_global_pii_raw = profile.permissions.contains(&Permission::PiiRawRead);
+
+        let mut any_exempt_matched = false;
+        for et in &edge_types {
+            let default_deny = row_defaults
+                .iter()
+                .find(|d| {
+                    d.target_kind == PolicyTargetKind::EdgeType
+                        && d.target_ref.eq_ignore_ascii_case(&et.name)
+                })
+                .is_some_and(|d| d.default_deny);
+            let props: Vec<(String, PiiCategory)> = et
+                .properties
+                .iter()
+                .map(|p| (p.name.clone(), p.pii_category))
+                .collect();
+
+            let build_input = |reveal: bool| EdgeTypePolicyInput {
+                profile,
+                dept_lineage: &lineage,
+                edge_type_name: &et.name,
+                properties: &props,
+                row_policies: &row_policies,
+                default_deny,
+                column_policies: &column_policies,
+                active_grants: &active_grants,
+                reveal_pii: reveal,
+            };
+
+            let (spec, exempt) = if reveal_pii_requested && !has_global_pii_raw {
+                match resolve_edge_type_policy(&build_input(true)) {
+                    Ok(pair) => pair,
+                    Err(AppError::Forbidden("PERMISSION_DENIED")) => {
+                        resolve_edge_type_policy(&build_input(false))?
+                    }
+                    Err(other) => return Err(other),
+                }
+            } else {
+                resolve_edge_type_policy(&build_input(reveal_pii_requested))?
+            };
+            if exempt {
+                any_exempt_matched = true;
+            }
+            insert_edge_policy(policy, &et.name, spec);
+        }
+
+        if reveal_pii_requested && (has_global_pii_raw || any_exempt_matched) {
+            policy.reveal_pii_authorized = true;
+        }
+        Ok(any_exempt_matched)
+    }
+
+    /// Lists `xb_links` inside `subgraph_slug` while enforcing step-1 `EDGE_TYPE` & `NODE_TYPE`
+    /// PostgreSQL row policies and `EDGE_TYPE` property PII masking (`02-STEP42` §42.2).
+    ///
+    /// # Errors
+    /// Returns [`AppError::BadRequest`] if `limit` is out of `1..=5_000`, or [`AppError::Database`] on SQL failure.
+    pub async fn list_links_governed(
+        &self,
+        tenant_id: &str,
+        subgraph_slug: &str,
+        query: LinkListQuery,
+        policy: &PolicyContext,
+    ) -> Result<Vec<LinkRecord>, AppError> {
+        let limit = query.limit.unwrap_or(500);
+        if !(1..=5_000).contains(&limit) {
+            return Err(AppError::bad(
+                "LIMIT_OUT_OF_RANGE",
+                format!("limit must be in 1..=5000, got {limit}"),
+            ));
+        }
+        let clean_slug = {
+            let trimmed = subgraph_slug.trim();
+            if trimmed.is_empty() { "main" } else { trimmed }
+        };
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+            "WITH visible_nodes AS (SELECT id FROM xb_nodes WHERE subgraph_slug = ",
+        );
+        qb.push_bind(String::from(clean_slug));
+        if !policy.bypass_row_policies {
+            append_gq_node_policy_case(&mut qb, &policy.node_types);
+        }
+        qb.push(
+            ") SELECT l.id, l.link_type, l.src_node_id, l.dst_node_id, l.weight,
+                    l.properties, l.source_dataset_id, l.valid_from, l.valid_to,
+                    l.created_at, l.updated_at
+               FROM (SELECT * FROM xb_links WHERE subgraph_slug = ",
+        );
+        qb.push_bind(String::from(clean_slug));
+        if let Some(nid) = query.node_id {
+            qb.push(" AND (src_node_id = ");
+            qb.push_bind(nid);
+            qb.push(" OR dst_node_id = ");
+            qb.push_bind(nid);
+            qb.push(")");
+        }
+        if let Some(lt) = query
+            .link_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            qb.push(" AND link_type = ");
+            qb.push_bind(String::from(lt));
+        }
+        if !policy.bypass_row_policies {
+            append_gq_edge_policy_case(&mut qb, &policy.node_types);
+        }
+        qb.push(
+            ") l
+               JOIN visible_nodes s ON s.id = l.src_node_id
+               JOIN visible_nodes d ON d.id = l.dst_node_id
+              ORDER BY l.created_at ASC, l.id ASC
+              LIMIT ",
+        );
+        qb.push_bind(i64::from(limit));
+
+        let rows = qb
+            .build()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|err| AppError::Database(format!("list_links_governed failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit list_links_governed tx failed: {err}"))
+        })?;
+
+        let mut links: Vec<LinkRecord> = rows.iter().map(decode_link_record).collect();
+        apply_governed_link_masks(tenant_id, &mut links, policy)?;
+        Ok(links)
+    }
+
+    /// Traverses `1..=4` hops from `query.node_id` while pruning invisible edges (`EDGE_TYPE`)
+    /// and invisible vertices (`NODE_TYPE`) at SQL traversal step 1 and masking properties (`02-STEP42` §42.2).
+    ///
+    /// # Errors
+    /// Returns `LIMIT_OUT_OF_RANGE`, `NODE_NOT_FOUND` (if seed is absent or hidden), or `Database`.
+    pub async fn query_neighbors_governed(
+        &self,
+        tenant_id: &str,
+        query: NeighborQuery,
+        policy: &PolicyContext,
+    ) -> Result<SubgraphResponse, AppError> {
+        if policy.bypass_row_policies || !gq_has_any_row_filter(&policy.node_types) {
+            let mut resp = self.query_neighbors(tenant_id, query).await?;
+            apply_governed_node_and_link_masks(
+                tenant_id,
+                &mut resp.nodes,
+                &mut resp.links,
+                policy,
+            )?;
+            return Ok(resp);
+        }
+        if !(1..=4).contains(&query.depth) {
+            return Err(AppError::bad(
+                "LIMIT_OUT_OF_RANGE",
+                format!("depth must be in 1..=4, got {}", query.depth),
+            ));
+        }
+        if !(1..=2_000).contains(&query.limit) {
+            return Err(AppError::bad(
+                "LIMIT_OUT_OF_RANGE",
+                format!("limit must be in 1..=2000, got {}", query.limit),
+            ));
+        }
+
+        let max_depth = i32::try_from(query.depth).unwrap_or(1);
+        let limit_usize = usize::try_from(query.limit).unwrap_or(500);
+        let fetch_limit = i64::from(query.limit).saturating_add(1);
+        let link_types = parse_csv_list(query.link_types.as_deref());
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let mut ordered_ids = collect_governed_neighbor_ids_tx(
+            &mut tx,
+            query.node_id,
+            max_depth,
+            fetch_limit,
+            query.direction,
+            link_types.as_deref(),
+            &policy.node_types,
+        )
+        .await?;
+        let truncated = ordered_ids.len() > limit_usize;
+        if truncated {
+            ordered_ids.truncate(limit_usize);
+        }
+
+        let mut nodes = load_nodes_preserving_order_tx(&mut tx, &ordered_ids).await?;
+        let mut links = load_governed_induced_links_tx(
+            &mut tx,
+            "main",
+            &ordered_ids,
+            link_types.as_deref(),
+            &policy.node_types,
+        )
+        .await?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit query_neighbors_governed tx failed: {err}"))
+        })?;
+
+        apply_governed_node_and_link_masks(tenant_id, &mut nodes, &mut links, policy)?;
+        Ok(SubgraphResponse {
+            nodes,
+            links,
+            truncated,
+        })
+    }
+
+    /// Computes shortest path (`1..=6` hops) while pruning invisible edges (`EDGE_TYPE`) and
+    /// invisible vertices (`NODE_TYPE`) prior to path search, routing over visible edges only (`02-STEP42` §42.2).
+    ///
+    /// # Errors
+    /// Returns `LIMIT_OUT_OF_RANGE`, `NODE_NOT_FOUND` (if an endpoint does not exist in DB), or `Database`.
+    pub async fn query_shortest_path_governed(
+        &self,
+        tenant_id: &str,
+        query: PathQuery,
+        policy: &PolicyContext,
+    ) -> Result<PathResponse, AppError> {
+        if policy.bypass_row_policies || !gq_has_any_row_filter(&policy.node_types) {
+            let mut resp = self.query_shortest_path(tenant_id, query).await?;
+            apply_governed_node_and_link_masks(
+                tenant_id,
+                &mut resp.nodes,
+                &mut resp.links,
+                policy,
+            )?;
+            return Ok(resp);
+        }
+        if !(1..=6).contains(&query.max_depth) {
+            return Err(AppError::bad(
+                "LIMIT_OUT_OF_RANGE",
+                format!("max_depth must be in 1..=6, got {}", query.max_depth),
+            ));
+        }
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let endpoint_rows = sqlx::query(
+            "SELECT id, type_name, node_key, title, properties, metrics,
+                    geo_lng, geo_lat, source_dataset_id, source_row_key,
+                    row_version, created_at, updated_at
+               FROM xb_nodes
+              WHERE subgraph_slug = 'main' AND id = ANY($1)",
+        )
+        .bind(vec![query.from, query.to])
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Database(format!("verify governed path endpoints failed: {err}"))
+        })?;
+
+        let endpoint_nodes: Vec<BlueNode> = endpoint_rows.iter().map(decode_blue_node).collect();
+        let from_node = endpoint_nodes
+            .iter()
+            .find(|n| n.id == query.from)
+            .cloned()
+            .ok_or(AppError::NotFound("NODE_NOT_FOUND"))?;
+        if !endpoint_nodes.iter().any(|n| n.id == query.to) {
+            return Err(AppError::NotFound("NODE_NOT_FOUND"));
+        }
+
+        let mut ep_vis_qb: QueryBuilder<Postgres> =
+            QueryBuilder::new("SELECT id FROM xb_nodes WHERE subgraph_slug = 'main' AND id = ANY(");
+        ep_vis_qb.push_bind(vec![query.from, query.to]);
+        ep_vis_qb.push(")");
+        append_gq_node_policy_case(&mut ep_vis_qb, &policy.node_types);
+        let vis_ep_rows =
+            ep_vis_qb.build().fetch_all(&mut *tx).await.map_err(|err| {
+                AppError::Database(format!("check path endpoint visibility: {err}"))
+            })?;
+        let vis_eps: HashSet<Uuid> = vis_ep_rows.into_iter().map(|r| r.get("id")).collect();
+        if !vis_eps.contains(&query.from) || !vis_eps.contains(&query.to) {
+            tx.commit().await.map_err(|err| {
+                AppError::Database(format!("commit hidden endpoint path tx: {err}"))
+            })?;
+            return Ok(PathResponse {
+                path: Vec::new(),
+                nodes: Vec::new(),
+                links: Vec::new(),
+                total_cost: None,
+            });
+        }
+
+        if query.from == query.to {
+            tx.commit().await.map_err(|err| {
+                AppError::Database(format!("commit trivial governed path tx failed: {err}"))
+            })?;
+            let mut single_links = Vec::new();
+            let mut single_nodes = vec![from_node];
+            apply_governed_node_and_link_masks(
+                tenant_id,
+                &mut single_nodes,
+                &mut single_links,
+                policy,
+            )?;
+            return Ok(PathResponse {
+                path: vec![query.from],
+                nodes: single_nodes,
+                links: Vec::new(),
+                total_cost: Some(0.0),
+            });
+        }
+
+        let mut resp = compute_governed_shortest_path_tx(
+            &mut tx,
+            query.from,
+            query.to,
+            query.max_depth,
+            query.weighted,
+            &policy.node_types,
+        )
+        .await?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit query_shortest_path_governed tx: {err}"))
+        })?;
+
+        apply_governed_node_and_link_masks(tenant_id, &mut resp.nodes, &mut resp.links, policy)?;
+        Ok(resp)
+    }
+
+    /// Queries a subgraph slice while enforcing step-1 `NODE_TYPE` and `EDGE_TYPE` row policies
+    /// and masking node/edge properties (`02-STEP42` §42.2).
+    ///
+    /// # Errors
+    /// Returns `LIMIT_OUT_OF_RANGE` or `Database`.
+    pub async fn query_subgraph_governed(
+        &self,
+        tenant_id: &str,
+        query: SubgraphQuery,
+        policy: &PolicyContext,
+    ) -> Result<SubgraphResponse, AppError> {
+        if policy.bypass_row_policies || !gq_has_any_row_filter(&policy.node_types) {
+            let mut resp = self.query_subgraph(tenant_id, query).await?;
+            apply_governed_node_and_link_masks(
+                tenant_id,
+                &mut resp.nodes,
+                &mut resp.links,
+                policy,
+            )?;
+            return Ok(resp);
+        }
+
+        let subgraph_slug = query
+            .subgraph
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("main");
+        let src_type = query
+            .src_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let edge_type = query
+            .edge_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let dst_type = query
+            .dst_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let type_names = parse_csv_list(query.type_names.as_deref());
+        let link_types = parse_csv_list(query.link_types.as_deref());
+
+        if src_type.is_some() || edge_type.is_some() || dst_type.is_some() {
+            let clamped = query.limit.clamp(1, 2_000);
+            let limit_usize = usize::try_from(clamped).unwrap_or(2_000);
+            let mut resp = self
+                .query_governed_pattern_subgraph(
+                    tenant_id,
+                    PatternSubgraphFilter {
+                        subgraph_slug,
+                        src_type,
+                        edge_type,
+                        dst_type,
+                        type_names: type_names.as_deref(),
+                        link_types: link_types.as_deref(),
+                        limit_usize,
+                    },
+                    &policy.node_types,
+                )
+                .await?;
+            apply_governed_node_and_link_masks(
+                tenant_id,
+                &mut resp.nodes,
+                &mut resp.links,
+                policy,
+            )?;
+            return Ok(resp);
+        }
+
+        if !(1..=2_000).contains(&query.limit) {
+            return Err(AppError::bad(
+                "LIMIT_OUT_OF_RANGE",
+                format!("limit must be in 1..=2000, got {}", query.limit),
+            ));
+        }
+
+        self.load_governed_full_subgraph_slice(
+            tenant_id,
+            subgraph_slug,
+            query.limit,
+            type_names.as_deref(),
+            link_types.as_deref(),
+            policy,
+        )
+        .await
+    }
+
+    async fn load_governed_full_subgraph_slice(
+        &self,
+        tenant_id: &str,
+        subgraph_slug: &str,
+        limit: u32,
+        type_names: Option<&[String]>,
+        link_types: Option<&[String]>,
+        policy: &PolicyContext,
+    ) -> Result<SubgraphResponse, AppError> {
+        let limit_usize = usize::try_from(limit).unwrap_or(2_000);
+        let fetch_limit = i64::from(limit).saturating_add(1);
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+            "SELECT id, type_name, node_key, title, properties, metrics,
+                    geo_lng, geo_lat, source_dataset_id, source_row_key,
+                    row_version, created_at, updated_at
+               FROM xb_nodes
+              WHERE subgraph_slug = ",
+        );
+        qb.push_bind(String::from(subgraph_slug));
+        if let Some(tns) = type_names {
+            qb.push(" AND type_name = ANY(");
+            qb.push_bind(tns.to_vec());
+            qb.push(")");
+        }
+        append_gq_node_policy_case(&mut qb, &policy.node_types);
+        qb.push(" ORDER BY updated_at DESC, id ASC LIMIT ");
+        qb.push_bind(fetch_limit);
+
+        let rows = qb.build().fetch_all(&mut *tx).await.map_err(|err| {
+            AppError::Database(format!("query_subgraph_governed nodes failed: {err}"))
+        })?;
+
+        let mut nodes: Vec<BlueNode> = rows.iter().map(decode_blue_node).collect();
+        let truncated = nodes.len() > limit_usize;
+        if truncated {
+            nodes.truncate(limit_usize);
+        }
+
+        let node_ids: Vec<Uuid> = nodes.iter().map(|n| n.id).collect();
+        let mut links = load_governed_induced_links_tx(
+            &mut tx,
+            subgraph_slug,
+            &node_ids,
+            link_types,
+            &policy.node_types,
+        )
+        .await?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit query_subgraph_governed tx failed: {err}"))
+        })?;
+
+        apply_governed_node_and_link_masks(tenant_id, &mut nodes, &mut links, policy)?;
+        Ok(SubgraphResponse {
+            nodes,
+            links,
+            truncated,
+        })
+    }
+
+    async fn query_governed_pattern_subgraph(
+        &self,
+        tenant_id: &str,
+        filter: PatternSubgraphFilter<'_>,
+        policies: &BTreeMap<String, NodeTypePolicySpec>,
+    ) -> Result<SubgraphResponse, AppError> {
+        const PATTERN_EDGE_SAFETY_CAP: usize = 200_000;
+        let fetch_cap = i64::try_from(PATTERN_EDGE_SAFETY_CAP.saturating_add(1)).unwrap_or(200_001);
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+            "WITH visible_nodes AS (SELECT id, type_name FROM xb_nodes WHERE subgraph_slug = ",
+        );
+        qb.push_bind(String::from(filter.subgraph_slug));
+        append_gq_node_policy_case(&mut qb, policies);
+        qb.push(
+            ") SELECT l.id, l.link_type, l.src_node_id, l.dst_node_id, l.weight,
+                      l.properties, l.source_dataset_id, l.valid_from, l.valid_to,
+                      l.created_at, l.updated_at
+                 FROM (SELECT * FROM xb_links WHERE subgraph_slug = ",
+        );
+        qb.push_bind(String::from(filter.subgraph_slug));
+        if let Some(et) = filter.edge_type {
+            qb.push(" AND link_type = ");
+            qb.push_bind(String::from(et));
+        }
+        if let Some(lts) = filter.link_types {
+            qb.push(" AND link_type = ANY(");
+            qb.push_bind(lts.to_vec());
+            qb.push(")");
+        }
+        append_gq_edge_policy_case(&mut qb, policies);
+        qb.push(
+            ") l
+                 JOIN visible_nodes s ON s.id = l.src_node_id
+                 JOIN visible_nodes d ON d.id = l.dst_node_id
+                WHERE TRUE",
+        );
+        if let Some(st) = filter.src_type {
+            qb.push(" AND s.type_name = ");
+            qb.push_bind(String::from(st));
+        }
+        if let Some(dt) = filter.dst_type {
+            qb.push(" AND d.type_name = ");
+            qb.push_bind(String::from(dt));
+        }
+        if let Some(tns) = filter.type_names {
+            qb.push(" AND s.type_name = ANY(");
+            qb.push_bind(tns.to_vec());
+            qb.push(") AND d.type_name = ANY(");
+            qb.push_bind(tns.to_vec());
+            qb.push(")");
+        }
+        qb.push(" ORDER BY l.created_at ASC, l.id ASC LIMIT ");
+        qb.push_bind(fetch_cap);
+
+        let link_rows = qb.build().fetch_all(&mut *tx).await.map_err(|err| {
+            AppError::Database(format!(
+                "query_governed_pattern_subgraph links failed: {err}"
+            ))
+        })?;
+
+        let hit_edge_cap = link_rows.len() > PATTERN_EDGE_SAFETY_CAP;
+        let decoded_links: Vec<LinkRecord> = link_rows
+            .iter()
+            .take(PATTERN_EDGE_SAFETY_CAP)
+            .map(decode_link_record)
+            .collect();
+        let (ordered_ids, links, truncated) =
+            select_pattern_links_within_node_limit(decoded_links, filter.limit_usize, hit_edge_cap);
+
+        let nodes = load_nodes_preserving_order_for_subgraph_tx(
+            &mut tx,
+            filter.subgraph_slug,
+            &ordered_ids,
+        )
+        .await?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit query_governed_pattern_subgraph tx: {err}"))
+        })?;
+
+        Ok(SubgraphResponse {
+            nodes,
+            links,
+            truncated,
+        })
+    }
+}
+
+async fn load_effective_edge_types(
+    store: &PgStore,
+    tenant_id: &str,
+    subgraph_slug: &str,
+) -> Result<Vec<EdgeTypeSpec>, AppError> {
+    let mut by_name: BTreeMap<String, EdgeTypeSpec> = BTreeMap::new();
+    if let Ok(main_pub) = store.get_published_schema(tenant_id, "main").await {
+        for et in main_pub.doc.edge_types {
+            by_name.insert(et.name.to_ascii_lowercase(), et);
+        }
+    }
+    if subgraph_slug != "main" {
+        if let Ok(published) = store.get_published_schema(tenant_id, subgraph_slug).await {
+            for et in published.doc.edge_types {
+                by_name.insert(et.name.to_ascii_lowercase(), et);
+            }
+        }
+        if let Ok(drafts) = store
+            .list_drafts(
+                tenant_id,
+                subgraph_slug,
+                Some(axpoint_domain::studio::DraftStatus::Draft),
+            )
+            .await
+        {
+            for draft in drafts {
+                for et in draft.schema_doc.edge_types {
+                    by_name.insert(et.name.to_ascii_lowercase(), et);
+                }
+            }
+        }
+    }
+    Ok(by_name.into_values().collect())
+}
+
+fn gq_has_any_row_filter(policies: &BTreeMap<String, NodeTypePolicySpec>) -> bool {
+    policies.values().any(|spec| spec.pg_row_filter.is_some())
+}
+
+fn append_gq_node_policy_case(
+    qb: &mut QueryBuilder<Postgres>,
+    policies: &BTreeMap<String, NodeTypePolicySpec>,
+) {
+    let active: Vec<(&String, &String)> = policies
+        .iter()
+        .filter(|(k, _)| !is_edge_policy_key(k))
+        .filter_map(|(tname, spec)| spec.pg_row_filter.as_ref().map(|pred| (tname, pred)))
+        .collect();
+    if active.is_empty() {
+        return;
+    }
+    qb.push(" AND (CASE");
+    for (tname, pred) in active {
+        qb.push(" WHEN LOWER(type_name) = LOWER(");
+        qb.push_bind(tname.clone());
+        qb.push(") THEN (");
+        qb.push(pred.as_str());
+        qb.push(")");
+    }
+    qb.push(" ELSE TRUE END)");
+}
+
+fn append_gq_edge_policy_case(
+    qb: &mut QueryBuilder<Postgres>,
+    policies: &BTreeMap<String, NodeTypePolicySpec>,
+) {
+    let active: Vec<(&str, &str)> = policies
+        .iter()
+        .filter_map(|(k, spec)| {
+            let edge_name = strip_edge_policy_key(k)?;
+            spec.pg_row_filter.as_deref().map(|pred| (edge_name, pred))
+        })
+        .collect();
+    if active.is_empty() {
+        return;
+    }
+    qb.push(" AND (CASE");
+    for (ename, pred) in active {
+        qb.push(" WHEN LOWER(link_type) = LOWER(");
+        qb.push_bind(String::from(ename));
+        qb.push(") THEN (");
+        qb.push(pred);
+        qb.push(")");
+    }
+    qb.push(" ELSE TRUE END)");
+}
+
+async fn load_governed_induced_links_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    subgraph_slug: &str,
+    node_ids: &[Uuid],
+    link_types: Option<&[String]>,
+    policies: &BTreeMap<String, NodeTypePolicySpec>,
+) -> Result<Vec<LinkRecord>, AppError> {
+    if node_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "SELECT id, link_type, src_node_id, dst_node_id, weight,
+                properties, source_dataset_id, valid_from, valid_to, created_at, updated_at
+           FROM xb_links
+          WHERE subgraph_slug = ",
+    );
+    qb.push_bind(String::from(subgraph_slug));
+    qb.push(" AND src_node_id = ANY(");
+    qb.push_bind(node_ids.to_vec());
+    qb.push(") AND dst_node_id = ANY(");
+    qb.push_bind(node_ids.to_vec());
+    qb.push(")");
+    if let Some(lts) = link_types {
+        qb.push(" AND link_type = ANY(");
+        qb.push_bind(lts.to_vec());
+        qb.push(")");
+    }
+    append_gq_edge_policy_case(&mut qb, policies);
+    qb.push(" ORDER BY created_at ASC, id ASC");
+
+    let rows = qb.build().fetch_all(&mut **tx).await.map_err(|err| {
+        AppError::Database(format!("load governed induced xb_links failed: {err}"))
+    })?;
+    Ok(rows.iter().map(decode_link_record).collect())
+}
+
+async fn collect_governed_neighbor_ids_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    seed_id: Uuid,
+    max_depth: i32,
+    fetch_limit: i64,
+    direction: TraversalDirection,
+    link_types: Option<&[String]>,
+    policies: &BTreeMap<String, NodeTypePolicySpec>,
+) -> Result<Vec<Uuid>, AppError> {
+    let mut seed_qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "SELECT EXISTS(SELECT 1 FROM xb_nodes WHERE subgraph_slug = 'main' AND id = ",
+    );
+    seed_qb.push_bind(seed_id);
+    append_gq_node_policy_case(&mut seed_qb, policies);
+    seed_qb.push(")");
+    let seed_visible: bool = seed_qb
+        .build_query_scalar()
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|err| AppError::Database(format!("check governed seed node failed: {err}")))?;
+    if !seed_visible {
+        return Err(AppError::NotFound("NODE_NOT_FOUND"));
+    }
+
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "WITH RECURSIVE visible_nodes AS (SELECT id FROM xb_nodes WHERE subgraph_slug = 'main'",
+    );
+    append_gq_node_policy_case(&mut qb, policies);
+    qb.push("), visible_links AS (SELECT id, link_type, src_node_id, dst_node_id FROM xb_links WHERE subgraph_slug = 'main'");
+    if let Some(lts) = link_types {
+        qb.push(" AND link_type = ANY(");
+        qb.push_bind(lts.to_vec());
+        qb.push(")");
+    }
+    append_gq_edge_policy_case(&mut qb, policies);
+    qb.push("), walk AS (SELECT ");
+    qb.push_bind(seed_id);
+    qb.push("::uuid AS node_id, 0 AS hop, ARRAY[");
+    qb.push_bind(seed_id);
+    qb.push("::uuid] AS path UNION ALL ");
+    match direction {
+        TraversalDirection::Out => {
+            qb.push(
+                "SELECT l.dst_node_id AS node_id, g.hop + 1 AS hop, g.path || l.dst_node_id AS path
+                   FROM walk g
+                   JOIN visible_links l ON l.src_node_id = g.node_id
+                   JOIN visible_nodes vn ON vn.id = l.dst_node_id
+                  WHERE g.hop < ",
+            );
+            qb.push_bind(max_depth);
+            qb.push(" AND NOT (l.dst_node_id = ANY(g.path))");
+        }
+        TraversalDirection::In => {
+            qb.push(
+                "SELECT l.src_node_id AS node_id, g.hop + 1 AS hop, g.path || l.src_node_id AS path
+                   FROM walk g
+                   JOIN visible_links l ON l.dst_node_id = g.node_id
+                   JOIN visible_nodes vn ON vn.id = l.src_node_id
+                  WHERE g.hop < ",
+            );
+            qb.push_bind(max_depth);
+            qb.push(" AND NOT (l.src_node_id = ANY(g.path))");
+        }
+        TraversalDirection::Both => {
+            qb.push(
+                "SELECT CASE WHEN l.src_node_id = g.node_id THEN l.dst_node_id ELSE l.src_node_id END AS node_id,
+                        g.hop + 1 AS hop,
+                        g.path || (CASE WHEN l.src_node_id = g.node_id THEN l.dst_node_id ELSE l.src_node_id END) AS path
+                   FROM walk g
+                   JOIN visible_links l ON (l.src_node_id = g.node_id OR l.dst_node_id = g.node_id)
+                   JOIN visible_nodes vn ON vn.id = (CASE WHEN l.src_node_id = g.node_id THEN l.dst_node_id ELSE l.src_node_id END)
+                  WHERE g.hop < ",
+            );
+            qb.push_bind(max_depth);
+            qb.push(" AND NOT ((CASE WHEN l.src_node_id = g.node_id THEN l.dst_node_id ELSE l.src_node_id END) = ANY(g.path))");
+        }
+    }
+    qb.push(") SELECT node_id, MIN(hop) AS min_hop FROM walk GROUP BY node_id ORDER BY min_hop ASC, node_id ASC LIMIT ");
+    qb.push_bind(fetch_limit);
+
+    let id_rows =
+        qb.build().fetch_all(&mut **tx).await.map_err(|err| {
+            AppError::Database(format!("query_neighbors_governed CTE failed: {err}"))
+        })?;
+    Ok(id_rows.into_iter().map(|r| r.get("node_id")).collect())
+}
+
+async fn load_governed_reachable_path_edges_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    from: Uuid,
+    max_d: i32,
+    policies: &BTreeMap<String, NodeTypePolicySpec>,
+) -> Result<Vec<sqlx::postgres::PgRow>, AppError> {
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "WITH RECURSIVE visible_nodes AS (SELECT id FROM xb_nodes WHERE subgraph_slug = 'main'",
+    );
+    append_gq_node_policy_case(&mut qb, policies);
+    qb.push(
+        "), visible_links AS (
+             SELECT id, link_type, src_node_id, dst_node_id, weight,
+                    properties, source_dataset_id, valid_from, valid_to, created_at, updated_at
+               FROM xb_links
+              WHERE subgraph_slug = 'main'",
+    );
+    append_gq_edge_policy_case(&mut qb, policies);
+    qb.push(
+        "), reach AS (
+             SELECT ",
+    );
+    qb.push_bind(from);
+    qb.push("::uuid AS node_id, 0 AS hop, ARRAY[");
+    qb.push_bind(from);
+    qb.push(
+        "::uuid] AS path
+             UNION ALL
+             SELECT l.dst_node_id, r.hop + 1, r.path || l.dst_node_id
+               FROM reach r
+               JOIN visible_links l ON l.src_node_id = r.node_id
+               JOIN visible_nodes vn ON vn.id = l.dst_node_id
+              WHERE r.hop < ",
+    );
+    qb.push_bind(max_d);
+    qb.push(
+        " AND NOT (l.dst_node_id = ANY(r.path))
+         ),
+         distinct_nodes AS (SELECT DISTINCT node_id FROM reach)
+         SELECT l.id, l.link_type, l.src_node_id, l.dst_node_id, l.weight,
+                l.properties, l.source_dataset_id, l.valid_from, l.valid_to, l.created_at, l.updated_at
+           FROM visible_links l
+           JOIN visible_nodes vd ON vd.id = l.dst_node_id
+          WHERE l.src_node_id IN (SELECT node_id FROM distinct_nodes)
+          LIMIT 200001",
+    );
+
+    let rows = qb
+        .build()
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|err| AppError::Database(format!("load governed path subgraph: {err}")))?;
+    if rows.len() > 200_000 {
+        return Err(AppError::bad(
+            "LIMIT_OUT_OF_RANGE",
+            "candidate subgraph exceeds 200,000 edges limit",
+        ));
+    }
+    Ok(rows)
+}
+
+async fn compute_governed_shortest_path_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    from: Uuid,
+    to: Uuid,
+    max_depth: u32,
+    weighted: bool,
+    policies: &BTreeMap<String, NodeTypePolicySpec>,
+) -> Result<PathResponse, AppError> {
+    let max_d = i32::try_from(max_depth).unwrap_or(6);
+    let rows = load_governed_reachable_path_edges_tx(tx, from, max_d, policies).await?;
+
+    let mut graph = DiGraph::<Uuid, LinkRecord>::new();
+    let mut node_map: HashMap<Uuid, NodeIndex> = HashMap::new();
+    let start_idx = *node_map.entry(from).or_insert_with(|| graph.add_node(from));
+
+    for r in &rows {
+        let mut link = decode_link_record(r);
+        if weighted {
+            link.weight = link.weight.max(1e-9);
+        }
+        let u = *node_map
+            .entry(link.src_node_id)
+            .or_insert_with(|| graph.add_node(link.src_node_id));
+        let v = *node_map
+            .entry(link.dst_node_id)
+            .or_insert_with(|| graph.add_node(link.dst_node_id));
+        graph.add_edge(u, v, link);
+    }
+
+    let Some(&goal_idx) = node_map.get(&to) else {
+        return Ok(PathResponse {
+            path: Vec::new(),
+            nodes: Vec::new(),
+            links: Vec::new(),
+            total_cost: None,
+        });
+    };
+
+    let found_path = if weighted {
+        run_hop_bounded_dijkstra(&graph, start_idx, goal_idx, to, max_depth)
+    } else {
+        run_unweighted_shortest_path_in_graph(&graph, start_idx, goal_idx, to, max_depth)
+    };
+    let Some((rev_nodes, rev_links, total_cost)) = found_path else {
+        return Ok(PathResponse {
+            path: Vec::new(),
+            nodes: Vec::new(),
+            links: Vec::new(),
+            total_cost: None,
+        });
+    };
+
+    let nodes = load_nodes_preserving_order_tx(tx, &rev_nodes).await?;
+    Ok(PathResponse {
+        path: rev_nodes,
+        nodes,
+        links: rev_links,
+        total_cost: Some(total_cost),
+    })
+}
+
+fn run_unweighted_shortest_path_in_graph(
+    graph: &DiGraph<Uuid, LinkRecord>,
+    start_idx: NodeIndex,
+    goal_idx: NodeIndex,
+    goal_uuid: Uuid,
+    max_depth: u32,
+) -> Option<(Vec<Uuid>, Vec<LinkRecord>, f64)> {
+    let mut visited: HashSet<NodeIndex> = HashSet::from([start_idx]);
+    let mut parent: HashMap<NodeIndex, (NodeIndex, LinkRecord)> = HashMap::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((start_idx, 0_u32));
+
+    let mut found_hops: Option<u32> = None;
+    while let Some((node, hops)) = queue.pop_front() {
+        if node == goal_idx {
+            found_hops = Some(hops);
+            break;
+        }
+        if hops >= max_depth {
+            continue;
+        }
+        let mut out_edges: Vec<(NodeIndex, LinkRecord)> = graph
+            .edges_directed(node, Direction::Outgoing)
+            .filter_map(|e| {
+                let nxt = e.target();
+                (!visited.contains(&nxt)).then(|| (nxt, e.weight().clone()))
+            })
+            .collect();
+        out_edges.sort_by(|a, b| {
+            let ua = graph.node_weight(a.0).copied().unwrap_or_default();
+            let ub = graph.node_weight(b.0).copied().unwrap_or_default();
+            ua.cmp(&ub)
+        });
+        for (nxt, link) in out_edges {
+            if visited.insert(nxt) {
+                parent.insert(nxt, (node, link));
+                queue.push_back((nxt, hops.saturating_add(1)));
+            }
+        }
+    }
+
+    let final_hops = found_hops?;
+    let mut rev_nodes = vec![goal_uuid];
+    let mut rev_links = Vec::new();
+    let mut cur = goal_idx;
+    while cur != start_idx {
+        let (prev, link) = parent.remove(&cur)?;
+        if let Some(&uid) = graph.node_weight(prev) {
+            rev_nodes.push(uid);
+        }
+        rev_links.push(link);
+        cur = prev;
+    }
+    rev_nodes.reverse();
+    rev_links.reverse();
+    Some((
+        rev_nodes,
+        rev_links,
+        usize_to_f64(usize::try_from(final_hops).unwrap_or(0)),
+    ))
+}
+
+fn apply_governed_link_masks_with_key(
+    links: &mut [LinkRecord],
+    policy: &PolicyContext,
+    tenant_key: &[u8; 32],
+) {
+    for link in links {
+        if let Some(spec) = lookup_edge_policy(policy, &link.link_type) {
+            mask_json_properties(&mut link.properties, &spec.property_masks, tenant_key);
+        }
+    }
+}
+
+fn apply_governed_link_masks(
+    tenant_id: &str,
+    links: &mut [LinkRecord],
+    policy: &PolicyContext,
+) -> Result<(), AppError> {
+    let any_edge_mask = policy
+        .node_types
+        .iter()
+        .any(|(k, spec)| is_edge_policy_key(k) && !spec.property_masks.is_empty());
+    if !any_edge_mask || links.is_empty() {
+        return Ok(());
+    }
+    let tenant_key = MaskKeyRing::from_env()?.tenant_key(tenant_id);
+    apply_governed_link_masks_with_key(links, policy, &tenant_key);
+    Ok(())
+}
+
+fn apply_governed_node_and_link_masks(
+    tenant_id: &str,
+    nodes: &mut [BlueNode],
+    links: &mut [LinkRecord],
+    policy: &PolicyContext,
+) -> Result<(), AppError> {
+    let any_node_mask = policy
+        .node_types
+        .iter()
+        .any(|(k, spec)| !is_edge_policy_key(k) && !spec.property_masks.is_empty());
+    let any_edge_mask = policy
+        .node_types
+        .iter()
+        .any(|(k, spec)| is_edge_policy_key(k) && !spec.property_masks.is_empty());
+    let mask_nodes = any_node_mask && !nodes.is_empty();
+    let mask_links = any_edge_mask && !links.is_empty();
+    if !mask_nodes && !mask_links {
+        return Ok(());
+    }
+    let tenant_key = MaskKeyRing::from_env()?.tenant_key(tenant_id);
+    if mask_nodes {
+        for node in nodes {
+            if let Some(spec) = policy.node_types.get(&node.type_name).or_else(|| {
+                policy
+                    .node_types
+                    .iter()
+                    .find(|(k, _)| {
+                        !is_edge_policy_key(k) && k.eq_ignore_ascii_case(&node.type_name)
+                    })
+                    .map(|(_, v)| v)
+            }) {
+                mask_json_properties(&mut node.properties, &spec.property_masks, &tenant_key);
+            }
+        }
+    }
+    if mask_links {
+        apply_governed_link_masks_with_key(links, policy, &tenant_key);
+    }
+    Ok(())
 }
 
 fn select_pattern_links_within_node_limit(
@@ -1122,24 +2135,299 @@ fn compute_subgraph_algo_hash(
     )
 }
 
-async fn load_algo_subgraph_tx(
+#[derive(Debug, Clone)]
+struct GovernedTopoEdge {
+    src: Uuid,
+    dst: Uuid,
+    edge_type: String,
+    weight: f64,
+    event_ts: Option<DateTime<Utc>>,
+}
+
+async fn run_algorithm_local_only(
+    store: &PgStore,
+    tenant_id: &str,
+    algo: GraphAlgo,
+    req: AlgoRunRequest,
+    policy: Option<&PolicyContext>,
+) -> Result<AlgoRunResponse, AppError> {
+    let started = Instant::now();
+    let subgraph_slug = req
+        .subgraph
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
+    let params_hash = compute_subgraph_algo_hash(algo, subgraph_slug, &req);
+
+    let mut tx = begin_tenant_tx(store.pool(), tenant_id).await?;
+    let type_filter = (!req.type_names.is_empty()).then_some(req.type_names.as_slice());
+    let link_filter = (!req.link_types.is_empty()).then_some(req.link_types.as_slice());
+    let (metas, topo_edges) =
+        load_governed_algo_subgraph_tx(&mut tx, subgraph_slug, type_filter, link_filter, policy)
+            .await?;
+
+    if topo_edges.len() > crate::graph_algo_duckdb::DUCKDB_PUSHDOWN_MAX_EDGES {
+        return Err(AppError::bad(
+            "LIMIT_OUT_OF_RANGE",
+            "subgraph exceeds 10,000,000 edges limit for algorithm execution",
+        ));
+    }
+
+    let edge_count = topo_edges.len();
+    let node_count = metas.len();
+    let backend = select_graph_algo_backend(algo, edge_count, &req.params);
+    let outcomes = dispatch_local_backend(algo, backend, &metas, topo_edges, &req.params)?;
+
+    let computed_at = Utc::now();
+    persist_algo_outcomes_tx(
+        &mut tx,
+        tenant_id,
+        algo,
+        &params_hash,
+        computed_at,
+        &outcomes,
+    )
+    .await?;
+
+    tx.commit()
+        .await
+        .map_err(|err| AppError::Database(format!("commit run_algorithm tx failed: {err}")))?;
+
+    let top = rank_top_entries(&outcomes, 50);
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    Ok(AlgoRunResponse {
+        algo,
+        backend,
+        params_hash,
+        node_count,
+        edge_count,
+        duration_ms,
+        top,
+    })
+}
+
+fn dispatch_local_backend(
+    algo: GraphAlgo,
+    backend: GraphAlgoBackend,
+    metas: &[AlgoNodeMeta],
+    topo_edges: Vec<GovernedTopoEdge>,
+    params: &serde_json::Value,
+) -> Result<Vec<ComputedNodeOutcome>, AppError> {
+    let simple: Vec<(Uuid, Uuid, f64)> = topo_edges
+        .into_iter()
+        .map(|e| (e.src, e.dst, e.weight))
+        .collect();
+    match backend {
+        GraphAlgoBackend::PetgraphMemory => solve_petgraph_in_memory(algo, metas, &simple, params),
+        GraphAlgoBackend::DuckdbPushdown => {
+            solve_duckdb_pushdown_worker(algo, metas, simple, params.clone())
+        }
+        GraphAlgoBackend::DuckpgqCsr => {
+            solve_duckpgq_csr_worker(algo, metas, simple, params.clone())
+        }
+        GraphAlgoBackend::SidecarScience => {
+            Err(AppError::Unsupported("SIDECAR_GRAPH_ALGO_REQUIRED"))
+        }
+    }
+}
+
+/// Selects the execution backend among the four Core/DuckDB/DuckPGQ/Sidecar engines (`03-STEP49` §49.1).
+#[must_use]
+pub fn select_graph_algo_backend(
+    algo: GraphAlgo,
+    edge_count: usize,
+    params: &serde_json::Value,
+) -> GraphAlgoBackend {
+    if matches!(
+        algo,
+        GraphAlgo::LeidenMultiplex
+            | GraphAlgo::TemporalMotif
+            | GraphAlgo::MaxFlowMinCut
+            | GraphAlgo::HypergraphCentrality
+            | GraphAlgo::NestedSbm
+            | GraphAlgo::WeightedBetweennessApprox
+    ) {
+        return GraphAlgoBackend::SidecarScience;
+    }
+    if crate::graph_algo_duckdb::supports_duckpgq_csr_algo(algo, params) {
+        return GraphAlgoBackend::DuckpgqCsr;
+    }
+    if edge_count <= crate::graph_algo_duckdb::PETGRAPH_MAX_EDGES {
+        GraphAlgoBackend::PetgraphMemory
+    } else {
+        GraphAlgoBackend::DuckdbPushdown
+    }
+}
+
+impl PgStore {
+    /// Executes a graph algorithm routed across the 4-backend architecture (`PETGRAPH_MEMORY`,
+    /// `DUCKDB_PUSHDOWN`, `DUCKPGQ_CSR`, `SIDECAR_SCIENCE`) after enforcing tenant RLS, `AxGuard`
+    /// node/edge `STATE_DRIVEN` dynamic visibility pruning, and strict PII attribute stripping.
+    ///
+    /// # Errors
+    /// Returns [`AppError::BadRequest`], [`AppError::Unsupported`], [`AppError::Upstream`], or
+    /// [`AppError::Database`] if validation, pruning, backend execution, or persistence fails.
+    pub async fn run_algorithm_routed<S: SidecarPort>(
+        &self,
+        tenant_id: &str,
+        algo: GraphAlgo,
+        req: AlgoRunRequest,
+        policy: Option<&PolicyContext>,
+        sidecar: Option<&S>,
+    ) -> Result<AlgoRunResponse, AppError> {
+        let started = Instant::now();
+        let subgraph_slug = req
+            .subgraph
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("main");
+        let params_hash = compute_subgraph_algo_hash(algo, subgraph_slug, &req);
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let type_filter = (!req.type_names.is_empty()).then_some(req.type_names.as_slice());
+        let link_filter = (!req.link_types.is_empty()).then_some(req.link_types.as_slice());
+        let (metas, topo_edges) = load_governed_algo_subgraph_tx(
+            &mut tx,
+            subgraph_slug,
+            type_filter,
+            link_filter,
+            policy,
+        )
+        .await?;
+
+        if topo_edges.len() > crate::graph_algo_duckdb::DUCKDB_PUSHDOWN_MAX_EDGES {
+            return Err(AppError::bad(
+                "LIMIT_OUT_OF_RANGE",
+                "subgraph exceeds 10,000,000 edges limit for algorithm execution",
+            ));
+        }
+
+        let edge_count = topo_edges.len();
+        let node_count = metas.len();
+        let backend = select_graph_algo_backend(algo, edge_count, &req.params);
+        let outcomes = dispatch_routed_backend(
+            tenant_id,
+            algo,
+            backend,
+            &metas,
+            topo_edges,
+            &req.params,
+            sidecar,
+        )
+        .await?;
+
+        let computed_at = Utc::now();
+        persist_algo_outcomes_tx(
+            &mut tx,
+            tenant_id,
+            algo,
+            &params_hash,
+            computed_at,
+            &outcomes,
+        )
+        .await?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit run_algorithm_routed tx failed: {err}"))
+        })?;
+
+        let top = rank_top_entries(&outcomes, 50);
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        Ok(AlgoRunResponse {
+            algo,
+            backend,
+            params_hash,
+            node_count,
+            edge_count,
+            duration_ms,
+            top,
+        })
+    }
+}
+
+async fn dispatch_routed_backend<S: SidecarPort>(
+    tenant_id: &str,
+    algo: GraphAlgo,
+    backend: GraphAlgoBackend,
+    metas: &[AlgoNodeMeta],
+    topo_edges: Vec<GovernedTopoEdge>,
+    params: &serde_json::Value,
+    sidecar: Option<&S>,
+) -> Result<Vec<ComputedNodeOutcome>, AppError> {
+    match backend {
+        GraphAlgoBackend::PetgraphMemory
+        | GraphAlgoBackend::DuckdbPushdown
+        | GraphAlgoBackend::DuckpgqCsr => {
+            dispatch_local_backend(algo, backend, metas, topo_edges, params)
+        }
+        GraphAlgoBackend::SidecarScience => {
+            let sc = sidecar.ok_or(AppError::Unsupported("SIDECAR_GRAPH_ALGO_REQUIRED"))?;
+            let sci_req = SidecarGraphScienceRequest {
+                tenant_id: String::from(tenant_id),
+                algo,
+                nodes: metas.iter().map(|m| m.id).collect(),
+                edges: topo_edges
+                    .into_iter()
+                    .map(|e| SidecarGraphEdgeInput {
+                        src: e.src,
+                        dst: e.dst,
+                        edge_type: e.edge_type,
+                        weight: e.weight,
+                        event_ts: e.event_ts,
+                        hyperedge_id: None,
+                    })
+                    .collect(),
+                params: params.clone(),
+                random_seed: 42,
+                timeout_sec: 60,
+            };
+            let resp = sc.run_science_graph_algo(tenant_id, &sci_req).await?;
+            let title_by_id: HashMap<Uuid, &str> =
+                metas.iter().map(|m| (m.id, m.title.as_str())).collect();
+            Ok(resp
+                .results
+                .into_iter()
+                .map(|r| ComputedNodeOutcome {
+                    node_id: r.node_id,
+                    title: title_by_id
+                        .get(&r.node_id)
+                        .map_or_else(String::new, |&t| String::from(t)),
+                    score: r.score,
+                    community: r.community,
+                })
+                .collect())
+        }
+    }
+}
+
+async fn load_governed_algo_subgraph_tx(
     tx: &mut Transaction<'_, Postgres>,
     subgraph_slug: &str,
     type_filter: Option<&[String]>,
     link_filter: Option<&[String]>,
-) -> Result<(Vec<AlgoNodeMeta>, Vec<(Uuid, Uuid, f64)>), AppError> {
-    let node_rows = sqlx::query(
-        "SELECT id, title
-           FROM xb_nodes
-          WHERE subgraph_slug = $1
-            AND ($2::text[] IS NULL OR type_name = ANY($2))
-          ORDER BY id ASC",
-    )
-    .bind(subgraph_slug)
-    .bind(type_filter)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|err| AppError::Database(format!("load algorithm nodes failed: {err}")))?;
+    policy: Option<&PolicyContext>,
+) -> Result<(Vec<AlgoNodeMeta>, Vec<GovernedTopoEdge>), AppError> {
+    let active_policies = policy.filter(|p| !p.bypass_row_policies);
+    let mut node_qb: QueryBuilder<Postgres> =
+        QueryBuilder::new("SELECT id, title FROM xb_nodes WHERE subgraph_slug = ");
+    node_qb.push_bind(String::from(subgraph_slug));
+    if let Some(tf) = type_filter {
+        node_qb.push(" AND type_name = ANY(");
+        node_qb.push_bind(tf.to_vec());
+        node_qb.push(")");
+    }
+    if let Some(pol) = active_policies {
+        append_gq_node_policy_case(&mut node_qb, &pol.node_types);
+    }
+    node_qb.push(" ORDER BY id ASC");
+
+    let node_rows = node_qb.build().fetch_all(&mut **tx).await.map_err(|err| {
+        AppError::Database(format!("load governed algorithm nodes failed: {err}"))
+    })?;
 
     let metas: Vec<AlgoNodeMeta> = node_rows
         .into_iter()
@@ -1155,49 +2443,75 @@ async fn load_algo_subgraph_tx(
     let fetch_cap =
         i64::try_from(crate::graph_algo_duckdb::DUCKDB_PUSHDOWN_MAX_EDGES.saturating_add(1))
             .unwrap_or(10_000_001);
+    let node_ids: Vec<Uuid> = metas.iter().map(|m| m.id).collect();
+    let mut edge_qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "SELECT src_node_id, dst_node_id, link_type, weight, COALESCE(valid_from, created_at) AS event_ts \
+           FROM xb_links WHERE subgraph_slug = ",
+    );
+    edge_qb.push_bind(String::from(subgraph_slug));
+    edge_qb.push(" AND src_node_id = ANY(");
+    edge_qb.push_bind(node_ids.clone());
+    edge_qb.push(") AND dst_node_id = ANY(");
+    edge_qb.push_bind(node_ids);
+    edge_qb.push(")");
+    if let Some(lf) = link_filter {
+        edge_qb.push(" AND link_type = ANY(");
+        edge_qb.push_bind(lf.to_vec());
+        edge_qb.push(")");
+    }
+    if let Some(pol) = active_policies {
+        append_gq_edge_policy_case(&mut edge_qb, &pol.node_types);
+    }
+    edge_qb.push(" LIMIT ");
+    edge_qb.push_bind(fetch_cap);
 
-    let edge_rows = if type_filter.is_some() {
-        let node_ids: Vec<Uuid> = metas.iter().map(|m| m.id).collect();
-        sqlx::query(
-            "SELECT src_node_id, dst_node_id, weight
-               FROM xb_links
-              WHERE subgraph_slug = $1
-                AND src_node_id = ANY($2)
-                AND dst_node_id = ANY($2)
-                AND ($3::text[] IS NULL OR link_type = ANY($3))
-              LIMIT $4",
-        )
-        .bind(subgraph_slug)
-        .bind(&node_ids)
-        .bind(link_filter)
-        .bind(fetch_cap)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|err| AppError::Database(format!("load filtered algorithm edges failed: {err}")))?
-    } else {
-        sqlx::query(
-            "SELECT src_node_id, dst_node_id, weight
-               FROM xb_links
-              WHERE subgraph_slug = $1
-                AND ($2::text[] IS NULL OR link_type = ANY($2))
-              LIMIT $3",
-        )
-        .bind(subgraph_slug)
-        .bind(link_filter)
-        .bind(fetch_cap)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|err| AppError::Database(format!("load algorithm edges failed: {err}")))?
-    };
+    let edge_rows = edge_qb.build().fetch_all(&mut **tx).await.map_err(|err| {
+        AppError::Database(format!("load governed algorithm edges failed: {err}"))
+    })?;
 
-    let mut edges: Vec<(Uuid, Uuid, f64)> = edge_rows
+    let mut edges: Vec<GovernedTopoEdge> = edge_rows
         .into_iter()
-        .map(|r| (r.get("src_node_id"), r.get("dst_node_id"), r.get("weight")))
+        .map(|r| GovernedTopoEdge {
+            src: r.get("src_node_id"),
+            dst: r.get("dst_node_id"),
+            edge_type: r.get("link_type"),
+            weight: r.get("weight"),
+            event_ts: r.get("event_ts"),
+        })
         .collect();
     if edges.len() <= crate::graph_algo_duckdb::PETGRAPH_MAX_EDGES {
-        edges.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        edges.sort_by(|a, b| {
+            a.src
+                .cmp(&b.src)
+                .then_with(|| a.dst.cmp(&b.dst))
+                .then_with(|| a.edge_type.cmp(&b.edge_type))
+        });
     }
     Ok((metas, edges))
+}
+
+fn solve_duckpgq_csr_worker(
+    algo: GraphAlgo,
+    metas: &[AlgoNodeMeta],
+    edges: Vec<(Uuid, Uuid, f64)>,
+    params: serde_json::Value,
+) -> Result<Vec<ComputedNodeOutcome>, AppError> {
+    let nodes_vec: Vec<(Uuid, String)> = metas.iter().map(|m| (m.id, m.title.clone())).collect();
+    let pushed = std::thread::spawn(move || {
+        crate::graph_algo_duckdb::execute_duckpgq_csr_algo_all(algo, &nodes_vec, &edges, &params)
+    })
+    .join()
+    .map_err(|_| AppError::Database(String::from("duckpgq csr worker thread panicked")))??;
+
+    Ok(pushed
+        .into_iter()
+        .map(|p| ComputedNodeOutcome {
+            node_id: p.node_id,
+            title: p.title,
+            score: p.score,
+            community: p.community,
+        })
+        .collect())
 }
 
 fn solve_petgraph_in_memory(
@@ -1270,6 +2584,28 @@ fn execute_graph_algorithm(
             } else {
                 Ok(run_strongly_connected(metas, graph))
             }
+        }
+        GraphAlgo::Louvain | GraphAlgo::BetweennessCentrality | GraphAlgo::Kcore => {
+            let title_by_id: BTreeMap<Uuid, String> =
+                metas.iter().map(|m| (m.id, m.title.clone())).collect();
+            let raw = axpoint_domain::algo::execute_algorithm_on_graph(algo, graph, params)?;
+            Ok(raw
+                .into_iter()
+                .map(|o| ComputedNodeOutcome {
+                    node_id: o.node_id,
+                    title: title_by_id.get(&o.node_id).cloned().unwrap_or_default(),
+                    score: o.score,
+                    community: o.community,
+                })
+                .collect())
+        }
+        GraphAlgo::LeidenMultiplex
+        | GraphAlgo::TemporalMotif
+        | GraphAlgo::MaxFlowMinCut
+        | GraphAlgo::HypergraphCentrality
+        | GraphAlgo::NestedSbm
+        | GraphAlgo::WeightedBetweennessApprox => {
+            Err(AppError::Unsupported("SIDECAR_GRAPH_ALGO_REQUIRED"))
         }
     }
 }

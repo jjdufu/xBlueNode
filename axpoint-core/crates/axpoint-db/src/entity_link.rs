@@ -110,6 +110,7 @@ pub(crate) async fn list_node_documents_impl(
             AND ed.rel_type = 'MENTIONS'
             AND ed.src_type = 'PARA'
             AND ed.dst_type = 'ENTITY'
+            AND ed.valid_to IS NULL
            JOIN hg_paras p ON p.id = ed.src_id
            JOIN hg_docs d ON d.id = p.doc_id
           WHERE el.node_id = $1
@@ -612,6 +613,7 @@ async fn collect_para_related_nodes_tx(
           WHERE ed.src_type = 'PARA'
             AND ed.dst_type = 'ENTITY'
             AND ed.rel_type = 'MENTIONS'
+            AND ed.valid_to IS NULL
             AND ed.src_id = ANY($1)
           ORDER BY n.title ASC",
     )

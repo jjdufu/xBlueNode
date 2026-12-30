@@ -138,12 +138,19 @@ export function UsersPanel({
     try {
       const list = await axguardApi.listSessions(userId);
       setSessions(list);
-    } catch {
+    } catch (err) {
       setSessions([]);
+      setBanner({
+        kind: "err",
+        text:
+          err instanceof ApiError
+            ? `[${err.errorCode}] ${err.message}`
+            : tx("加载用户会话失败", "Failed to load user sessions"),
+      });
     } finally {
       setLoadingSessions(false);
     }
-  }, []);
+  }, [tx]);
 
   useEffect(() => {
     if (!selectedUser) {
@@ -475,6 +482,7 @@ export function UsersPanel({
           <button
             type="button"
             onClick={() => setBanner(null)}
+            aria-label={tx("关闭提示", "Dismiss")}
             className="text-muted-foreground hover:text-foreground cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
@@ -494,8 +502,18 @@ export function UsersPanel({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               data-testid="users-search-input"
-              className="pl-8 h-8 text-xs"
+              className="pl-8 pr-7 h-8 text-xs"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                aria-label={tx("清空搜索", "Clear search")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
           <Select
             value={deptFilter}
@@ -510,6 +528,20 @@ export function UsersPanel({
               </option>
             ))}
           </Select>
+          {(search || deptFilter) && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setSearch("");
+                setDeptFilter("");
+              }}
+            >
+              <X className="h-3 w-3" />
+              {tx("重置", "Reset")}
+            </Button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -572,9 +604,16 @@ export function UsersPanel({
                   return (
                     <tr
                       key={u.id}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedUserId(u.id);
+                        }
+                      }}
                       onClick={() => setSelectedUserId(u.id)}
                       className={cn(
-                        "hover:bg-row-hover transition-colors cursor-pointer",
+                        "hover:bg-row-hover focus-visible:outline-none focus-visible:bg-row-hover transition-colors cursor-pointer",
                         isSelected && "bg-xblue-soft/50"
                       )}
                     >
@@ -794,8 +833,7 @@ export function UsersPanel({
                               );
                             }
                           }}
-                          className="accent-[#2563eb]"
-                        />
+                                                  />
                         <span>{tEnum(roleName)}</span>
                       </label>
                     );
@@ -888,6 +926,7 @@ export function UsersPanel({
                               {canWrite && (
                                 <button
                                   type="button"
+                                  aria-label={tx("移除属性值", "Remove value")}
                                   onClick={() =>
                                     setAttrDraft((prev) => ({
                                       ...prev,
@@ -916,7 +955,7 @@ export function UsersPanel({
                             })
                           }
                           className="text-muted-foreground hover:text-foreground p-1 cursor-pointer"
-                          title={tx("删除属性", "Remove attribute")}
+                          aria-label={tx("删除属性", "Remove attribute")}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -943,6 +982,7 @@ export function UsersPanel({
                   <Button
                     variant="outline"
                     type="button"
+                    aria-label={tx("添加属性", "Add attribute")}
                     onClick={handleAddAttribute}
                     className="col-span-2 h-8 px-2"
                   >
@@ -1213,8 +1253,7 @@ export function UsersPanel({
                           setNewRoles((prev) => prev.filter((x) => x !== r));
                         }
                       }}
-                      className="accent-[#2563eb]"
-                    />
+                                          />
                     <span>{tEnum(r)}</span>
                   </label>
                 );

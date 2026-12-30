@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 全平台终验门禁（Step 00～40 + 全套 G1 静态守卫 + Phase 1～Phase 5 五套全旅程 E2E，§40.0）
+# 全平台终验门禁（Step 00～52 + 全套 G1 静态守卫 + Phase 1～Phase 7 七套全旅程 E2E，§52.0）
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT="$PWD"
@@ -32,10 +32,10 @@ python3 scripts/check_traceability.py docs/standards/A7-REQUIREMENTS-TRACEABILIT
 bash scripts/check-write-scope.sh --self-test
 
 mkdir -p .gate
-for n in $(seq -w 0 40); do
+for n in $(seq -w 0 52); do
   bash "scripts/gate/step${n}.sh" | tee ".gate/step${n}.log"
   tail -n1 ".gate/step${n}.log" | grep -qx "GATE step${n} PASS"
 done
 
-(cd xbluenode-web && AXPOINT_E2E_LIVE=1 npx playwright test e2e/full-journey.spec.ts e2e/v2-grounded-journey.spec.ts e2e/v3-craft-and-runtime.spec.ts e2e/v4-modeling-and-worlds.spec.ts e2e/v5-temporal-and-packs.spec.ts)
+(cd xbluenode-web && AXPOINT_E2E_LIVE=1 npx playwright test e2e/full-journey.spec.ts e2e/v2-grounded-journey.spec.ts e2e/v3-craft-and-runtime.spec.ts e2e/v4-modeling-and-worlds.spec.ts e2e/v5-temporal-and-packs.spec.ts e2e/v6-federated-runtime-and-factory.spec.ts e2e/v7-scientific-modeling-and-prescriptive.spec.ts)
 echo "ALL GATES PASS"

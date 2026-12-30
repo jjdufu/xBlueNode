@@ -30,6 +30,8 @@ interface ColumnFormatOption {
 
 const VIRTUAL_ROW_HEIGHT = 32;
 const VIRTUAL_OVERSCAN = 10;
+const IDENTIFIER_COL_RE =
+  /(?:^|_)(?:id|code|zip|year|vno|plate|vin|phone|mobile|grid)$/i;
 
 export function TableWidget({
   widget,
@@ -288,7 +290,8 @@ export function TableWidget({
                       {data.columns.map((col, cIdx) => {
                         const fmt = columnFormats.get(col.name);
                         const val = row[cIdx];
-                        const numVal = toNumericValue(val);
+                        const isIdentCol = IDENTIFIER_COL_RE.test(col.name);
+                        const numVal = isIdentCol ? null : toNumericValue(val);
                         const isNum = numVal !== null;
                         const range = colRanges.get(cIdx);
                         const heatAlpha =
@@ -310,13 +313,19 @@ export function TableWidget({
                             className={`px-2.5 py-1 whitespace-nowrap ${
                               isNum || fmt?.align === "right"
                                 ? "text-right font-mono-tech tabular-nums"
-                                : "text-left"
+                                : isIdentCol
+                                  ? "text-left font-mono-tech"
+                                  : "text-left"
                             }`}
                           >
-                            {formatDisplayValue(val, {
-                              unit: fmt?.unit,
-                              decimals: fmt?.decimals,
-                            })}
+                            {isIdentCol
+                              ? val === null || val === undefined
+                                ? "-"
+                                : String(val)
+                              : formatDisplayValue(val, {
+                                  unit: fmt?.unit,
+                                  decimals: fmt?.decimals,
+                                })}
                           </td>
                         );
                       })}
@@ -340,12 +349,17 @@ export function TableWidget({
           </tbody>
         </table>
       </div>
-      {data.truncated && (
+      {totalRows > 0 && (
         <div className="pt-1 text-[10px] font-mono-tech text-muted-foreground text-right">
-          {tx(
-            `已截断前 ${fmtNum(data.row_count, 0)} 行`,
-            `Showing first ${fmtNum(data.row_count, 0)} rows`
-          )}
+          {data.truncated
+            ? tx(
+                `共 ${fmtNum(totalRows, 0)} 行（已截断，上下滑动查看更多）`,
+                `Showing first ${fmtNum(totalRows, 0)} rows (scroll for more)`
+              )
+            : tx(
+                `共 ${fmtNum(totalRows, 0)} 行（表格支持上下/左右滚动）`,
+                `${fmtNum(totalRows, 0)} rows (scrollable)`
+              )}
         </div>
       )}
 

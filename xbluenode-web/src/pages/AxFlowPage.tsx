@@ -9,8 +9,10 @@ import {
   Minimize2,
   Play,
   Plus,
+  RefreshCw,
   Rocket,
   Save,
+  Send,
   Settings2,
   Trash2,
   UserCheck,
@@ -28,7 +30,11 @@ import {
   axflowApi,
   fetchMe,
   getAccessToken,
+  requestJson,
+  type ActionKind,
   type ActionLogRecord,
+  type ActionLogStatus,
+  type ActionSourceKind,
   type ApprovalDecision,
   type ApprovalRecord,
   type ApprovalStatus,
@@ -48,6 +54,7 @@ import {
   type TriggerCfg,
 } from "@/lib/api";
 import { ApprovalInbox } from "@/components/axflow/ApprovalInbox";
+import { retryActionSync } from "@/lib/api/axflow";
 import {
   FlowCanvas,
   type NodeStepRuntimeBadge,
@@ -68,20 +75,108 @@ import { RunTimeline } from "@/components/axflow/RunTimeline";
 import { TriggerEditor } from "@/components/axflow/TriggerEditor";
 import { VersionDeployPanel } from "@/components/axflow/VersionDeployPanel";
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
   Drawer,
+  IconButton,
   Input,
   Modal,
   PageHeader,
+  Popover,
   Select,
   StatText,
   Tabs,
+  Tooltip,
 } from "@/components/ui/primitives";
 import { ResizableWorkspace } from "@/components/ui/ResizableWorkspace";
 
 type InspectorTab = "node" | "version";
+
+function parseActionLogWithSync(raw: unknown): ActionLogRecord {
+  const rec =
+    typeof raw === "object" && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const sourceKind: ActionSourceKind =
+    rec.source_kind === "SIM_APPLY" ||
+    rec.source_kind === "AGENT" ||
+    rec.source_kind === "RULE" ||
+    rec.source_kind === "VIEW"
+      ? rec.source_kind
+      : "FLOW";
+  const actionKind: ActionKind =
+    rec.action_kind === "WRITE_NODE_PROPERTY" ||
+    rec.action_kind === "HTTP" ||
+    rec.action_kind === "NOTIFY" ||
+    rec.action_kind === "WORK_ITEM"
+      ? rec.action_kind
+      : "WRITE_NODE_METRIC";
+  const status: ActionLogStatus =
+    rec.status === "DRY_RUN"
+      ? "DRY_RUN"
+      : rec.status === "FAILED"
+        ? "FAILED"
+        : "DONE";
+  const syncStatus: ActionLogRecord["sync_status"] =
+    rec.sync_status === "NOT_APPLICABLE" ||
+    rec.sync_status === "PENDING_EXT_SYNC" ||
+    rec.sync_status === "SYNCED" ||
+    rec.sync_status === "EXT_SYNC_FAILED"
+      ? rec.sync_status
+      : undefined;
+
+  return {
+    id: typeof rec.id === "number" ? rec.id : 0,
+    run_id: typeof rec.run_id === "string" ? rec.run_id : null,
+    node_id: typeof rec.node_id === "string" ? rec.node_id : null,
+    source_kind: sourceKind,
+    action_kind: actionKind,
+    target: typeof rec.target === "string" ? rec.target : "",
+    payload:
+      typeof rec.payload === "object" &&
+      rec.payload !== null &&
+      !Array.isArray(rec.payload)
+        ? (rec.payload as Record<string, unknown>)
+        : {},
+    status,
+    idempotency_key:
+      typeof rec.idempotency_key === "string" ? rec.idempotency_key : "",
+    error_message:
+      typeof rec.error_message === "string" ? rec.error_message : null,
+    ...(syncStatus ? { sync_status: syncStatus } : {}),
+    sync_flow_run_id:
+      typeof rec.sync_flow_run_id === "string" ? rec.sync_flow_run_id : null,
+    sync_error: typeof rec.sync_error === "string" ? rec.sync_error : null,
+    created_at: typeof rec.created_at === "string" ? rec.created_at : "",
+  };
+}
+
+async function fetchActionLogsPreservingSync(params?: {
+  run_id?: string;
+  limit?: number;
+}): Promise<ActionLogRecord[]> {
+  const sp = new URLSearchParams();
+  if (params?.run_id) sp.set("run_id", params.run_id);
+  if (params?.limit) sp.set("limit", String(params.limit));
+  const qs = sp.toString();
+  const raw = await requestJson<unknown>(
+    `/api/axflow/actions${qs ? `?${qs}` : ""}`
+  );
+  if (Array.isArray(raw)) {
+    return raw.map(parseActionLogWithSync);
+  }
+  if (
+    typeof raw === "object" &&
+    raw !== null &&
+    "items" in raw &&
+    Array.isArray((raw as { items: unknown }).items)
+  ) {
+    return (raw as { items: unknown[] }).items.map(parseActionLogWithSync);
+  }
+  return [];
+}
 
 function buildDefaultConfigFromSpec(
   spec: OperatorSpecDto
@@ -243,6 +338,15 @@ export function AxFlowPage() {
     null
   );
 
+  // Action Logs & External Sync Retry Drawer state
+  const [actionLogsDrawerOpen, setActionLogsDrawerOpen] = useState(
+    () => tabParam === "actions"
+  );
+  const [globalActionLogs, setGlobalActionLogs] = useState<ActionLogRecord[]>(
+    []
+  );
+  const [retryingSyncId, setRetryingSyncId] = useState<number | null>(null);
+
   useEffect(() => {
     if (tabParam === "runs") {
       setRunDockCollapsed(false);
@@ -313,13 +417,22 @@ export function AxFlowPage() {
     []
   );
 
+  const loadGlobalActionLogs = useCallback(async () => {
+    try {
+      const items = await fetchActionLogsPreservingSync({ limit: 50 });
+      setGlobalActionLogs(items);
+    } catch {
+      // ignore offline
+    }
+  }, []);
+
   const refreshRunTelemetry = useCallback(
     async (runId: string, fallbackList?: FlowRunRecord[]) => {
       try {
-        const [detail, stepsRes, actionsRes] = await Promise.all([
+        const [detail, stepsRes, actionItems] = await Promise.all([
           axflowApi.getRun(runId),
           axflowApi.listRunSteps(runId),
-          axflowApi.listActions({ run_id: runId }),
+          fetchActionLogsPreservingSync({ run_id: runId }),
         ]);
 
         if (detail.id === runId) {
@@ -335,7 +448,7 @@ export function AxFlowPage() {
         }
 
         setRunSteps(stepsRes.items);
-        setRunActions(actionsRes.items);
+        setRunActions(actionItems);
         return detail;
       } catch {
         return null;
@@ -423,7 +536,8 @@ export function AxFlowPage() {
 
   useEffect(() => {
     void loadApprovals();
-  }, [loadApprovals]);
+    void loadGlobalActionLogs();
+  }, [loadApprovals, loadGlobalActionLogs]);
 
   useEffect(() => {
     if (!selectedRunId) {
@@ -1048,6 +1162,32 @@ export function AxFlowPage() {
     }
   };
 
+  const handleRetryActionSync = async (actionLogId: number) => {
+    if (!canRun || retryingSyncId !== null) return;
+    setRetryingSyncId(actionLogId);
+    setError(null);
+    setNotice(null);
+    try {
+      await retryActionSync(actionLogId);
+      await loadGlobalActionLogs();
+      if (selectedRunId) {
+        await refreshRunTelemetry(selectedRunId);
+      }
+      setNotice(tx("已触发外部同步重试", "Triggered external sync retry"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRetryingSyncId(null);
+    }
+  };
+
+  const failedSyncCount = useMemo(
+    () =>
+      globalActionLogs.filter((a) => a.sync_status === "EXT_SYNC_FAILED")
+        .length,
+    [globalActionLogs]
+  );
+
   const flowCanvasSurface = (
     <FlowCanvas
       flowId={selectedFlowId ?? "draft"}
@@ -1228,7 +1368,7 @@ export function AxFlowPage() {
                   value={selectedFlowId ?? ""}
                   onChange={(e) => handleSelectFlowId(e.target.value)}
                   disabled={flows.length === 0}
-                  className="h-8 w-52 font-medium"
+                  className="h-8 w-full sm:w-52 font-medium"
                 >
                   {flows.length === 0 ? (
                     <option value="">{tx("暂无流水线", "No pipelines")}</option>
@@ -1251,6 +1391,24 @@ export function AxFlowPage() {
                     PROD v{prodDeployment.version}
                   </Badge>
                 )}
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="open-action-logs-drawer-btn"
+                  onClick={() => {
+                    setActionLogsDrawerOpen(true);
+                    void loadGlobalActionLogs();
+                  }}
+                >
+                  <Send className="h-3.5 w-3.5 text-xblue" />
+                  <span>{tx("动作日志", "Action Logs")}</span>
+                  {failedSyncCount > 0 && (
+                    <Badge variant="danger" data-testid="action-sync-failed-count">
+                      {failedSyncCount}
+                    </Badge>
+                  )}
+                </Button>
 
                 <Button
                   type="button"
@@ -1297,7 +1455,7 @@ export function AxFlowPage() {
                     )}
 
                     {canRun && (
-                      <div className="flex items-center gap-1 rounded-md border border-border bg-muted/25 p-0.5">
+                      <div className="flex flex-wrap items-center gap-1 rounded-md border border-border bg-muted/25 p-0.5">
                         <Select
                           data-testid="axflow-run-env-select"
                           value={runEnvironment}
@@ -1333,7 +1491,7 @@ export function AxFlowPage() {
       {/* Compact Single-Row Flow Metadata + Trigger Popover Strip */}
       {!isCanvasFullscreen && selectedFlowId && (
         <div className="shrink-0 relative rounded-md border border-border bg-card px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-60">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
             <GitBranch className="h-3.5 w-3.5 text-xblue shrink-0" />
             <Input
               data-testid="flow-draft-name-input"
@@ -1343,7 +1501,7 @@ export function AxFlowPage() {
                 setDraftName(e.target.value);
                 setIsDirty(true);
               }}
-              className="h-7 w-48 text-xs font-semibold"
+              className="h-7 w-full sm:w-48 text-xs font-semibold"
             />
             <Input
               data-testid="flow-draft-desc-input"
@@ -1354,28 +1512,65 @@ export function AxFlowPage() {
                 setIsDirty(true);
               }}
               placeholder={tx("流程说明", "Description")}
-              className="h-7 flex-1 min-w-44 text-xs text-muted-foreground"
+              className="h-7 flex-1 min-w-[140px] text-xs text-muted-foreground"
             />
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {isDirty && (
               <Badge variant="xblue">{tx("已修改", "Modified")}</Badge>
             )}
 
-            {/* Trigger Configuration Popover Button (Replaces 80%-empty right inspector tab) */}
-            <Button
-              type="button"
-              variant={triggerPopoverOpen ? "primary" : "outline"}
-              size="sm"
-              data-testid="inspector-tab-trigger"
-              onClick={() => setTriggerPopoverOpen((v) => !v)}
+            {/* Trigger Configuration Popover (Unified Popover Primitive + Responsive Width) */}
+            <Popover
+              open={triggerPopoverOpen}
+              onOpenChange={setTriggerPopoverOpen}
+              align="right"
+              contentClassName="w-[min(24rem,calc(100vw-2rem))] p-3.5 space-y-2.5"
+              trigger={
+                <Button
+                  type="button"
+                  variant={triggerPopoverOpen ? "primary" : "outline"}
+                  size="sm"
+                  data-testid="inspector-tab-trigger"
+                  aria-expanded={triggerPopoverOpen}
+                  onClick={() => setTriggerPopoverOpen((v) => !v)}
+                >
+                  <Webhook className="h-3.5 w-3.5" />
+                  <span>
+                    {tx("触发器:", "Trigger:")} {tEnum(draftTrigger.type)}
+                  </span>
+                </Button>
+              }
             >
-              <Webhook className="h-3.5 w-3.5" />
-              <span>
-                {tx("触发器:", "Trigger:")} {tEnum(draftTrigger.type)}
-              </span>
-            </Button>
+              <div className="flex items-center justify-between border-b border-border pb-2">
+                <span className="font-semibold text-xs flex items-center gap-1.5">
+                  <Webhook className="h-3.5 w-3.5 text-xblue" />
+                  {tx("流水线触发设置", "Pipeline Trigger")}
+                </span>
+                <IconButton
+                  size="xs"
+                  onClick={() => setTriggerPopoverOpen(false)}
+                  aria-label={tx("关闭触发器设置", "Close trigger settings")}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </IconButton>
+              </div>
+              <TriggerEditor
+                flowId={selectedFlowId}
+                slug={draftSlug}
+                triggerCfg={draftTrigger}
+                tenantId={tenantId}
+                onChangeTrigger={(next) => {
+                  setDraftTrigger(next);
+                  setIsDirty(true);
+                }}
+                onChangeSlug={(nextSlug) => {
+                  setDraftSlug(nextSlug);
+                  setIsDirty(true);
+                }}
+              />
+            </Popover>
 
             {canEdit &&
               (confirmDeleteFlow ? (
@@ -1400,77 +1595,44 @@ export function AxFlowPage() {
                 </div>
               ) : (
                 <span className="ml-1 pl-1.5 border-l border-border inline-flex">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 px-2 text-muted-foreground hover:text-red-600 hover:bg-red-500/10"
-                    data-testid="delete-flow-btn"
-                    onClick={() => setConfirmDeleteFlow(true)}
-                    title={tx("删除流水线", "Delete pipeline")}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
+                  <Tooltip content={tx("删除流水线", "Delete pipeline")} side="bottom">
+                    <IconButton
+                      size="sm"
+                      className="text-muted-foreground hover:text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
+                      data-testid="delete-flow-btn"
+                      aria-label={tx("删除流水线", "Delete pipeline")}
+                      onClick={() => setConfirmDeleteFlow(true)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </IconButton>
+                  </Tooltip>
                 </span>
               ))}
           </div>
-
-          {/* Anchored Trigger Configuration Popover */}
-          {triggerPopoverOpen && (
-            <div className="absolute right-2 top-full mt-1.5 z-40 w-96 rounded-md border border-border bg-card p-3.5 shadow-xl space-y-2.5">
-              <div className="flex items-center justify-between border-b border-border pb-2">
-                <span className="font-semibold text-xs flex items-center gap-1.5">
-                  <Webhook className="h-3.5 w-3.5 text-xblue" />
-                  {tx("流水线触发设置", "Pipeline Trigger")}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setTriggerPopoverOpen(false)}
-                  className="rounded-md p-1 text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
-                  aria-label={tx("关闭触发器设置", "Close trigger settings")}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <TriggerEditor
-                flowId={selectedFlowId}
-                slug={draftSlug}
-                triggerCfg={draftTrigger}
-                tenantId={tenantId}
-                onChangeTrigger={(next) => {
-                  setDraftTrigger(next);
-                  setIsDirty(true);
-                }}
-                onChangeSlug={(nextSlug) => {
-                  setDraftSlug(nextSlug);
-                  setIsDirty(true);
-                }}
-              />
-            </div>
-          )}
         </div>
       )}
 
       {/* Error & Notice Alerts */}
       {error && (
-        <Card
+        <AlertBanner
+          variant="error"
           data-testid="axflow-error-banner"
-          className="shrink-0 px-3 py-2 border-red-500/40 bg-red-500/5 text-xs text-red-700 dark:text-red-300 flex items-center justify-between"
+          className="shrink-0"
+          action={
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="text-current opacity-80 hover:opacity-100 underline cursor-pointer"
+            >
+              {tx("关闭", "Close")}
+            </button>
+          }
         >
-          <span>
-            <strong className="font-mono-tech">
-              {tx("错误：", "Error: ")}
-            </strong>
-            {error}
-          </span>
-          <button
-            type="button"
-            onClick={() => setError(null)}
-            className="text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            {tx("关闭", "Close")}
-          </button>
-        </Card>
+          <strong className="font-mono-tech">
+            {tx("错误：", "Error: ")}
+          </strong>
+          {error}
+        </AlertBanner>
       )}
 
       {notice && (
@@ -1572,9 +1734,16 @@ export function AxFlowPage() {
               className="fixed right-4 top-14 bottom-4 z-45 w-[320px] max-w-[calc(100vw-2rem)] p-3 flex flex-col gap-2.5 overflow-hidden backdrop-blur-md bg-card/92 shadow-2xl rounded-xl border border-border"
             >
               <div
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setFsInspectorCollapsed(true);
+                  }
+                }}
                 onClick={() => setFsInspectorCollapsed(true)}
-                title={tx("收起配置浮窗", "Collapse panel")}
-                className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-border cursor-pointer select-none hover:opacity-80"
+                className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-border cursor-pointer select-none hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 rounded"
               >
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
                   <ChevronsRight className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1604,15 +1773,19 @@ export function AxFlowPage() {
         <Card className="shrink-0 overflow-hidden" data-testid="axflow-run-dock">
         <div
           data-testid="axflow-run-dock-header"
+          role="button"
+          tabIndex={0}
+          aria-expanded={!runDockCollapsed}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setRunDockCollapsed((v) => !v);
+            }
+          }}
           onClick={() => setRunDockCollapsed((v) => !v)}
-          title={
-            runDockCollapsed
-              ? tx("展开运行监控", "Expand run monitor")
-              : tx("收起运行监控", "Collapse run monitor")
-          }
-          className="flex items-center justify-between gap-2 bg-muted/25 hover:bg-hover-bg transition-colors px-3 py-1 cursor-pointer select-none"
+          className="flex flex-wrap items-center justify-between gap-2 bg-muted/25 hover:bg-hover-bg transition-colors px-3 py-1 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-xblue/45"
         >
-          <div className="flex items-center gap-2 text-xs font-medium">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 text-xs font-medium">
             <Activity className="h-3.5 w-3.5 text-xblue" />
             <span>{tx("运行监控与步骤时间线", "Run Monitor & Timeline")}</span>
             <span className="font-mono-tech text-[11px] text-muted-foreground tabular-nums">
@@ -1671,12 +1844,136 @@ export function AxFlowPage() {
                 actions={runActions}
                 nodes={draftNodes}
                 polling={isRunActive}
+                retryingSyncId={retryingSyncId}
+                onRetryActionSync={
+                  canRun ? (id) => void handleRetryActionSync(id) : undefined
+                }
               />
             </div>
           </div>
         )}
         </Card>
       )}
+
+      {/* Action Logs & External Sync Retry Drawer */}
+      <Drawer
+        open={actionLogsDrawerOpen}
+        onClose={() => setActionLogsDrawerOpen(false)}
+        widthClass="max-w-2xl"
+        testId="axflow-action-logs-drawer"
+        title={
+          <>
+            <Send className="h-4 w-4 text-xblue shrink-0" />
+            <span>{tx("动作日志与外部同步", "Action Logs & Sync")}</span>
+            <Badge variant={failedSyncCount > 0 ? "danger" : "neutral"}>
+              {globalActionLogs.length}
+            </Badge>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-muted-foreground">
+              {tx("记录全部动作写回与外部连接器同步状态", "Tracks local writebacks and external sync compensation")}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void loadGlobalActionLogs()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {tx("刷新", "Refresh")}
+            </Button>
+          </div>
+
+          <Card className="overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse" data-testid="axflow-action-logs-table">
+                <thead>
+                  <tr className="border-b border-border bg-muted/40 text-left text-muted-foreground">
+                    <th className="px-3 py-2 font-medium">ID</th>
+                    <th className="px-3 py-2 font-medium">{tx("动作", "Action")}</th>
+                    <th className="px-3 py-2 font-medium">{tx("目标", "Target")}</th>
+                    <th className="px-3 py-2 font-medium">{tx("同步状态", "Sync Status")}</th>
+                    <th className="px-3 py-2 font-medium text-right">{tx("操作", "Actions")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {globalActionLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-muted-foreground">
+                        {tx("暂无动作日志", "No action logs")}
+                      </td>
+                    </tr>
+                  ) : (
+                    globalActionLogs.map((log) => {
+                      const isSyncFailed = log.sync_status === "EXT_SYNC_FAILED";
+                      return (
+                        <tr key={log.id} data-testid={`axflow-action-row-${log.id}`} className="hover:bg-hover-bg">
+                          <td className="px-3 py-2 font-mono-tech tabular-nums">#{log.id}</td>
+                          <td className="px-3 py-2">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge variant={log.status === "DONE" ? "success" : log.status === "FAILED" ? "danger" : "outline"}>
+                                {tEnum(log.status)}
+                              </Badge>
+                              <span>{tEnum(log.action_kind)}</span>
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 font-mono-tech text-[11px] max-w-[180px] truncate" title={log.target}>
+                            {log.target}
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="space-y-0.5">
+                              <Badge
+                                variant={
+                                  isSyncFailed
+                                    ? "danger"
+                                    : log.sync_status === "SYNCED"
+                                      ? "success"
+                                      : "outline"
+                                }
+                                data-testid={`action-sync-status-${log.id}`}
+                              >
+                                {tEnum(log.sync_status ?? "NOT_APPLICABLE")}
+                              </Badge>
+                              {log.sync_error && (
+                                <div className="text-[10px] text-red-600 dark:text-red-400 truncate max-w-[180px]" title={log.sync_error}>
+                                  {log.sync_error}
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            {isSyncFailed && canRun && (
+                              <Button
+                                type="button"
+                                variant="danger"
+                                size="sm"
+                                disabled={retryingSyncId === log.id}
+                                onClick={() => void handleRetryActionSync(log.id)}
+                                data-testid={`retry-action-sync-btn-${log.id}`}
+                              >
+                                <RefreshCw
+                                  className={cn(
+                                    "h-3 w-3",
+                                    retryingSyncId === log.id && "animate-spin"
+                                  )}
+                                />
+                                {tx("重试同步", "Retry")}
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      </Drawer>
 
       {/* Global Pending Approvals Drawer */}
       <Drawer

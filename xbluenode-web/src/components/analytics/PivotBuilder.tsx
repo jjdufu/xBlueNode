@@ -467,7 +467,7 @@ export function PivotBuilder({
           <Select
             value={selectedDataset}
             onChange={(e) => handleDatasetChange(e.target.value)}
-            className="h-8 font-mono-tech"
+            className="h-8 w-56 font-mono-tech"
             data-testid="pivot-dataset-select"
           >
             {sourceOptions.length === 0 && (
@@ -488,7 +488,7 @@ export function PivotBuilder({
               <Select
                 value={timeBucketField}
                 onChange={(e) => setTimeBucketField(e.target.value)}
-                className="h-8 font-mono-tech"
+                className="h-8 w-36 font-mono-tech"
                 data-testid="pivot-time-field-select"
               >
                 <option value="">{tx("关闭", "Off")}</option>
@@ -732,6 +732,7 @@ export function PivotBuilder({
                 {r.field}
                 <button
                   type="button"
+                  aria-label={tx(`移除行维度 ${r.field}`, `Remove row ${r.field}`)}
                   onClick={() =>
                     setRows((prev) =>
                       prev.filter((item) => item.field !== r.field)
@@ -779,6 +780,7 @@ export function PivotBuilder({
                 {c.field}
                 <button
                   type="button"
+                  aria-label={tx(`移除列维度 ${c.field}`, `Remove column ${c.field}`)}
                   onClick={() =>
                     setColumns((prev) =>
                       prev.filter((item) => item.field !== c.field)
@@ -853,6 +855,7 @@ export function PivotBuilder({
                 </span>
                 <button
                   type="button"
+                  aria-label={tx(`移除指标 ${v.field}`, `Remove measure ${v.field}`)}
                   onClick={() =>
                     setValues((prev) => prev.filter((_, i) => i !== idx))
                   }
@@ -937,6 +940,7 @@ export function PivotBuilder({
                 )}
                 <button
                   type="button"
+                  aria-label={tx(`移除筛选 ${flt.field}`, `Remove filter ${flt.field}`)}
                   onClick={() =>
                     setFilters((prev) => prev.filter((_, i) => i !== idx))
                   }

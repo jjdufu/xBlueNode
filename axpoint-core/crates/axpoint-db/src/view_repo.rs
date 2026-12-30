@@ -22,13 +22,14 @@ use axpoint_domain::rules::SimplePageQuery;
 use axpoint_domain::studio::{PropertyKind, PropertySpec, SchemaDoc};
 use axpoint_domain::view::{
     AffectedWidgetRef, AssetRecord, CanvasConfig, CreateAssetParams, CreateDashboardRequest,
-    CreateWidgetRecordParams, DashboardDetail, DashboardRecord, DashboardStatus, DashboardTheme,
-    DrillLevel, FilterDef, FloorPlacementRecord, FloorPlanRow, LayoutUpdateItem, NodesGeoLinkRow,
-    NodesGeoRow, PinChartToDashboardRequest, PinChartToDashboardResponse, PinnedSlotRequest,
-    PutFloorPlacementItem, PutScene3dBindingItem, RefreshMode, SaveChartRequest, SavedChartRecord,
-    Scene3dBindingRecord, Scene3dRow, UpdateDashboardRequest, UpdateSavedChartRequest,
-    UpdateWidgetRecordParams, ViewWriteNodeOutcome, ViewWriteNodeParams, WidgetDataSource,
-    WidgetDeps, WidgetPosition, WidgetRecord, WriteNodeTargetKind, allocate_pinned_widget_slot,
+    CreateWidgetRecordParams, DashboardDetail, DashboardRecord, DashboardSnapshotRecord,
+    DashboardStatus, DashboardTheme, DrillLevel, FilterDef, FloorPlacementRecord, FloorPlanRow,
+    LayoutUpdateItem, NodesGeoLinkRow, NodesGeoRow, PinChartToDashboardRequest,
+    PinChartToDashboardResponse, PinnedSlotRequest, PutFloorPlacementItem, PutScene3dBindingItem,
+    RefreshMode, SaveChartRequest, SavedChartRecord, Scene3dBindingRecord, Scene3dRow,
+    UpdateDashboardRequest, UpdateSavedChartRequest, UpdateWidgetRecordParams,
+    ViewWriteNodeOutcome, ViewWriteNodeParams, WidgetDataSource, WidgetDeps, WidgetPosition,
+    WidgetRecord, WriteNodeTargetKind, allocate_pinned_widget_slot,
 };
 use chrono::{DateTime, Utc};
 use sqlx::{Postgres, QueryBuilder, Row, Transaction};
@@ -297,6 +298,11 @@ fn decode_action_log_row(row: &sqlx::postgres::PgRow) -> Result<ActionLogRecord,
     let source_raw: String = row.get("source_kind");
     let kind_raw: String = row.get("action_kind");
     let status_raw: String = row.get("status");
+    let sync_status = row
+        .try_get::<String, _>("sync_status")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_default();
     Ok(ActionLogRecord {
         id: row.get("id"),
         run_id: row.get("run_id"),
@@ -308,6 +314,9 @@ fn decode_action_log_row(row: &sqlx::postgres::PgRow) -> Result<ActionLogRecord,
         status: parse_action_log_status(&status_raw)?,
         idempotency_key: row.get("idempotency_key"),
         error_message: row.get("error_message"),
+        sync_status,
+        sync_flow_run_id: row.try_get("sync_flow_run_id").unwrap_or(None),
+        sync_error: row.try_get("sync_error").unwrap_or(None),
         created_at: row.get("created_at"),
     })
 }
@@ -3844,4 +3853,265 @@ async fn execute_pin_saved_chart_tx(
         dashboard_slug: dashboard.slug,
         deep_link,
     })
+}
+
+fn decode_dashboard_snapshot_row(row: &sqlx::postgres::PgRow) -> DashboardSnapshotRecord {
+    DashboardSnapshotRecord {
+        id: row.get("id"),
+        dashboard_id: row.get("dashboard_id"),
+        reason: row.get("reason"),
+        snapshot_json: row.get("snapshot_json"),
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+    }
+}
+
+impl PgStore {
+    /// Captures the current `canvas` and ordered `widgets` of `dashboard_id` into `xv_dashboard_snapshots`
+    /// prior to an incremental Copilot mutation (`04-STEP44` §44.1).
+    ///
+    /// # Errors
+    /// Returns [`AppError::NotFound`] (`"DASHBOARD_NOT_FOUND"`) when absent or foreign, or
+    /// [`AppError::Database`] on storage failure.
+    pub async fn create_dashboard_snapshot(
+        &self,
+        tenant_id: &str,
+        dashboard_id: Uuid,
+        reason: &str,
+        created_by: Option<Uuid>,
+    ) -> Result<DashboardSnapshotRecord, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let dash_row = sqlx::query(
+            "SELECT id, tenant_id, name, slug, description, filters, theme, canvas,
+                    status, version, created_by, created_at, updated_at
+               FROM xv_dashboards
+              WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(dashboard_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| AppError::Database(format!("load xv_dashboards for snapshot: {e}")))?
+        .ok_or(AppError::NotFound("DASHBOARD_NOT_FOUND"))?;
+
+        let dashboard = decode_dashboard_row(&dash_row)?;
+        let widgets = fetch_dashboard_widgets_tx(&mut tx, tenant_id, dashboard_id).await?;
+        let snapshot_json = serde_json::json!({
+            "canvas": dashboard.canvas,
+            "widgets": widgets,
+        });
+
+        let snap_row = sqlx::query(
+            "INSERT INTO xv_dashboard_snapshots (tenant_id, dashboard_id, reason, snapshot_json, created_by)
+             VALUES ($1, $2, $3, $4, $5)
+             RETURNING id, dashboard_id, reason, snapshot_json, created_by, created_at",
+        )
+        .bind(tenant_id)
+        .bind(dashboard_id)
+        .bind(reason)
+        .bind(&snapshot_json)
+        .bind(created_by)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| AppError::Database(format!("insert xv_dashboard_snapshots failed: {e}")))?;
+
+        let snap = decode_dashboard_snapshot_row(&snap_row);
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(format!("commit create_dashboard_snapshot tx: {e}")))?;
+        Ok(snap)
+    }
+
+    /// Lists saved pre-mutation snapshots for `dashboard_id` in reverse chronological order.
+    ///
+    /// # Errors
+    /// Returns [`AppError::NotFound`] (`"DASHBOARD_NOT_FOUND"`) when the dashboard does not exist
+    /// in `tenant_id`, or [`AppError::Database`] on query failure.
+    pub async fn list_dashboard_snapshots(
+        &self,
+        tenant_id: &str,
+        dashboard_id: Uuid,
+    ) -> Result<Vec<DashboardSnapshotRecord>, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM xv_dashboards WHERE tenant_id = $1 AND id = $2)",
+        )
+        .bind(tenant_id)
+        .bind(dashboard_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| AppError::Database(format!("check xv_dashboards existence: {e}")))?;
+        if !exists {
+            return Err(AppError::NotFound("DASHBOARD_NOT_FOUND"));
+        }
+
+        let rows = sqlx::query(
+            "SELECT id, dashboard_id, reason, snapshot_json, created_by, created_at
+               FROM xv_dashboard_snapshots
+              WHERE tenant_id = $1 AND dashboard_id = $2
+              ORDER BY created_at DESC",
+        )
+        .bind(tenant_id)
+        .bind(dashboard_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| AppError::Database(format!("list xv_dashboard_snapshots failed: {e}")))?;
+
+        let items = rows.iter().map(decode_dashboard_snapshot_row).collect();
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(format!("commit list_dashboard_snapshots tx: {e}")))?;
+        Ok(items)
+    }
+
+    /// Atomically restores `dashboard_id`'s `canvas` and `widgets` to `snapshot_id` (`04-STEP44` §44.0).
+    ///
+    /// # Errors
+    /// Returns [`AppError::NotFound`] (`"DASHBOARD_NOT_FOUND"` or `"SNAPSHOT_NOT_FOUND"`) when missing,
+    /// or [`AppError::Database`] on storage failure.
+    pub async fn restore_dashboard_snapshot(
+        &self,
+        tenant_id: &str,
+        dashboard_id: Uuid,
+        snapshot_id: Uuid,
+    ) -> Result<DashboardDetail, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let detail =
+            restore_dashboard_snapshot_tx(&mut tx, tenant_id, dashboard_id, snapshot_id).await?;
+        tx.commit().await.map_err(|e| {
+            AppError::Database(format!("commit restore_dashboard_snapshot tx: {e}"))
+        })?;
+        Ok(detail)
+    }
+}
+
+async fn restore_dashboard_snapshot_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    dashboard_id: Uuid,
+    snapshot_id: Uuid,
+) -> Result<DashboardDetail, AppError> {
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM xv_dashboards WHERE tenant_id = $1 AND id = $2 FOR UPDATE)",
+    )
+    .bind(tenant_id)
+    .bind(dashboard_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| AppError::Database(format!("lock xv_dashboards for snapshot restore: {e}")))?;
+    if !exists {
+        return Err(AppError::NotFound("DASHBOARD_NOT_FOUND"));
+    }
+
+    let snap_row = sqlx::query(
+        "SELECT snapshot_json
+           FROM xv_dashboard_snapshots
+          WHERE tenant_id = $1 AND id = $2 AND dashboard_id = $3",
+    )
+    .bind(tenant_id)
+    .bind(snapshot_id)
+    .bind(dashboard_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| AppError::Database(format!("load xv_dashboard_snapshots failed: {e}")))?
+    .ok_or(AppError::NotFound("SNAPSHOT_NOT_FOUND"))?;
+
+    let snap_json: serde_json::Value = snap_row.get("snapshot_json");
+    let canvas_val = snap_json.get("canvas").cloned();
+    let saved_widgets: Vec<WidgetRecord> = snap_json
+        .get("widgets")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| AppError::Database(format!("decode snapshot widgets JSON: {e}")))?
+        .unwrap_or_default();
+
+    let updated_row =
+        update_restored_dashboard_canvas_tx(tx, tenant_id, dashboard_id, canvas_val).await?;
+    let restored_widgets =
+        replace_restored_widgets_tx(tx, tenant_id, dashboard_id, saved_widgets).await?;
+
+    Ok(DashboardDetail {
+        dashboard: decode_dashboard_row(&updated_row)?,
+        widgets: restored_widgets,
+    })
+}
+
+async fn update_restored_dashboard_canvas_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    dashboard_id: Uuid,
+    canvas_val: Option<serde_json::Value>,
+) -> Result<sqlx::postgres::PgRow, AppError> {
+    if let Some(c_val) = canvas_val {
+        let parsed_canvas: CanvasConfig = serde_json::from_value(c_val)
+            .map_err(|e| AppError::Database(format!("decode snapshot canvas JSON: {e}")))?;
+        let encoded_canvas = serde_json::to_value(&parsed_canvas)
+            .map_err(|e| AppError::Config(format!("encode snapshot canvas JSON: {e}")))?;
+        sqlx::query(
+            "UPDATE xv_dashboards
+                SET canvas = $3, updated_at = NOW()
+              WHERE tenant_id = $1 AND id = $2
+             RETURNING id, tenant_id, name, slug, description, filters, theme, canvas,
+                       status, version, created_by, created_at, updated_at",
+        )
+        .bind(tenant_id)
+        .bind(dashboard_id)
+        .bind(encoded_canvas)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| AppError::Database(format!("restore xv_dashboards canvas: {e}")))
+    } else {
+        sqlx::query(
+            "UPDATE xv_dashboards
+                SET updated_at = NOW()
+              WHERE tenant_id = $1 AND id = $2
+             RETURNING id, tenant_id, name, slug, description, filters, theme, canvas,
+                       status, version, created_by, created_at, updated_at",
+        )
+        .bind(tenant_id)
+        .bind(dashboard_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| AppError::Database(format!("touch xv_dashboards on restore: {e}")))
+    }
+}
+
+async fn replace_restored_widgets_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    dashboard_id: Uuid,
+    saved_widgets: Vec<WidgetRecord>,
+) -> Result<Vec<WidgetRecord>, AppError> {
+    sqlx::query("DELETE FROM xv_widgets WHERE tenant_id = $1 AND dashboard_id = $2")
+        .bind(tenant_id)
+        .bind(dashboard_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| AppError::Database(format!("clear xv_widgets on snapshot restore: {e}")))?;
+
+    let mut restored_widgets = Vec::with_capacity(saved_widgets.len());
+    for w in saved_widgets {
+        let created = insert_widget_tx(
+            tx,
+            tenant_id,
+            Some(w.id),
+            &CreateWidgetRecordParams {
+                dashboard_id,
+                widget_kind: w.widget_kind,
+                title: w.title,
+                position: w.position,
+                data_source: w.data_source,
+                encoding: w.encoding,
+                options: w.options,
+                drill: w.drill,
+                refresh_mode: w.refresh_mode,
+                refresh_seconds: w.refresh_seconds,
+                deps: w.deps,
+            },
+        )
+        .await?;
+        restored_widgets.push(created);
+    }
+    Ok(restored_widgets)
 }

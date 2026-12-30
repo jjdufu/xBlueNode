@@ -44,7 +44,11 @@ export function PulseThroughputChart({
 
     const observer = new ResizeObserver(() => {
       if (!chart.isDisposed() && el.clientWidth > 0 && el.clientHeight > 0) {
-        chart.resize({ width: el.clientWidth, height: el.clientHeight });
+        try {
+          chart.resize({ width: el.clientWidth, height: el.clientHeight });
+        } catch {
+          // Ignore ZRender 0x0 resize race
+        }
       }
     });
     observer.observe(el);
@@ -73,7 +77,11 @@ export function PulseThroughputChart({
 
     const observer = new ResizeObserver(() => {
       if (!chart.isDisposed() && el.clientWidth > 0 && el.clientHeight > 0) {
-        chart.resize({ width: el.clientWidth, height: el.clientHeight });
+        try {
+          chart.resize({ width: el.clientWidth, height: el.clientHeight });
+        } catch {
+          // Ignore ZRender 0x0 resize race
+        }
       }
     });
     observer.observe(el);
@@ -170,7 +178,14 @@ export function PulseThroughputChart({
     };
 
     chart.setOption(option, true);
-    chart.resize();
+    const el = throughputContainerRef.current;
+    if (el && el.clientWidth > 0 && el.clientHeight > 0 && !chart.isDisposed()) {
+      try {
+        chart.resize({ width: el.clientWidth, height: el.clientHeight });
+      } catch {
+        // Ignore ZRender 0x0 resize race
+      }
+    }
   }, [hourlySeries, isDark, tx]);
 
   useEffect(() => {
@@ -291,7 +306,14 @@ export function PulseThroughputChart({
     };
 
     chart.setOption(option, true);
-    chart.resize();
+    const el = subgraphContainerRef.current;
+    if (el && el.clientWidth > 0 && el.clientHeight > 0 && !chart.isDisposed()) {
+      try {
+        chart.resize({ width: el.clientWidth, height: el.clientHeight });
+      } catch {
+        // Ignore ZRender 0x0 resize race
+      }
+    }
   }, [isDark, subgraphs, tx]);
 
   const totalSynced24h = hourlySeries.reduce((acc, b) => acc + b.synced_rows, 0);

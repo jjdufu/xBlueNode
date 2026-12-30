@@ -35,11 +35,13 @@ import {
   GRANTEE_KINDS,
   GRANT_RESOURCE_KINDS,
   GRANT_STATUS_LABELS,
+  type GuardEdgeTypeItem,
 } from "./constants";
 
 interface GrantsPanelProps {
   grants: GrantRecord[];
   datasets: Dataset[];
+  edgeTypes?: GuardEdgeTypeItem[];
   departments: DepartmentRecord[];
   roles: GuardRoleRecord[];
   users: GuardUserRecord[];
@@ -56,6 +58,7 @@ const GRANTABLE_ACTIONS = [
 export function GrantsPanel({
   grants,
   datasets,
+  edgeTypes = [],
   departments,
   roles,
   users,
@@ -237,7 +240,7 @@ export function GrantsPanel({
       const ds = datasetById.get(g.resource_ref);
       if (ds) {
         return (
-          <div className="mt-1 space-y-0.5" title={g.resource_ref}>
+          <div className="mt-1 space-y-0.5">
             <div className="font-medium text-foreground">
               <span className="font-mono-tech font-semibold">{ds.name}</span>
               {ds.display_name && ds.display_name !== ds.name ? (
@@ -255,10 +258,7 @@ export function GrantsPanel({
     }
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(g.resource_ref);
     return (
-      <div
-        className="font-mono-tech mt-1 break-all"
-        title={g.resource_ref}
-      >
+      <div className="font-mono-tech mt-1 break-all">
         {isUuid ? `${g.resource_ref.slice(0, 8)}…` : g.resource_ref}
       </div>
     );
@@ -269,7 +269,7 @@ export function GrantsPanel({
       const u = userById.get(g.grantee_ref);
       if (u) {
         return (
-          <div className="mt-1" title={g.grantee_ref}>
+          <div className="mt-1">
             <span className="font-mono-tech font-semibold">{u.username}</span>
             {u.display_name && u.display_name !== u.username ? (
               <span className="text-muted-foreground ml-1">
@@ -293,14 +293,14 @@ export function GrantsPanel({
     }
     if (g.grantee_kind === "ROLE") {
       return (
-        <div className="mt-1" title={g.grantee_ref}>
+        <div className="mt-1">
           <span className="font-medium">{tEnum(g.grantee_ref)}</span>
         </div>
       );
     }
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(g.grantee_ref);
     return (
-      <div className="font-mono-tech mt-1" title={g.grantee_ref}>
+      <div className="font-mono-tech mt-1">
         {isUuid ? `${g.grantee_ref.slice(0, 8)}…` : g.grantee_ref}
       </div>
     );
@@ -425,7 +425,7 @@ export function GrantsPanel({
                     <td className="px-3 py-2.5 space-y-1">
                       <div className="flex flex-wrap gap-1">
                         {g.actions.map((act) => (
-                          <Badge key={act} variant="xblue" title={act}>
+                          <Badge key={act} variant="xblue">
                             {tEnum(act)}
                           </Badge>
                         ))}
@@ -516,9 +516,18 @@ export function GrantsPanel({
               </label>
               <Select
                 value={resourceKind}
-                onChange={(e) =>
-                  setResourceKind(e.target.value as GrantResourceKind)
-                }
+                onChange={(e) => {
+                  const next = e.target.value as GrantResourceKind;
+                  setResourceKind(next);
+                  if (next === "DATASET") {
+                    setResourceRef(effectiveDatasets[0]?.id ?? "");
+                  } else if (next === "EDGE_TYPE") {
+                    setResourceRef(edgeTypes[0]?.name ?? "");
+                  } else {
+                    setResourceRef("");
+                  }
+                }}
+                data-testid="grant-resource-kind-select"
                 className="h-8 w-full"
               >
                 {GRANT_RESOURCE_KINDS.map((k) => (
@@ -550,10 +559,29 @@ export function GrantsPanel({
                     </option>
                   ))}
                 </Select>
+              ) : resourceKind === "EDGE_TYPE" && edgeTypes.length > 0 ? (
+                <Select
+                  required
+                  value={resourceRef}
+                  onChange={(e) => setResourceRef(e.target.value)}
+                  data-testid="grant-resource-ref-input"
+                  className="h-8 w-full"
+                >
+                  {edgeTypes.map((et) => (
+                    <option key={et.name} value={et.name}>
+                      {et.name}
+                      {et.display_name && et.display_name !== et.name
+                        ? ` (${et.display_name})`
+                        : ""}
+                    </option>
+                  ))}
+                </Select>
               ) : (
                 <Input
                   required
-                  placeholder="demo_orders"
+                  placeholder={
+                    resourceKind === "EDGE_TYPE" ? "SUPPLIES" : "demo_orders"
+                  }
                   value={resourceRef}
                   onChange={(e) => setResourceRef(e.target.value)}
                   data-testid="grant-resource-ref-input"
@@ -626,7 +654,6 @@ export function GrantsPanel({
                   return (
                     <label
                       key={act}
-                      title={act}
                       className={cn(
                         "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] border cursor-pointer",
                         checked
@@ -644,8 +671,7 @@ export function GrantsPanel({
                               : prev.filter((x) => x !== act)
                           )
                         }
-                        className="accent-[#2563eb]"
-                      />
+                                              />
                       {tEnum(act)}
                     </label>
                   );
@@ -670,11 +696,33 @@ export function GrantsPanel({
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-medium">
-              {tx("附加行过滤条件", "Row Predicate")}
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <label className="text-xs font-medium">
+                {tx("附加行过滤条件", "Row Predicate")}
+              </label>
+              {resourceKind === "EDGE_TYPE" && (
+                <div className="flex flex-wrap gap-1">
+                  {["edge.weight >= 1.0", "metrics.flow_load < 0.85"].map(
+                    (hint) => (
+                      <button
+                        key={hint}
+                        type="button"
+                        onClick={() => setRowPredicate(hint)}
+                        className="rounded border border-xblue/40 bg-xblue-soft/40 px-1.5 py-0.5 text-[10px] font-mono-tech text-xblue cursor-pointer"
+                      >
+                        {hint}
+                      </button>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
             <Input
-              placeholder="warehouse_code = 'W-2'"
+              placeholder={
+                resourceKind === "EDGE_TYPE"
+                  ? "edge.weight >= 1.0"
+                  : "warehouse_code = 'W-2'"
+              }
               value={rowPredicate}
               onChange={(e) => setRowPredicate(e.target.value)}
               data-testid="grant-row-predicate-input"

@@ -6,6 +6,16 @@ import type {
   MaskRule,
   Sensitivity,
 } from "@/lib/api/axguard";
+import type { PropertyDef } from "@/lib/api/xblue";
+
+export interface GuardEdgeTypeItem {
+  readonly id?: string;
+  readonly name: string;
+  readonly display_name?: string;
+  readonly src_type_name?: string;
+  readonly dst_type_name?: string;
+  readonly properties?: readonly PropertyDef[];
+}
 
 export interface PermissionDomainGroup {
   readonly domain: string;
@@ -181,6 +191,7 @@ export const GRANT_RESOURCE_KINDS: ReadonlyArray<{
 }> = [
   { value: "DATASET", label: "数据集", enLabel: "Dataset" },
   { value: "NODE_TYPE", label: "节点类型", enLabel: "Node Type" },
+  { value: "EDGE_TYPE", label: "关系类型", enLabel: "Edge Type" },
   { value: "SUBGRAPH", label: "业务子图", enLabel: "Subgraph" },
   { value: "DASHBOARD", label: "孪生驾驶舱", enLabel: "Dashboard" },
   { value: "AGENT", label: "智能体应用", enLabel: "Agent" },
@@ -237,6 +248,14 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   "PACK_STATE_CHANGE",
   "SCORE_MODEL_PROMOTE",
   "SIM_REPLAY_RUN",
+  "PACK_EXPORT",
+  "PACK_IMPORT",
+  "REGISTRY_PUBLISH",
+  "REGISTRY_SUBSCRIBE",
+  "REGISTRY_REVOKE",
+  "VIEW_COPILOT_PATCH",
+  "MCP_OAUTH_GRANT",
+  "ACTION_SYNC_RETRY",
 ];
 
 export interface CedarSnippetTemplate {
@@ -301,4 +320,13 @@ export const ROW_POLICY_PLACEHOLDER_CHIPS: ReadonlyArray<{
   { token: "{{user.dept}}", hint: "Department Slug" },
   { token: "{{user.username}}", hint: "Username" },
   { token: "{{user.attr.warehouses}}", hint: "Multi-value User Attribute" },
+];
+
+export const EDGE_ROW_POLICY_CHIPS: ReadonlyArray<{
+  readonly token: string;
+  readonly hint: string;
+}> = [
+  { token: "edge.weight >= 1.0", hint: "Edge weight threshold" },
+  { token: "metrics.flow_load < 0.85", hint: "Edge live metric predicate" },
+  { token: "metrics.latency_ms <= 120", hint: "Edge latency bound" },
 ];

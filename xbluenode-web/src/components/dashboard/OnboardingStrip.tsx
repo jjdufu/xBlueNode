@@ -145,7 +145,7 @@ export function OnboardingStrip({
                 )}
               >
                 {step.completed ? (
-                  <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-xblue text-white shrink-0">
+                  <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-primary text-primary-foreground shrink-0">
                     <Check className="h-2.5 w-2.5" />
                   </span>
                 ) : (

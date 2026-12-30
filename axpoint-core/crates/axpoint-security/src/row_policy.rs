@@ -9,7 +9,8 @@ use axpoint_domain::axhub::ColumnMeta;
 use axpoint_domain::enums::{MaskRule, Permission, PiiCategory};
 use axpoint_domain::guard::{
     ColumnPolicyRecord, DatasetPolicySpec, GrantRecord, GrantResourceKind, GrantStatus,
-    GranteeKind, GuardPrincipalProfile, NodeTypePolicySpec, PolicyTargetKind, RowPolicyRecord,
+    GranteeKind, GuardPrincipalProfile, NodeTypePolicySpec, PolicyContext, PolicyTargetKind,
+    RowPolicyRecord,
 };
 use axpoint_domain::studio::PropertySpec;
 use axpoint_domain::topology::PropertyDef;
@@ -421,6 +422,207 @@ fn collect_node_type_filters<P: NodePropertyMeta>(
         {
             let compiled =
                 compile_predicate(pred, PolicyTargetKind::NodeType, allowed_opt, input.profile)?;
+            duck_branches.push(compiled.duckdb_sql);
+            pg_branches.push(compiled.pg_sql);
+        }
+    }
+    Ok((
+        combine_or_predicates(&duck_branches, input.default_deny),
+        combine_or_predicates(&pg_branches, input.default_deny),
+    ))
+}
+
+/// Canonical prefix distinguishing compiled `EDGE_TYPE` entries inside [`PolicyContext::node_types`] (`02-STEP42` §42.2).
+pub const EDGE_POLICY_KEY_PREFIX: &str = "EDGE_TYPE:";
+
+/// Compiled per-edge-type row and property policy instructions for `ax.links` / `xb_links` (`02-STEP42` §42.2).
+pub type EdgeTypePolicySpec = NodeTypePolicySpec;
+
+/// Formats the canonical [`PolicyContext::node_types`] key for an `EdgeTypeSpec.name`.
+#[must_use]
+pub fn edge_policy_key(edge_type_name: &str) -> String {
+    format!("{EDGE_POLICY_KEY_PREFIX}{}", edge_type_name.trim())
+}
+
+/// Returns `true` if `key` is a prefixed `EDGE_TYPE:` entry inside [`PolicyContext::node_types`].
+#[must_use]
+pub fn is_edge_policy_key(key: &str) -> bool {
+    key.starts_with(EDGE_POLICY_KEY_PREFIX)
+}
+
+/// Strips [`EDGE_POLICY_KEY_PREFIX`] from `key`, returning `Some(edge_type_name)` when present.
+#[must_use]
+pub fn strip_edge_policy_key(key: &str) -> Option<&str> {
+    key.strip_prefix(EDGE_POLICY_KEY_PREFIX)
+}
+
+/// Inserts a compiled [`EdgeTypePolicySpec`] for `edge_type_name` into [`PolicyContext`].
+pub fn insert_edge_policy(
+    policy: &mut PolicyContext,
+    edge_type_name: &str,
+    spec: EdgeTypePolicySpec,
+) {
+    policy
+        .node_types
+        .insert(edge_policy_key(edge_type_name), spec);
+}
+
+/// Looks up the compiled [`EdgeTypePolicySpec`] for `edge_type_name` inside [`PolicyContext`] (case-insensitive).
+#[must_use]
+pub fn lookup_edge_policy<'a>(
+    policy: &'a PolicyContext,
+    edge_type_name: &str,
+) -> Option<&'a EdgeTypePolicySpec> {
+    let exact_key = edge_policy_key(edge_type_name);
+    if let Some(spec) = policy.node_types.get(&exact_key) {
+        return Some(spec);
+    }
+    let trimmed = edge_type_name.trim();
+    policy.node_types.iter().find_map(|(k, v)| {
+        let edge_name = strip_edge_policy_key(k)?;
+        edge_name.eq_ignore_ascii_case(trimmed).then_some(v)
+    })
+}
+
+/// Iterates over all `(edge_type_name, &EdgeTypePolicySpec)` entries stored in [`PolicyContext`].
+pub fn iter_edge_policies(
+    policy: &PolicyContext,
+) -> impl Iterator<Item = (&str, &EdgeTypePolicySpec)> {
+    policy
+        .node_types
+        .iter()
+        .filter_map(|(k, v)| strip_edge_policy_key(k).map(|name| (name, v)))
+}
+
+/// Input parameters for [`resolve_edge_type_policy`] (`02-STEP42` §42.2).
+#[derive(Debug, Clone)]
+pub struct EdgeTypePolicyInput<'a, P = PropertySpec> {
+    /// Caller principal profile.
+    pub profile: &'a GuardPrincipalProfile,
+    /// Cycle-safe department ancestor lineage `[dept_id, parent, ...]`.
+    pub dept_lineage: &'a [String],
+    /// Business relationship `edge_type_name` (`EdgeTypeSpec.name`).
+    pub edge_type_name: &'a str,
+    /// Edge type property and metric metadata slice.
+    pub properties: &'a [P],
+    /// Tenant `sec_row_policies` records.
+    pub row_policies: &'a [RowPolicyRecord],
+    /// Edge-type `default_deny` toggle from `sec_row_policy_defaults`.
+    pub default_deny: bool,
+    /// Tenant `sec_column_policies` records.
+    pub column_policies: &'a [ColumnPolicyRecord],
+    /// Active `sec_grants` records.
+    pub active_grants: &'a [GrantRecord],
+    /// Whether caller explicitly requested `reveal_pii: true`.
+    pub reveal_pii: bool,
+}
+
+/// Resolves the effective [`EdgeTypePolicySpec`] and `(spec, any_exempt_matched)` for an
+/// `xBlueStudio` relationship edge type (`02-STEP42` §42.2).
+///
+/// # Errors
+/// - Returns `AppError::Forbidden("PERMISSION_DENIED")` if `input.reveal_pii` is `true` without
+///   `Permission::PiiRawRead` or matching `exempt` selector.
+/// - Returns `AppError::BadRequest` (`INVALID_PREDICATE`) if a matching edge row predicate is invalid.
+pub fn resolve_edge_type_policy<P: NodePropertyMeta>(
+    input: &EdgeTypePolicyInput<'_, P>,
+) -> Result<(EdgeTypePolicySpec, bool), AppError> {
+    let allowed_cols: BTreeSet<String> = if input.properties.is_empty() {
+        BTreeSet::new()
+    } else {
+        let mut set: BTreeSet<String> = input
+            .properties
+            .iter()
+            .map(|p| p.property_name().to_ascii_lowercase())
+            .collect();
+        set.insert(String::from("link_type"));
+        set.insert(String::from("weight"));
+        set.insert(String::from("updated_at"));
+        set
+    };
+    let allowed_opt = (!allowed_cols.is_empty()).then_some(&allowed_cols);
+
+    let bypass_rows = input.profile.permissions.contains(&Permission::DataAdmin)
+        || input.profile.permissions.contains(&Permission::GuardAdmin);
+
+    let (duckdb_row_filter, pg_row_filter) = if bypass_rows {
+        (None, None)
+    } else {
+        collect_edge_type_filters(input, allowed_opt)?
+    };
+
+    let prop_pairs: Vec<(&str, PiiCategory)> = input
+        .properties
+        .iter()
+        .map(|p| (p.property_name(), p.property_pii()))
+        .collect();
+    let (property_masks, any_exempt_matched) = resolve_column_masks_ctx(&ColumnMaskResolveCtx {
+        target_kind: PolicyTargetKind::EdgeType,
+        primary_ref: input.edge_type_name,
+        secondary_ref: input.edge_type_name,
+        columns: &prop_pairs,
+        column_policies: input.column_policies,
+        profile: input.profile,
+        dept_lineage: input.dept_lineage,
+        reveal_pii: input.reveal_pii,
+    })?;
+
+    Ok((
+        EdgeTypePolicySpec {
+            duckdb_row_filter,
+            pg_row_filter,
+            property_masks,
+        },
+        any_exempt_matched,
+    ))
+}
+
+fn collect_edge_type_filters<P: NodePropertyMeta>(
+    input: &EdgeTypePolicyInput<'_, P>,
+    allowed_opt: Option<&BTreeSet<String>>,
+) -> Result<(Option<String>, Option<String>), AppError> {
+    let mut duck_branches = Vec::new();
+    let mut pg_branches = Vec::new();
+    for rp in input.row_policies {
+        if !rp.enabled || rp.target_kind != PolicyTargetKind::EdgeType {
+            continue;
+        }
+        if !rp.target_ref.eq_ignore_ascii_case(input.edge_type_name) {
+            continue;
+        }
+        if rp.applies_to.matches_applies_to(
+            input.profile.user_id,
+            input.dept_lineage,
+            &input.profile.roles,
+        ) {
+            let compiled = compile_predicate_with_ttl(
+                &rp.predicate,
+                PolicyTargetKind::EdgeType,
+                allowed_opt,
+                input.profile,
+                rp.ttl_timestamp_field.as_deref(),
+                rp.ttl_max_age_hours,
+            )?;
+            duck_branches.push(compiled.duckdb_sql);
+            pg_branches.push(compiled.pg_sql);
+        }
+    }
+    for grant in input.active_grants {
+        if !grant_matches_subject_and_resource(
+            grant,
+            GrantResourceKind::EdgeType,
+            input.edge_type_name,
+            input.edge_type_name,
+            input.profile,
+            input.dept_lineage,
+        ) {
+            continue;
+        }
+        if let Some(ref pred) = grant.row_predicate
+            && !pred.trim().is_empty()
+        {
+            let compiled =
+                compile_predicate(pred, PolicyTargetKind::EdgeType, allowed_opt, input.profile)?;
             duck_branches.push(compiled.duckdb_sql);
             pg_branches.push(compiled.pg_sql);
         }

@@ -244,6 +244,8 @@ fn build_order_and_warehouse_types() -> Vec<NodeTypeSpec> {
         semantic_layer_tier: None,
         domain_group: None,
         actions: Vec::new(),
+        state_machine: None,
+        authoritative_mappings: BTreeMap::new(),
     };
 
     let warehouse = NodeTypeSpec {
@@ -283,6 +285,8 @@ fn build_order_and_warehouse_types() -> Vec<NodeTypeSpec> {
         semantic_layer_tier: None,
         domain_group: None,
         actions: Vec::new(),
+        state_machine: None,
+        authoritative_mappings: BTreeMap::new(),
     };
     vec![warehouse, order]
 }
@@ -325,6 +329,7 @@ fn build_supply_chain_schema() -> SchemaDoc {
             }],
             on_source_delete: OnSourceDelete::Delete,
             mode: MappingMode::Incremental,
+            ..Default::default()
         }],
     }
 }

@@ -23,19 +23,19 @@ use axpoint_domain::AppError;
 pub use axpoint_domain::analytics::{
     AllowedDatasetJoinEdge, AnalyticsCatalogResponse, AnalyticsPrincipal, ApplyTransformResponse,
     AskContext, AskFeedbackKind, AskFeedbackRequest, AskIntent, AskRequest, AskResponse,
-    AskTurnRecord, AxqlCompilePlan, AxqlQueryRequest, AxqlQueryResponse, CatalogDatasetNode,
-    ChartSuggestion, CreateMetricRequest, CreateSavedQueryRequest, CreateTransformDraftRequest,
-    ExplainResult, FewShotTurn, FieldRef, FilterOp, FilterSpec, GroundingEvalRunRecord,
-    GroundingEvalRunResponse, GroundingEvalTrack, LinkedColumnHit, LinkedMetricHit, LinkedObjects,
-    LiveConnectionNode, MaterializeRequest, MetricCompareMode, MetricDef, MetricDimension,
-    MetricQuery, MetricQueryResult, MetricTimeRange, MultiMetricQuery, NewAskTurnInput,
-    NewGroundingEvalRunInput, NewQueryHistoryEntry, NewTransformDraftInput, OntologySlotDraft,
-    OntologySlotFilter, PivotResult, PivotRowKind, PivotSpec, PlatformViewNode, QueryColumn,
-    QueryHistoryEntry, QueryHistoryKind, QueryHistoryListQuery, QueryHistoryStatus, QueryParamSpec,
-    QueryRequest, QueryResult, RunSavedQueryRequest, SavedQuery, SavedQueryKind,
-    SchemaRecallBundle, SortDir, SortSpec, TimeBucket, TransformDraft, TransformDraftStatus,
-    TransformPreview, UpdateMetricRequest, UpdateSavedQueryRequest, UpdateTransformDraftRequest,
-    ValueSpec, ds_column_embedding_id,
+    AskTurnRecord, AxqlCompilePlan, AxqlGraphLink, AxqlGraphNode, AxqlGraphPayload,
+    AxqlQueryRequest, AxqlQueryResponse, CatalogDatasetNode, ChartSuggestion, CreateMetricRequest,
+    CreateSavedQueryRequest, CreateTransformDraftRequest, ExplainResult, FewShotTurn, FieldRef,
+    FilterOp, FilterSpec, GroundingEvalRunRecord, GroundingEvalRunResponse, GroundingEvalTrack,
+    LinkedColumnHit, LinkedMetricHit, LinkedObjects, LiveConnectionNode, MaterializeRequest,
+    MetricCompareMode, MetricDef, MetricDimension, MetricQuery, MetricQueryResult, MetricTimeRange,
+    MultiMetricQuery, NewAskTurnInput, NewGroundingEvalRunInput, NewQueryHistoryEntry,
+    NewTransformDraftInput, OntologySlotDraft, OntologySlotFilter, PivotResult, PivotRowKind,
+    PivotSpec, PlatformViewNode, QueryColumn, QueryHistoryEntry, QueryHistoryKind,
+    QueryHistoryListQuery, QueryHistoryStatus, QueryParamSpec, QueryRequest, QueryResult,
+    RunSavedQueryRequest, SavedQuery, SavedQueryKind, SchemaRecallBundle, SortDir, SortSpec,
+    TimeBucket, TransformDraft, TransformDraftStatus, TransformPreview, UpdateMetricRequest,
+    UpdateSavedQueryRequest, UpdateTransformDraftRequest, ValueSpec, ds_column_embedding_id,
 };
 use axpoint_domain::enums::ConnectorType;
 use axpoint_security::Keyring;
@@ -51,14 +51,20 @@ use uuid::Uuid;
 
 pub use axql::{
     AXQL_DEFAULT_MAX_ROWS, AXQL_DEFAULT_TIMEOUT_MS, AXQL_MAX_ROWS_CAP, AXQL_MAX_TIMEOUT_MS,
-    CompiledAxqlArtifact, ParsedAxql, ResolvedKnowledgeCall, compile_axql_query,
-    compile_parsed_axql, execute_axql_conn, execute_compiled_axql, extract_axql_knowledge_requests,
-    parse_axql,
+    AxqlCompileEnv, CompileAxqlOptions, CompiledAxqlArtifact, ParsedAxql, ResolvedKnowledgeCall,
+    ViewArgValue, ViewLiteral, compile_axql_query, compile_axql_query_with_options,
+    compile_parsed_axql, compile_parsed_axql_with_options, execute_axql_conn,
+    execute_compiled_axql, execute_compiled_axql_conn, extract_axql_graph_payload,
+    extract_axql_knowledge_requests, parse_axql,
 };
 pub use grounding_eval::{
     GroundedDocSynthesis, GroundedHybridSynthesis, HybridGroundingInput, MIN_DOC_VECTOR_COSINE_SIM,
     candidate_has_substantive_term, filter_noise_recall_candidates, run_grounding_eval_suite,
     run_grounding_eval_track, sanitize_and_ground_doc_answer, sanitize_and_ground_hybrid_answer,
+};
+pub use nl2sql::intent::{
+    MAX_LOGICAL_FORM_STEPS, compile_logical_form_plan_by_rules, logical_form_plan_json_schema,
+    plan_logical_form, validate_logical_form_plan,
 };
 pub use nl2sql::schema_link::compile_ontology_join_edges;
 pub use nl2sql::{
@@ -94,13 +100,13 @@ pub use semantic::{
 pub use session::{
     AnalyticsService, DEFAULT_QUERY_TIMEOUT_MS, LiveConnectionSpec, MAX_QUERY_TIMEOUT_MS,
     PolicyQueryAccess, SessionPool, TenantDb, TenantSession, postgres_dsn_to_libpq,
-    register_mask_udfs,
+    probe_duckpgq_available, register_mask_udfs, try_enable_duckpgq,
 };
 pub use sql_guard::{
-    CatalogDatasetEntry, DEFAULT_MAX_ROWS, GuardOptions, GuardedQuery, GuardedSql, HARD_MAX_ROWS,
-    MAX_RESULT_ROWS, MAX_SQL_BYTES, OutputColumnOrigin, REPLAY_MAX_ROWS, TenantCatalog, guard,
-    guard_and_rewrite, guard_for_materialize, guard_for_replay, guard_with_ceiling,
-    inspect_sql_expression, json_value_to_sql_expr,
+    CatalogDatasetEntry, CatalogLiveTable, DEFAULT_MAX_ROWS, GuardOptions, GuardedQuery,
+    GuardedSql, HARD_MAX_ROWS, MAX_RESULT_ROWS, MAX_SQL_BYTES, OutputColumnOrigin, REPLAY_MAX_ROWS,
+    RegisteredViewSpec, TenantCatalog, guard, guard_and_rewrite, guard_for_materialize,
+    guard_for_replay, guard_with_ceiling, inspect_sql_expression, json_value_to_sql_expr,
 };
 pub use transform::{
     TRANSFORM_PREVIEW_MAX_ROWS, TRANSFORM_SYSTEM_PROMPT, ValidatedTransformPlan,
@@ -186,18 +192,25 @@ pub async fn probe_analytics_runtime() -> Result<String, AppError> {
     Ok(version)
 }
 
-/// Installs the required `DuckDB` offline extensions (`ducklake`, `postgres`, `mysql_scanner`,
-/// `sqlite_scanner`) into `$HOME/.duckdb/extensions/` during container image build (`05-STEP04` §04.1).
+/// Installs the required `DuckDB` offline extensions (`icu`, `ducklake`, `postgres`, `mysql_scanner`,
+/// `sqlite_scanner`) and best-effort community `duckpgq` into `$HOME/.duckdb/extensions/` during
+/// container image build (`05-STEP04` §04.1, `03-STEP49` §49.1).
 ///
 /// # Errors
-/// Returns [`AppError::Config`] if opening in-memory `DuckDB` or executing `INSTALL` fails.
+/// Returns [`AppError::Config`] if opening in-memory `DuckDB` or executing core `INSTALL` fails.
 pub fn install_duckdb_extensions() -> Result<(), AppError> {
     let conn = duckdb::Connection::open_in_memory()
         .map_err(|err| AppError::Config(format!("duckdb open_in_memory failed: {err}")))?;
     conn.execute_batch(
-        "INSTALL ducklake; INSTALL postgres; INSTALL mysql_scanner; INSTALL sqlite_scanner;",
+        "INSTALL icu; INSTALL ducklake; INSTALL postgres; INSTALL mysql_scanner; INSTALL sqlite_scanner;",
     )
     .map_err(|err| AppError::Config(format!("duckdb extension install failed: {err}")))?;
+    if let Err(err) = conn.execute_batch("INSTALL duckpgq FROM community; LOAD duckpgq;") {
+        tracing::warn!(
+            error = %err,
+            "optional community extension duckpgq unavailable; AxQL MATCH will fall back to DUCKDB_CTE"
+        );
+    }
     Ok(())
 }
 

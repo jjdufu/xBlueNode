@@ -19,6 +19,7 @@ import {
   type SandboxGraphNode,
 } from "@/lib/api/axsim";
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
@@ -26,9 +27,11 @@ import {
   IconButton,
   Input,
   Pagination,
+  SegmentedControl,
   Select,
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
+import { getChartPalette, getChartSurfaceTokens } from "@/lib/chartTheme";
 import { usePrincipal } from "@/lib/permissions";
 import { useTheme } from "@/lib/theme";
 
@@ -104,6 +107,10 @@ export function OverlayEditor({
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const canSimRunRef = useRef(canSimRun);
+  canSimRunRef.current = canSimRun;
 
   useEffect(() => {
     if (nodes.length > 0 && !newLinkSrc) {
@@ -214,11 +221,19 @@ export function OverlayEditor({
     setEditPropsText(JSON.stringify(node.properties ?? {}, null, 2));
     setErrorMsg(null);
   };
+  const startEditNodeRef = useRef(startEditNode);
+  startEditNodeRef.current = startEditNode;
 
   useEffect(() => {
     if (viewMode !== "graph") {
       if (chartRef.current) {
-        chartRef.current.dispose();
+        try {
+          if (!chartRef.current.isDisposed()) {
+            chartRef.current.dispose();
+          }
+        } catch {
+          // Ignore ZRender dispose race
+        }
         chartRef.current = null;
       }
       return;
@@ -226,12 +241,19 @@ export function OverlayEditor({
     const el = chartContainerRef.current;
     if (!el) return;
 
-    const chart = echarts.init(el);
+    const chart = echarts.init(el, undefined, {
+      width: el.clientWidth > 0 ? el.clientWidth : 480,
+      height: el.clientHeight > 0 ? el.clientHeight : 380,
+    });
     chartRef.current = chart;
 
     const resizeObserver = new ResizeObserver(() => {
-      if (!chart.isDisposed()) {
-        chart.resize();
+      if (!chart.isDisposed() && el.clientWidth > 0 && el.clientHeight > 0) {
+        try {
+          chart.resize({ width: el.clientWidth, height: el.clientHeight });
+        } catch {
+          // Ignore ZRender 0x0 resize race
+        }
       }
     });
     resizeObserver.observe(el);
@@ -244,37 +266,39 @@ export function OverlayEditor({
         "id" in params.data
       ) {
         const nodeId = String((params.data as { id: unknown }).id);
-        const found = nodes.find((n) => n.id === nodeId);
-        if (found && canSimRun) {
-          startEditNode(found);
+        const found = nodesRef.current.find((n) => n.id === nodeId);
+        if (found && canSimRunRef.current) {
+          startEditNodeRef.current(found);
         }
       }
     });
 
     return () => {
       resizeObserver.disconnect();
-      chart.dispose();
       chartRef.current = null;
+      try {
+        if (!chart.isDisposed()) {
+          chart.dispose();
+        }
+      } catch {
+        // Ignore ZRender dispose race
+      }
     };
-  }, [canSimRun, nodes, viewMode]);
+  }, [viewMode]);
 
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart || viewMode !== "graph") return;
+    if (!chart || chart.isDisposed() || viewMode !== "graph") return;
 
-    const fgColor = isDark ? "#fafafa" : "#09090b";
-    const mutedColor = isDark ? "#a1a1aa" : "#71717a";
-    const cardBg = isDark ? "#18181b" : "#ffffff";
-    const borderColor = isDark ? "#27272a" : "#e4e4e7";
-    const accentBlue = isDark ? "#3b82f6" : "#2563eb";
+    const surface = getChartSurfaceTokens(isDark);
+    const palette = getChartPalette(isDark);
+    const fgColor = surface.text;
+    const mutedColor = surface.subtext;
+    const cardBg = surface.tooltipBg;
+    const borderColor = surface.tooltipBorder;
+    const accentBlue = palette[0] ?? (isDark ? "#3b82f6" : "#2563eb");
 
-    const typeColors = [
-      accentBlue,
-      isDark ? "#38bdf8" : "#0d9488",
-      isDark ? "#c084fc" : "#7c3aed",
-      isDark ? "#facc15" : "#d97706",
-      isDark ? "#ff8e5e" : "#059669",
-    ];
+    const typeColors = palette.slice(0, 5);
     const distinctTypes = Array.from(
       new Set(filteredNodes.map((n) => n.type_name).filter(Boolean))
     );
@@ -299,7 +323,11 @@ export function OverlayEditor({
                 ? "#1e3a8a"
                 : "#dbeafe"
               : baseColor,
-          borderColor: isOverlay ? "#fbbf24" : cardBg,
+          borderColor: isOverlay
+            ? isDark
+              ? "#facc15"
+              : "#d97706"
+            : cardBg,
           borderWidth: isOverlay ? 2.5 : 1.5,
           borderType: isOverlay ? ("dashed" as const) : ("solid" as const),
         },
@@ -371,7 +399,14 @@ export function OverlayEditor({
     };
 
     chart.setOption(option, true);
-    chart.resize();
+    const el = chartContainerRef.current;
+    if (el && el.clientWidth > 0 && el.clientHeight > 0 && !chart.isDisposed()) {
+      try {
+        chart.resize({ width: el.clientWidth, height: el.clientHeight });
+      } catch {
+        // Ignore ZRender 0x0 resize race
+      }
+    }
   }, [filteredNodes, fmtNum, isDark, links, viewMode]);
 
   const handleCreateNode = async (e: React.FormEvent) => {
@@ -593,34 +628,24 @@ export function OverlayEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md border border-border bg-background p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode("table")}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs cursor-pointer ${
-                viewMode === "table"
-                  ? "bg-muted font-medium text-foreground"
-                  : "text-muted-foreground"
-              }`}
-              data-testid="overlay-view-table-btn"
-            >
-              <Table2 className="h-3.5 w-3.5" />
-              {tx("表格视图", "Table")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("graph")}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs cursor-pointer ${
-                viewMode === "graph"
-                  ? "bg-muted font-medium text-foreground"
-                  : "text-muted-foreground"
-              }`}
-              data-testid="overlay-view-graph-btn"
-            >
-              <Network className="h-3.5 w-3.5" />
-              {tx("拓扑视图", "Graph")}
-            </button>
-          </div>
+          <SegmentedControl<"table" | "graph">
+            value={viewMode}
+            onChange={setViewMode}
+            items={[
+              {
+                key: "table",
+                label: tx("表格视图", "Table"),
+                icon: <Table2 className="h-3.5 w-3.5" />,
+                testId: "overlay-view-table-btn",
+              },
+              {
+                key: "graph",
+                label: tx("拓扑视图", "Graph"),
+                icon: <Network className="h-3.5 w-3.5" />,
+                testId: "overlay-view-graph-btn",
+              },
+            ]}
+          />
 
           {canSimRun && (
             <>
@@ -661,9 +686,7 @@ export function OverlayEditor({
       </div>
 
       {errorMsg && (
-        <div className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-          {errorMsg}
-        </div>
+        <AlertBanner variant="error">{errorMsg}</AlertBanner>
       )}
 
       {/* Add virtual node form */}
@@ -1051,17 +1074,16 @@ export function OverlayEditor({
                               <Edit3 className="h-3 w-3" />
                               {tx("编辑", "Edit")}
                             </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
+                            <IconButton
                               size="sm"
-                              className="h-7 px-2 text-[11px] text-red-600 dark:text-red-400"
+                              className="text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
                               onClick={() => void handleDeleteNode(n.id)}
                               disabled={busy}
+                              aria-label={tx("删除节点", "Delete node")}
                               data-testid={`overlay-delete-node-${n.node_key}`}
                             >
-                              <Trash2 className="h-3 w-3" />
-                            </Button>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </IconButton>
                           </td>
                         )}
                       </tr>
@@ -1174,24 +1196,20 @@ export function OverlayEditor({
                                 }
                                 className="h-7 w-20 text-xs font-mono-tech"
                               />
-                              <Button
-                                type="button"
-                                variant="outline"
+                              <IconButton
                                 size="sm"
-                                className="h-7 px-1.5"
                                 onClick={() => void handleSaveLinkWeight(lk.id)}
+                                aria-label={tx("保存权重", "Save weight")}
                               >
-                                <Check className="h-3 w-3" />
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
+                                <Check className="h-3.5 w-3.5" />
+                              </IconButton>
+                              <IconButton
                                 size="sm"
-                                className="h-7 px-1.5"
                                 onClick={() => setEditingLinkId(null)}
+                                aria-label={tx("取消", "Cancel")}
                               >
-                                <X className="h-3 w-3" />
-                              </Button>
+                                <X className="h-3.5 w-3.5" />
+                              </IconButton>
                             </div>
                           ) : (
                             fmtNum(lk.weight, 4)
@@ -1211,16 +1229,15 @@ export function OverlayEditor({
                             >
                               {tx("调权", "Weight")}
                             </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
+                            <IconButton
                               size="sm"
-                              className="h-7 px-2 text-[11px] text-red-600 dark:text-red-400"
+                              className="text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
                               onClick={() => void handleDeleteLink(lk.id)}
                               disabled={busy}
+                              aria-label={tx("删除连线", "Delete link")}
                             >
-                              <Trash2 className="h-3 w-3" />
-                            </Button>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </IconButton>
                           </td>
                         )}
                       </tr>

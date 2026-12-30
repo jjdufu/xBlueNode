@@ -108,6 +108,8 @@ pub enum PolicyTargetKind {
     Dataset,
     /// `xBlueStudio` business node type (`target_ref` = `type_name`).
     NodeType,
+    /// `xBlueStudio` business relationship edge type (`target_ref` = `edge_type_name`, `02-STEP42` §42.0).
+    EdgeType,
 }
 
 impl PolicyTargetKind {
@@ -117,6 +119,7 @@ impl PolicyTargetKind {
         match self {
             Self::Dataset => "DATASET",
             Self::NodeType => "NODE_TYPE",
+            Self::EdgeType => "EDGE_TYPE",
         }
     }
 }
@@ -129,6 +132,8 @@ pub enum GrantResourceKind {
     Dataset,
     /// `xb_node_types` (`resource_ref` = `type_name`).
     NodeType,
+    /// `xb_edge_types` (`resource_ref` = `edge_type_name`, `02-STEP42` §42.0).
+    EdgeType,
     /// `xb_subgraphs` (`resource_ref` = subgraph `slug`).
     Subgraph,
     /// `xv_dashboards` (`resource_ref` = dashboard UUID).
@@ -144,6 +149,7 @@ impl GrantResourceKind {
         match self {
             Self::Dataset => "DATASET",
             Self::NodeType => "NODE_TYPE",
+            Self::EdgeType => "EDGE_TYPE",
             Self::Subgraph => "SUBGRAPH",
             Self::Dashboard => "DASHBOARD",
             Self::Agent => "AGENT",

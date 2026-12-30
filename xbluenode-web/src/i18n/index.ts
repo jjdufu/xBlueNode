@@ -1,5 +1,19 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { ENUM_LABELS } from "./enums";
+import { V7_SIM_FLOW_ENUM_LABELS } from "./v7SimFlow";
+import { V7_STUDIO_GRAPH_ENUM_LABELS } from "./v7StudioGraph";
+
+export {
+  V7_SIM_FLOW_ENUM_LABELS,
+  pickV7Label,
+  translateV7SimFlowEnum,
+} from "./v7SimFlow";
+export {
+  V7_STUDIO_GRAPH_ENUM_LABELS,
+  V7_STUDIO_GRAPH_TERMS,
+  getV7Term,
+  translateV7StudioGraphEnum,
+} from "./v7StudioGraph";
 
 export type Locale = "zh-CN" | "en-US";
 
@@ -89,7 +103,14 @@ export function translateEnum(
   loc: Locale = currentLocale
 ): string {
   if (!code) return "-";
-  const entry = ENUM_LABELS[code] ?? ENUM_LABELS[code.toUpperCase()];
+  const upper = code.toUpperCase();
+  const entry =
+    ENUM_LABELS[code] ??
+    ENUM_LABELS[upper] ??
+    V7_SIM_FLOW_ENUM_LABELS[code] ??
+    V7_SIM_FLOW_ENUM_LABELS[upper] ??
+    V7_STUDIO_GRAPH_ENUM_LABELS[code] ??
+    V7_STUDIO_GRAPH_ENUM_LABELS[upper];
   if (entry) {
     return loc === "zh-CN" ? entry.zh : entry.en;
   }

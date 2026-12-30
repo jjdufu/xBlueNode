@@ -440,7 +440,7 @@ where
                     draft_id,
                     std::slice::from_mut(&mut node),
                 )
-                .await;
+                .await?;
             }
             return Ok(EvalEnv::from_node(&node.metrics, &node.properties));
         }

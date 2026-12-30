@@ -204,6 +204,10 @@ impl SyncDatasetHandler {
             lake_table: ds.lake_table.clone(),
             sql: String::from(mat_sql),
             batch_id: sj.batch_id.to_string(),
+            sync_mode: ds.sync_mode,
+            cursor_column: ds.cursor_column.clone(),
+            cursor_from: ds.cursor_value.clone(),
+            primary_key: ds.primary_key.clone(),
         };
         let timezone = self.store.get_tenant_timezone(&job.tenant_id).await?;
         let result = self
@@ -276,6 +280,7 @@ impl SyncDatasetHandler {
         )
         .await?;
         let pending_webhook_ids = src.pending_webhook_ids;
+        let geo_line_merge = src.source_ref.get("geo_line_merge").cloned();
         let sync_req = SidecarSyncRequest {
             tenant_id: job.tenant_id.clone(),
             dataset_id: ds.id.to_string(),
@@ -299,6 +304,7 @@ impl SyncDatasetHandler {
             continuous_stream: ds.continuous_stream,
             cdc_slot_meta: ds.cdc_slot_meta.clone(),
             enabled_pack,
+            geo_line_merge,
         };
 
         let result = self
@@ -637,26 +643,26 @@ impl ParseFileHandler {
         job: &LeasedJob,
         payload: &ParseFilePayload,
     ) -> Result<serde_json::Value, AppError> {
-        let blob_path = self
-            .data_root
-            .join("tenants")
-            .join(&job.tenant_id)
-            .join("uploads")
-            .join(payload.upload_id.to_string())
-            .join(&payload.sha256);
-
-        let bytes = tokio::fs::read(&blob_path)
-            .await
-            .map_err(|err| AppError::Config(format!("failed to read staged upload file: {err}")))?;
+        let relative_path = format!(
+            "tenants/{}/uploads/{}/{}",
+            job.tenant_id, payload.upload_id, payload.sha256
+        );
+        let blob_path = self.data_root.join(&relative_path);
+        if !blob_path.is_file() {
+            return Err(AppError::Config(format!(
+                "staged upload file not found: {}",
+                blob_path.display()
+            )));
+        }
 
         let timezone = self.store.get_tenant_timezone(&job.tenant_id).await?;
         let parsed = self
             .sidecar
-            .parse_unified(
+            .parse_unified_by_path(
                 &job.tenant_id,
                 &timezone,
+                &relative_path,
                 &payload.filename,
-                bytes,
                 &payload.options,
             )
             .await?;

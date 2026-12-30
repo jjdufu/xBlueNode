@@ -3,6 +3,7 @@ import * as echarts from "echarts";
 import { Activity, RefreshCw } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { useTheme } from "@/lib/theme";
+import { getChartPalette, getChartSurfaceTokens } from "@/lib/chartTheme";
 import {
   xblueApi,
   type MetricQueryGrain,
@@ -10,7 +11,7 @@ import {
   type WindowKind,
 } from "@/lib/api/xblue";
 import type { AggFn } from "@/lib/api/enums";
-import { Badge, Button, Select } from "@/components/ui/primitives";
+import { AlertBanner, Badge, IconButton, Select, Tooltip } from "@/components/ui/primitives";
 
 type TimeRangePreset = "6h" | "24h" | "7d" | "30d" | "90d";
 type GrainOption = "AUTO" | MetricQueryGrain;
@@ -136,11 +137,15 @@ export function MetricChart({ nodeId, nodeTitle, metric }: MetricChartProps) {
     const chart = chartRef.current;
     if (!chart || chart.isDisposed()) return;
 
-    const fgColor = isDark ? "#fafafa" : "#09090b";
-    const mutedColor = isDark ? "#a1a1aa" : "#71717a";
-    const gridBorder = isDark ? "#27272a" : "#e4e4e7";
-    const cardBg = isDark ? "#18181b" : "#f4f4f5";
-    const accentBlue = isDark ? "#3b82f6" : "#2563eb";
+    const surface = getChartSurfaceTokens(isDark);
+    const palette = getChartPalette(isDark);
+    const fgColor = surface.text;
+    const mutedColor = surface.subtext;
+    const gridBorder = surface.axisLine;
+    const splitBorder = surface.splitLine;
+    const cardBg = surface.tooltipBg;
+    const tooltipBorder = surface.tooltipBorder;
+    const accentBlue = palette[0] ?? (isDark ? "#3b82f6" : "#2563eb");
 
     const xLabels = points.map((p) => p.ts.replace("T", " ").slice(0, 16));
     const yValues = points.map((p) => p.value);
@@ -156,7 +161,7 @@ export function MetricChart({ nodeId, nodeTitle, metric }: MetricChartProps) {
       tooltip: {
         trigger: "axis",
         backgroundColor: cardBg,
-        borderColor: gridBorder,
+        borderColor: tooltipBorder,
         textStyle: { color: fgColor, fontSize: 11 },
       },
       xAxis: {
@@ -167,7 +172,7 @@ export function MetricChart({ nodeId, nodeTitle, metric }: MetricChartProps) {
       },
       yAxis: {
         type: "value",
-        splitLine: { lineStyle: { color: gridBorder, type: "dashed" } },
+        splitLine: { lineStyle: { color: splitBorder, type: "dashed" } },
         axisLabel: { color: mutedColor, fontSize: 10 },
       },
       series: [
@@ -265,24 +270,23 @@ export function MetricChart({ nodeId, nodeTitle, metric }: MetricChartProps) {
             <option value="SLIDING">{tx("滑动窗口", "Sliding")}</option>
           </Select>
 
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2"
-            onClick={() => void loadMetrics()}
-            disabled={loading}
-            title={tx("刷新趋势", "Refresh Trend")}
-          >
-            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-          </Button>
+          <Tooltip content={tx("刷新趋势", "Refresh Trend")} side="bottom">
+            <IconButton
+              size="sm"
+              onClick={() => void loadMetrics()}
+              disabled={loading}
+              aria-label={tx("刷新趋势", "Refresh Trend")}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            </IconButton>
+          </Tooltip>
         </div>
       </div>
 
       {errorMsg && (
-        <div className="rounded border border-foreground/30 bg-muted px-2 py-1 text-[11px]">
+        <AlertBanner variant="error" className="px-2.5 py-1.5 text-[11px]">
           {errorMsg}
-        </div>
+        </AlertBanner>
       )}
 
       <div

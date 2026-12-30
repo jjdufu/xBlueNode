@@ -5,11 +5,13 @@ import {
   BookOpen,
   CheckCircle2,
   CopyPlus,
+  Download,
   Eye,
   Layers,
   Package,
   RefreshCw,
   Trash2,
+  Upload,
 } from "lucide-react";
 import {
   axopsApi,
@@ -35,6 +37,7 @@ import { cn } from "@/lib/utils";
 import { TEMPLATE_CONFLICT_OPTIONS } from "./constants";
 import { ExtensionPacksPanel } from "./ExtensionPacksPanel";
 import { summarizeTemplatePlanConflicts } from "./logic";
+import { PackExportModal, type PackModalMode } from "./PackExportModal";
 
 export interface TemplateGalleryProps {
   canManageOps: boolean;
@@ -79,6 +82,8 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
 
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [packModalOpen, setPackModalOpen] = useState(false);
+  const [packModalMode, setPackModalMode] = useState<PackModalMode>("export");
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -274,20 +279,61 @@ export function TemplateGallery({ canManageOps }: TemplateGalleryProps) {
               {fmtNum(standardTemplates.length, 0)}
             </Badge>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={loading}
-            onClick={() => {
-              setPacksRefreshTick((n) => n + 1);
-              void loadAll();
-            }}
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-            {tx("刷新", "Refresh")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canWrite && (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setPackModalMode("export");
+                    setPackModalOpen(true);
+                  }}
+                  data-testid="open-pack-export-btn"
+                >
+                  <Download className="h-3.5 w-3.5 text-xblue" />
+                  {tx("打包导出", "Export Pack")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setPackModalMode("import");
+                    setPackModalOpen(true);
+                  }}
+                  data-testid="open-pack-import-btn"
+                >
+                  <Upload className="h-3.5 w-3.5 text-xblue" />
+                  {tx("离线导入", "Offline Import")}
+                </Button>
+              </>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={loading}
+              onClick={() => {
+                setPacksRefreshTick((n) => n + 1);
+                void loadAll();
+              }}
+            >
+              <RefreshCw
+                className={cn("h-3.5 w-3.5", loading && "animate-spin")}
+              />
+              {tx("刷新", "Refresh")}
+            </Button>
+          </div>
         </div>
+
+        <PackExportModal
+          open={packModalOpen}
+          initialMode={packModalMode}
+          onClose={() => setPackModalOpen(false)}
+          onImported={() => void loadAll()}
+        />
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {standardTemplates.map((pack) => {

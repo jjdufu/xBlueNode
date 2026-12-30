@@ -14,7 +14,9 @@ from tenacity import Retrying, retry_if_exception_type, stop_after_attempt, wait
 from connectors.base import (
     BaseConnector,
     ReadBatch,
+    compare_cursor_values,
     format_cursor_value,
+    max_cursor_value,
     records_to_arrow_table,
 )
 from connectors.webhook import extract_records_by_jsonpath
@@ -372,9 +374,9 @@ class RestApiConnector(BaseConnector):
                     rv = r.get(cursor_column)
                     if rv is None:
                         continue
-                    rv_s = str(rv)
-                    if (mode.upper() == "UPSERT" and rv_s >= cursor_from) or (
-                        mode.upper() == "APPEND" and rv_s > cursor_from
+                    cmp = compare_cursor_values(rv, cursor_from)
+                    if (mode.upper() == "UPSERT" and cmp >= 0) or (
+                        mode.upper() == "APPEND" and cmp > 0
                     ):
                         filtered.append(r)
                 page_out = filtered
@@ -439,17 +441,22 @@ class RestApiConnector(BaseConnector):
     ) -> Iterator[ReadBatch]:
         step = max(batch_rows, 1)
         buf: list[dict[str, Any]] = []
+        max_cur_raw: Any = None
         max_cur: str | None = None
 
         for page in self._iter_pages(ref, mode, cursor_column, cursor_from):
             buf.extend(page)
             if cursor_column:
-                for r in page:
-                    v = r.get(cursor_column)
-                    if v is not None:
-                        cand = format_cursor_value(v)
-                        if cand and (max_cur is None or cand > max_cur):
-                            max_cur = cand
+                page_vals = [
+                    r.get(cursor_column) for r in page if r.get(cursor_column) is not None
+                ]
+                if page_vals:
+                    page_max = max_cursor_value(page_vals)
+                    if page_max is not None and (
+                        max_cur_raw is None or compare_cursor_values(page_max, max_cur_raw) > 0
+                    ):
+                        max_cur_raw = page_max
+                        max_cur = format_cursor_value(max_cur_raw)
             if len(buf) >= step:
                 tbl = self._flatten_to_arrow(buf)
                 for rb in tbl.to_batches(max_chunksize=step):

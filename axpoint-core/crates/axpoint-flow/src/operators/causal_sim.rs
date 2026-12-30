@@ -521,6 +521,7 @@ fn parse_uncertainty_config(
         samples,
         coefficient_cv,
         seed,
+        sampler_kind: defaults.sampler_kind,
     }))
 }
 

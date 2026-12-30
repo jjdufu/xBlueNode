@@ -405,10 +405,10 @@ export function ChannelForm({
                             onClick={() => {
                               void onUpdateChannel(ch.id, { enabled: !ch.enabled });
                             }}
-                            title={
+                            aria-label={
                               ch.enabled
-                                ? tx("停用", "Disable")
-                                : tx("启用", "Enable")
+                                ? tx("停用通知渠道", "Disable channel")
+                                : tx("启用通知渠道", "Enable channel")
                             }
                           >
                             <Power className="h-3 w-3" />
@@ -418,6 +418,7 @@ export function ChannelForm({
                             type="button"
                             variant="ghost"
                             size="sm"
+                            aria-label={tx("编辑通知渠道", "Edit channel")}
                             data-testid={`edit-channel-btn-${ch.id}`}
                             onClick={() => loadForEdit(ch)}
                           >
@@ -428,7 +429,8 @@ export function ChannelForm({
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="text-red-600 dark:text-red-400"
+                            aria-label={tx("删除通知渠道", "Delete channel")}
+                            className="text-[var(--status-err-fg)]"
                             data-testid={`delete-channel-btn-${ch.id}`}
                             onClick={() => {
                               void onDeleteChannel(ch.id);

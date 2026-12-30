@@ -13,11 +13,16 @@ import {
   ChevronUp,
   Code2,
   Database,
+  FileCode2,
+  FlaskConical,
+  GitBranch,
   GitCompare,
+  GitMerge,
   History,
   ListChecks,
   Minimize2,
   Plus,
+  Radar,
   RefreshCw,
   Save,
   ShieldAlert,
@@ -27,13 +32,15 @@ import {
 import { useI18n } from "@/i18n";
 import { MODULE_META } from "@/modules/meta";
 import { usePrincipal } from "@/lib/permissions";
-import { ApiError } from "@/lib/api/client";
+import { ApiError, requestJson } from "@/lib/api/client";
+import type { MappingSourceMode } from "@/lib/api/enums";
 import { axhubApi, type Dataset } from "@/lib/api/axhub";
 import { api, type TopologyNode } from "@/lib/api/rag";
 import {
   computeLocalPassCount,
   confirmProposalsLocally,
   countUnconfirmedProposals,
+  sanitizeSchemaDocForWire,
   xblueApi,
   type AiDraftRequest,
   type BlueNode,
@@ -44,15 +51,19 @@ import {
   type MergePreview,
   type MergeSubgraphRequest,
   type NodeTypeSpec,
+  type PublishedSchemaResponse,
   type SchemaDoc,
   type SchemaDraft,
   type SchemaVersionSummary,
+  type StateMachineSpec,
+  type StateTransitionSpec,
   type SubgraphConsumptionResponse,
   type SubgraphInfo,
   type TypeMergeResolution,
   type ValidationIssue,
 } from "@/lib/api/xblue";
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
@@ -60,6 +71,8 @@ import {
   Input,
   Modal,
   PageHeader,
+  Popover,
+  SegmentedControl,
   Select,
   StatText,
   Switch,
@@ -70,10 +83,13 @@ import { ResizableWorkspace } from "@/components/ui/ResizableWorkspace";
 import { CanvasEdgeToggle } from "@/components/canvas/CanvasEdgeToggle";
 import { useCanvasHistory } from "@/components/canvas/useCanvasHistory";
 import { cn } from "@/lib/utils";
+import { AblationReportDrawer } from "@/components/xbluestudio/AblationReportDrawer";
 import { AiDraftWizard } from "@/components/xbluestudio/AiDraftWizard";
 import { CompetencySuiteModal } from "@/components/xbluestudio/CompetencySuiteModal";
 import { DomainApiDrawer } from "@/components/xbluestudio/DomainApiDrawer";
 import { EdgeTypeEditor } from "@/components/xbluestudio/EdgeTypeEditor";
+import { EntityResolutionDrawer } from "@/components/xbluestudio/EntityResolutionDrawer";
+import { ImpactScanDrawer } from "@/components/xbluestudio/ImpactScanDrawer";
 import { IssueList } from "@/components/xbluestudio/IssueList";
 import { KnowledgeCandidatesModal } from "@/components/xbluestudio/KnowledgeCandidatesModal";
 import { MappingEditor } from "@/components/xbluestudio/MappingEditor";
@@ -84,7 +100,11 @@ import {
   renderNodeIcon,
 } from "@/components/xbluestudio/NodeTypeCard";
 import { PropertyTable } from "@/components/xbluestudio/PropertyTable";
+import { RecursiveRulePanel } from "@/components/xbluestudio/RecursiveRulePanel";
 import { RuleEditor } from "@/components/xbluestudio/RuleEditor";
+import { SdkDownloadModal } from "@/components/xbluestudio/SdkDownloadModal";
+import { StandardSchemaModal } from "@/components/xbluestudio/StandardSchemaModal";
+import { StateMachineEditor } from "@/components/xbluestudio/StateMachineEditor";
 import {
   registerStudioCopilotContext,
   setFloatingCopilotOpen,
@@ -95,7 +115,13 @@ import { StudioSubgraphBar } from "@/components/xbluestudio/StudioSubgraphBar";
 import { SubgraphMergeDialog } from "@/components/xbluestudio/SubgraphMergeDialog";
 import { VersionPanel } from "@/components/xbluestudio/VersionPanel";
 
-type InspectorTab = "basic" | "properties" | "rules" | "edge" | "mappings";
+type InspectorTab =
+  | "basic"
+  | "properties"
+  | "rules"
+  | "state"
+  | "edge"
+  | "mappings";
 type DockTab = "issues" | "nodes";
 
 const EMPTY_DOC: SchemaDoc = {
@@ -112,11 +138,14 @@ export function XBlueStudioPage() {
   const isLegacyExplorerRedirect =
     tabParam === "explorer" || tabParam === "graph";
   const { can } = usePrincipal();
-  const canEdit = can("STUDIO_EDIT");
-  const canPublish = can("STUDIO_PUBLISH");
+  const [schemaLoadError, setSchemaLoadError] = useState<string | null>(null);
+  const canEdit = can("STUDIO_EDIT") && schemaLoadError === null;
+  const canPublish = can("STUDIO_PUBLISH") && schemaLoadError === null;
 
   const [subgraphs, setSubgraphs] = useState<SubgraphInfo[]>([]);
-  const [activeSubgraph, setActiveSubgraph] = useState<string>("main");
+  const [activeSubgraph, setActiveSubgraph] = useState<string>(
+    () => searchParams.get("subgraph")?.trim() || "main"
+  );
   const [mainDoc, setMainDoc] = useState<SchemaDoc>(EMPTY_DOC);
   const [mainVersion, setMainVersion] = useState<number>(1);
 
@@ -217,31 +246,18 @@ export function XBlueStudioPage() {
     useState<SubgraphConsumptionResponse | null>(null);
   const [aiWizardOpen, setAiWizardOpen] = useState<boolean>(false);
   const [competencyModalOpen, setCompetencyModalOpen] = useState<boolean>(false);
+  const [impactScanOpen, setImpactScanOpen] = useState<boolean>(false);
+  const [ablationDrawerOpen, setAblationDrawerOpen] = useState<boolean>(false);
+  const [sdkModalOpen, setSdkModalOpen] = useState<boolean>(false);
+  const [erDrawerOpen, setErDrawerOpen] = useState<boolean>(false);
+  const [standardSchemaOpen, setStandardSchemaOpen] = useState<boolean>(false);
+  const [recursiveRuleOpen, setRecursiveRuleOpen] = useState<boolean>(false);
+  const [datalogHighlightNodes, setDatalogHighlightNodes] = useState<
+    Set<string>
+  >(new Set());
   const [knowledgeCandidatesOpen, setKnowledgeCandidatesOpen] =
     useState<boolean>(false);
   const [headerMenu, setHeaderMenu] = useState<"ai" | "delivery" | null>(null);
-  const headerMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!headerMenu) return;
-    const onPointer = (e: MouseEvent) => {
-      if (
-        headerMenuRef.current &&
-        !headerMenuRef.current.contains(e.target as Node)
-      ) {
-        setHeaderMenu(null);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setHeaderMenu(null);
-    };
-    document.addEventListener("mousedown", onPointer);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onPointer);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [headerMenu]);
 
   const [mergeDialogOpen, setMergeDialogOpen] = useState<boolean>(false);
   const [mergePreview, setMergePreview] = useState<MergePreview | null>(null);
@@ -249,33 +265,205 @@ export function XBlueStudioPage() {
   const [merging, setMerging] = useState<boolean>(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
 
+const skipNextValidationPlaceholder = null;
+void skipNextValidationPlaceholder;
+
+function parseRawStateMachine(raw: unknown): StateMachineSpec | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.state_property !== "string" || !Array.isArray(rec.states)) {
+    return null;
+  }
+  const states = rec.states.filter(
+    (s): s is string => typeof s === "string" && s.trim().length > 0
+  );
+  const protectedStates = Array.isArray(rec.sim_protected_states)
+    ? rec.sim_protected_states.filter((s): s is string => typeof s === "string")
+    : [];
+  const transitions: StateTransitionSpec[] = Array.isArray(rec.transitions)
+    ? rec.transitions
+        .filter(
+          (t): t is Record<string, unknown> =>
+            typeof t === "object" && t !== null && !Array.isArray(t)
+        )
+        .map((t) => ({
+          from_states: Array.isArray(t.from_states)
+            ? t.from_states.filter((s): s is string => typeof s === "string")
+            : [],
+          to_state: typeof t.to_state === "string" ? t.to_state : "",
+          via_action: typeof t.via_action === "string" ? t.via_action : "",
+        }))
+    : [];
+  return {
+    state_property: rec.state_property,
+    states,
+    initial_state:
+      typeof rec.initial_state === "string"
+        ? rec.initial_state
+        : (states[0] ?? ""),
+    sim_protected_states: protectedStates,
+    transitions,
+  };
+}
+
+function enrichSchemaDocV6Fields(
+  parsedDoc: SchemaDoc,
+  rawContainer: unknown
+): SchemaDoc {
+  if (
+    typeof rawContainer !== "object" ||
+    rawContainer === null ||
+    Array.isArray(rawContainer)
+  ) {
+    return parsedDoc;
+  }
+  const containerRec = rawContainer as Record<string, unknown>;
+  const docRec =
+    typeof containerRec.schema_doc === "object" &&
+    containerRec.schema_doc !== null &&
+    !Array.isArray(containerRec.schema_doc)
+      ? (containerRec.schema_doc as Record<string, unknown>)
+      : containerRec;
+
+  const rawNodes = Array.isArray(docRec.node_types) ? docRec.node_types : [];
+  const smByNodeName = new Map<string, StateMachineSpec>();
+  for (const item of rawNodes) {
+    if (typeof item === "object" && item !== null && !Array.isArray(item)) {
+      const r = item as Record<string, unknown>;
+      if (typeof r.name === "string" && r.state_machine) {
+        const sm = parseRawStateMachine(r.state_machine);
+        if (sm) smByNodeName.set(r.name, sm);
+      }
+    }
+  }
+
+  const rawMappings = Array.isArray(docRec.mappings) ? docRec.mappings : [];
+  const v6ByMapName = new Map<
+    string,
+    {
+      source_mode?: MappingSourceMode;
+      live_connection_id?: string | null;
+      live_object_ref?: string | null;
+      authority_rank?: number;
+    }
+  >();
+  for (const item of rawMappings) {
+    if (typeof item === "object" && item !== null && !Array.isArray(item)) {
+      const r = item as Record<string, unknown>;
+      if (typeof r.name === "string") {
+        const sourceMode: MappingSourceMode | undefined =
+          r.source_mode === "FEDERATED_LIVE" || r.source_mode === "LAKE_DATASET"
+            ? r.source_mode
+            : undefined;
+        v6ByMapName.set(r.name, {
+          ...(sourceMode ? { source_mode: sourceMode } : {}),
+          ...(typeof r.live_connection_id === "string" ||
+          r.live_connection_id === null
+            ? { live_connection_id: r.live_connection_id }
+            : {}),
+          ...(typeof r.live_object_ref === "string" ||
+          r.live_object_ref === null
+            ? { live_object_ref: r.live_object_ref }
+            : {}),
+          ...(typeof r.authority_rank === "number" &&
+          Number.isFinite(r.authority_rank)
+            ? { authority_rank: r.authority_rank }
+            : {}),
+        });
+      }
+    }
+  }
+
+  return {
+    node_types: parsedDoc.node_types.map((nt) => {
+      const sm = nt.state_machine ?? smByNodeName.get(nt.name);
+      return sm ? { ...nt, state_machine: sm } : nt;
+    }),
+    edge_types: parsedDoc.edge_types,
+    mappings: parsedDoc.mappings.map((m) => {
+      const extra = v6ByMapName.get(m.name);
+      return extra ? { ...m, ...extra } : m;
+    }),
+  };
+}
+
+function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
+  const base = sanitizeSchemaDocForWire(doc);
+  const origNodeByName = new Map<string, NodeTypeSpec>();
+  for (const nt of doc.node_types) {
+    origNodeByName.set(nt.name.trim(), nt);
+  }
+  const origMapByName = new Map<string, MappingSpec>();
+  for (const m of doc.mappings) {
+    origMapByName.set(m.name.trim(), m);
+  }
+  return {
+    node_types: base.node_types.map((nt) => {
+      const orig = origNodeByName.get(nt.name);
+      return orig?.state_machine
+        ? { ...nt, state_machine: orig.state_machine }
+        : nt;
+    }),
+    edge_types: base.edge_types,
+    mappings: base.mappings.map((m) => {
+      const orig = origMapByName.get(m.name);
+      if (!orig) return m;
+      return {
+        ...m,
+        ...(orig.source_mode ? { source_mode: orig.source_mode } : {}),
+        ...(orig.live_connection_id !== undefined
+          ? { live_connection_id: orig.live_connection_id }
+          : {}),
+        ...(orig.live_object_ref !== undefined
+          ? { live_object_ref: orig.live_object_ref }
+          : {}),
+        ...(typeof orig.authority_rank === "number"
+          ? { authority_rank: orig.authority_rank }
+          : {}),
+      };
+    }),
+  };
+}
+
   const skipNextValidationRef = useRef<boolean>(true);
 
   const loadSubgraphWorkspace = useCallback(
     async (slug: string, preferredDraftId?: string | null) => {
       skipNextValidationRef.current = true;
+      setSchemaLoadError(null);
+      const sgQuery =
+        slug && slug !== "main" ? `?subgraph=${encodeURIComponent(slug)}` : "";
       const [
-        sgList,
-        pubSchema,
+        sgListRes,
+        pubSchemaRes,
+        rawPubSchema,
         verList,
-        draftList,
+        draftListRes,
+        rawDraftsRes,
         mapList,
         nodeSnap,
         mainSchemaOpt,
         consumptionRes,
       ] = await Promise.all([
-        xblueApi.listSubgraphs().catch(() => [] as SubgraphInfo[]),
-        xblueApi.getPublishedSchema(slug).catch(() => ({
-          subgraph_slug: slug,
-          version: 1,
-          node_types: [],
-          edge_types: [],
-          mappings: [],
-        })),
+        xblueApi
+          .listSubgraphs()
+          .then((ok) => ({ ok: true as const, value: ok }))
+          .catch((err: unknown) => ({ ok: false as const, err })),
+        xblueApi
+          .getPublishedSchema(slug)
+          .then((ok) => ({ ok: true as const, value: ok }))
+          .catch((err: unknown) => ({ ok: false as const, err })),
+        requestJson<unknown>(`/api/xblue/schema${sgQuery}`).catch(() => null),
         xblueApi
           .listSchemaVersions(slug)
           .catch(() => [] as SchemaVersionSummary[]),
-        xblueApi.listDrafts(slug).catch(() => [] as SchemaDraft[]),
+        xblueApi
+          .listDrafts(slug)
+          .then((ok) => ({ ok: true as const, value: ok }))
+          .catch((err: unknown) => ({ ok: false as const, err })),
+        requestJson<unknown>(`/api/xblue/drafts${sgQuery}`).catch(() => null),
         xblueApi.listMappings(slug).catch(() => [] as MappingRecord[]),
         xblueApi.listNodes({ subgraph: slug }).catch(() => ({
           nodes: [] as BlueNode[],
@@ -288,6 +476,55 @@ export function XBlueStudioPage() {
           : xblueApi.getPublishedSchema("main").catch(() => null),
         xblueApi.getSubgraphConsumption(slug).catch(() => null),
       ]);
+
+      let primaryLoadErr: string | null = null;
+      const fallbackPubSchema: PublishedSchemaResponse = {
+        subgraph_slug: slug,
+        version: 1,
+        node_types: [],
+        edge_types: [],
+        mappings: [],
+      };
+      let pubSchema = fallbackPubSchema;
+      if (pubSchemaRes.ok) {
+        pubSchema = pubSchemaRes.value;
+      } else if (
+        !(pubSchemaRes.err instanceof ApiError && pubSchemaRes.err.status === 404)
+      ) {
+        primaryLoadErr =
+          pubSchemaRes.err instanceof Error
+            ? pubSchemaRes.err.message
+            : String(pubSchemaRes.err);
+      }
+
+      if (!primaryLoadErr && !draftListRes.ok) {
+        if (
+          !(
+            draftListRes.err instanceof ApiError &&
+            draftListRes.err.status === 404
+          )
+        ) {
+          primaryLoadErr =
+            draftListRes.err instanceof Error
+              ? draftListRes.err.message
+              : String(draftListRes.err);
+        }
+      }
+
+      if (!primaryLoadErr && !sgListRes.ok) {
+        primaryLoadErr =
+          sgListRes.err instanceof Error
+            ? sgListRes.err.message
+            : String(sgListRes.err);
+      }
+
+      const sgList = sgListRes.ok ? sgListRes.value : ([] as SubgraphInfo[]);
+      const draftList = draftListRes.ok
+        ? draftListRes.value
+        : ([] as SchemaDraft[]);
+      if (primaryLoadErr) {
+        setSchemaLoadError(primaryLoadErr);
+      }
 
       setSubgraphs(sgList);
       setVersions(verList);
@@ -302,14 +539,41 @@ export function XBlueStudioPage() {
           : [];
       setRuntimeNodes(resolvedNodes);
 
-      const openDrafts = draftList.filter((d) => d.status === "DRAFT");
+      const rawDraftItems: unknown[] = Array.isArray(rawDraftsRes)
+        ? rawDraftsRes
+        : typeof rawDraftsRes === "object" &&
+            rawDraftsRes !== null &&
+            "items" in rawDraftsRes &&
+            Array.isArray((rawDraftsRes as { items?: unknown }).items)
+          ? (rawDraftsRes as { items: unknown[] }).items
+          : [];
+      const rawDraftById = new Map<string, unknown>();
+      for (const item of rawDraftItems) {
+        if (typeof item === "object" && item !== null && "id" in item) {
+          const rid = (item as { id?: unknown }).id;
+          if (typeof rid === "string") rawDraftById.set(rid, item);
+        }
+      }
+
+      const openDrafts = draftList
+        .filter((d) => d.status === "DRAFT")
+        .map((d) => ({
+          ...d,
+          schema_doc: enrichSchemaDocV6Fields(
+            d.schema_doc,
+            rawDraftById.get(d.id)
+          ),
+        }));
       setDrafts(openDrafts);
 
-      const schemaDoc: SchemaDoc = {
-        node_types: pubSchema.node_types,
-        edge_types: pubSchema.edge_types,
-        mappings: pubSchema.mappings,
-      };
+      const schemaDoc: SchemaDoc = enrichSchemaDocV6Fields(
+        {
+          node_types: pubSchema.node_types,
+          edge_types: pubSchema.edge_types,
+          mappings: pubSchema.mappings,
+        },
+        rawPubSchema
+      );
 
       if (slug === "main") {
         setMainDoc(schemaDoc);
@@ -722,22 +986,72 @@ export function XBlueStudioPage() {
     setStatusBanner(null);
     try {
       let saved: SchemaDraft;
+      const wireDoc = serializeSchemaDocV6ForWire(workingDoc);
       if (activeDraft?.id) {
-        saved = await xblueApi.updateDraft(activeDraft.id, {
-          title: draftTitle,
-          schema_doc: workingDoc,
-        });
-      } else {
-        saved = await xblueApi.createDraft(
+        const rawSaved = await requestJson<unknown>(
+          `/api/xblue/drafts/${encodeURIComponent(activeDraft.id)}`,
           {
-            title:
-              draftTitle ||
-              tx(`${activeSubgraph} 草案`, `${activeSubgraph} Draft`),
-            schema_doc: workingDoc,
-            base_version: baseVersion,
-          },
-          activeSubgraph
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: draftTitle, schema_doc: wireDoc }),
+          }
         );
+        const baseSaved = await xblueApi
+          .getDraft(activeDraft.id)
+          .catch(() => ({ ...activeDraft, title: draftTitle, schema_doc: wireDoc }));
+        saved = {
+          ...baseSaved,
+          schema_doc: enrichSchemaDocV6Fields(
+            baseSaved.schema_doc,
+            rawSaved ?? { schema_doc: wireDoc }
+          ),
+        };
+      } else {
+        const sgQs =
+          activeSubgraph && activeSubgraph !== "main"
+            ? `?subgraph=${encodeURIComponent(activeSubgraph)}`
+            : "";
+        const nextTitle =
+          draftTitle ||
+          tx(`${activeSubgraph} 草案`, `${activeSubgraph} Draft`);
+        const rawCreated = await requestJson<Record<string, unknown>>(
+          `/api/xblue/drafts${sgQs}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: nextTitle,
+              schema_doc: wireDoc,
+              base_version: baseVersion,
+            }),
+          }
+        );
+        const createdId =
+          typeof rawCreated?.id === "string" ? rawCreated.id : "";
+        const baseCreated = createdId
+          ? await xblueApi.getDraft(createdId).catch(() => null)
+          : null;
+        saved = baseCreated
+          ? {
+              ...baseCreated,
+              schema_doc: enrichSchemaDocV6Fields(
+                baseCreated.schema_doc,
+                rawCreated
+              ),
+            }
+          : {
+              id: createdId,
+              subgraph_slug: activeSubgraph,
+              title: nextTitle,
+              source: "MANUAL",
+              base_version: baseVersion,
+              schema_doc: wireDoc,
+              ai_context: {},
+              issues: [],
+              status: "DRAFT",
+              created_at: "",
+              updated_at: "",
+            };
       }
       setActiveDraft(saved);
       setIssues(saved.issues);
@@ -746,7 +1060,11 @@ export function XBlueStudioPage() {
       const latestDrafts = await xblueApi
         .listDrafts(activeSubgraph)
         .catch(() => [saved]);
-      setDrafts(latestDrafts.filter((d) => d.status === "DRAFT"));
+      setDrafts(
+        latestDrafts
+          .filter((d) => d.status === "DRAFT")
+          .map((d) => (d.id === saved.id ? saved : d))
+      );
       setStatusBanner(
         tx(
           `草案「${saved.title}」已保存 (基线 v${saved.base_version})`,
@@ -769,24 +1087,73 @@ export function XBlueStudioPage() {
     if (activeDraft?.id && !isDirty) {
       return activeDraft;
     }
+    const wireDoc = serializeSchemaDocV6ForWire(workingDoc);
     let saved: SchemaDraft;
     if (activeDraft?.id) {
-      saved = await xblueApi.updateDraft(activeDraft.id, {
-        title: draftTitle,
-        schema_doc: workingDoc,
-      });
-    } else {
-      saved = await xblueApi.createDraft(
+      const rawSaved = await requestJson<unknown>(
+        `/api/xblue/drafts/${encodeURIComponent(activeDraft.id)}`,
         {
-          subgraph_slug: activeSubgraph,
-          title:
-            draftTitle ||
-            tx(`${activeSubgraph} 草案`, `${activeSubgraph} Draft`),
-          schema_doc: workingDoc,
-          base_version: baseVersion,
-        },
-        activeSubgraph
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: draftTitle, schema_doc: wireDoc }),
+        }
       );
+      const baseSaved = await xblueApi
+        .getDraft(activeDraft.id)
+        .catch(() => ({ ...activeDraft, title: draftTitle, schema_doc: wireDoc }));
+      saved = {
+        ...baseSaved,
+        schema_doc: enrichSchemaDocV6Fields(
+          baseSaved.schema_doc,
+          rawSaved ?? { schema_doc: wireDoc }
+        ),
+      };
+    } else {
+      const sgQs =
+        activeSubgraph && activeSubgraph !== "main"
+          ? `?subgraph=${encodeURIComponent(activeSubgraph)}`
+          : "";
+      const nextTitle =
+        draftTitle || tx(`${activeSubgraph} 草案`, `${activeSubgraph} Draft`);
+      const rawCreated = await requestJson<Record<string, unknown>>(
+        `/api/xblue/drafts${sgQs}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            subgraph_slug: activeSubgraph,
+            title: nextTitle,
+            schema_doc: wireDoc,
+            base_version: baseVersion,
+          }),
+        }
+      );
+      const createdId =
+        typeof rawCreated?.id === "string" ? rawCreated.id : "";
+      const baseCreated = createdId
+        ? await xblueApi.getDraft(createdId).catch(() => null)
+        : null;
+      saved = baseCreated
+        ? {
+            ...baseCreated,
+            schema_doc: enrichSchemaDocV6Fields(
+              baseCreated.schema_doc,
+              rawCreated
+            ),
+          }
+        : {
+            id: createdId,
+            subgraph_slug: activeSubgraph,
+            title: nextTitle,
+            source: "MANUAL",
+            base_version: baseVersion,
+            schema_doc: wireDoc,
+            ai_context: {},
+            issues: [],
+            status: "DRAFT",
+            created_at: "",
+            updated_at: "",
+          };
     }
     skipNextValidationRef.current = true;
     setActiveDraft(saved);
@@ -796,7 +1163,11 @@ export function XBlueStudioPage() {
     const latestDrafts = await xblueApi
       .listDrafts(activeSubgraph)
       .catch(() => [saved]);
-    setDrafts(latestDrafts.filter((d) => d.status === "DRAFT"));
+    setDrafts(
+      latestDrafts
+        .filter((d) => d.status === "DRAFT")
+        .map((d) => (d.id === saved.id ? saved : d))
+    );
     return saved;
   }, [
     canEdit,
@@ -1363,6 +1734,7 @@ export function XBlueStudioPage() {
         inspectorTab === "edge" ? effectiveEdgeIndex : selectedEdgeIndex
       }
       selectedMappingIndex={selectedMappingIndex}
+      externalHighlightNodes={datalogHighlightNodes}
       canUndo={canvasHistory.canUndo}
       canRedo={canvasHistory.canRedo}
       onUndo={() => {
@@ -1468,30 +1840,36 @@ export function XBlueStudioPage() {
             setSelectedEdgeIndex(0);
           }
         }}
+        compact
         items={[
           {
             key: "basic",
-            label: tx("基础", "General"),
+            label: tx("基础", "Info"),
             testId: "inspector-tab-basic",
           },
           {
             key: "properties",
-            label: tx("属性指标", "Fields"),
+            label: tx("字段", "Fields"),
             testId: "inspector-tab-properties",
           },
           {
             key: "rules",
-            label: tx("聚合派生", "Rules"),
+            label: tx("规则", "Rules"),
             testId: "inspector-tab-rules",
           },
           {
+            key: "state",
+            label: tx("状态机", "States"),
+            testId: "inspector-tab-state",
+          },
+          {
             key: "edge",
-            label: `${tx("关系", "Relations")} (${workingDoc.edge_types.length})`,
+            label: `${tx("关系", "Links")}(${workingDoc.edge_types.length})`,
             testId: "inspector-tab-edge",
           },
           {
             key: "mappings",
-            label: `${tx("映射", "Mappings")} (${workingDoc.mappings.length})`,
+            label: `${tx("映射", "Maps")}(${workingDoc.mappings.length})`,
             testId: "inspector-tab-mappings",
           },
         ]}
@@ -1499,7 +1877,8 @@ export function XBlueStudioPage() {
 
       {(inspectorTab === "basic" ||
         inspectorTab === "properties" ||
-        inspectorTab === "rules") &&
+        inspectorTab === "rules" ||
+        inspectorTab === "state") &&
         workingDoc.node_types.length > 0 && (
           <div className="shrink-0 flex items-center gap-2 rounded-md bg-muted/35 px-2.5 py-1.5 text-xs">
             <span className="text-[11px] text-muted-foreground shrink-0">
@@ -1536,6 +1915,7 @@ export function XBlueStudioPage() {
                 setAppDrawerFilterNode(name);
                 setAppDrawerOpen(true);
               }}
+              onOpenStateMachine={() => setInspectorTab("state")}
             />
           ) : (
             <EmptyState
@@ -1579,6 +1959,23 @@ export function XBlueStudioPage() {
                 handleUpdateSelectedNode({
                   ...selectedNode,
                   derived_rules: nextDerived,
+                })
+              }
+            />
+          ) : (
+            <EmptyState
+              title={tx("未选中节点类型", "No node type selected")}
+            />
+          ))}
+
+        {inspectorTab === "state" &&
+          (selectedNode ? (
+            <StateMachineEditor
+              nodeType={selectedNode}
+              onChange={(nextSm) =>
+                handleUpdateSelectedNode({
+                  ...selectedNode,
+                  state_machine: nextSm,
                 })
               }
             />
@@ -1721,139 +2118,177 @@ export function XBlueStudioPage() {
           </div>
         }
         actions={
-          <div ref={headerMenuRef} className="flex items-center flex-wrap gap-2">
+          <div className="flex items-center flex-wrap gap-2">
                 {canEdit && (
-                  <div className="relative">
-                    <Button
-                      variant="outline"
-                      onClick={() =>
-                        setHeaderMenu((m) => (m === "ai" ? null : "ai"))
-                      }
-                    >
-                      <Sparkles className="h-3.5 w-3.5 text-xblue" />
-                      {tx("AI 建模", "AI Assist")}
-                      <ChevronDown className="h-3 w-3 opacity-70" />
-                    </Button>
-                    {headerMenu === "ai" && (
-                      <div className="absolute right-0 top-full mt-1.5 z-40 w-44 rounded-lg border border-border bg-card shadow-lg p-1 space-y-0.5">
-                        <button
-                          type="button"
-                          data-testid="open-floating-copilot-btn"
-                          onClick={() => {
-                            setHeaderMenu(null);
-                            setFloatingCopilotOpen(true);
-                          }}
-                          className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                        >
-                          <Sparkles className="h-3.5 w-3.5 text-xblue" />
-                          <span>{tx("AI 诊断与改写", "AI Diagnostics")}</span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="open-ai-wizard-btn"
-                          onClick={() => {
-                            setHeaderMenu(null);
-                            setAiWizardOpen(true);
-                          }}
-                          className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                        >
-                          <Sparkles className="h-3.5 w-3.5 text-xblue" />
-                          <span>{tx("AI 草案生成", "AI Draft")}</span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="knowledge-candidates-btn"
-                          onClick={() => {
-                            setHeaderMenu(null);
-                            setKnowledgeCandidatesOpen(true);
-                          }}
-                          className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                        >
-                          <BookOpenCheck className="h-3.5 w-3.5 text-xblue" />
-                          <span>{tx("知识建点候选", "KG Candidates")}</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="relative">
-                  <Button
-                    variant="outline"
-                    onClick={() =>
-                      setHeaderMenu((m) => (m === "delivery" ? null : "delivery"))
+                  <Popover
+                    open={headerMenu === "ai"}
+                    onOpenChange={(open) => setHeaderMenu(open ? "ai" : null)}
+                    align="right"
+                    contentClassName="w-44 p-1 space-y-0.5"
+                    trigger={
+                      <Button
+                        variant="outline"
+                        aria-expanded={headerMenu === "ai"}
+                        onClick={() =>
+                          setHeaderMenu((m) => (m === "ai" ? null : "ai"))
+                        }
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-xblue" />
+                        {tx("AI 建模", "AI Assist")}
+                        <ChevronDown className="h-3 w-3 opacity-70" />
+                      </Button>
                     }
                   >
+                    <button
+                      type="button"
+                      data-testid="open-floating-copilot-btn"
+                      onClick={() => {
+                        setHeaderMenu(null);
+                        setFloatingCopilotOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-xblue" />
+                      <span>{tx("AI 诊断与改写", "AI Diagnostics")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-ai-wizard-btn"
+                      onClick={() => {
+                        setHeaderMenu(null);
+                        setAiWizardOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-xblue" />
+                      <span>{tx("AI 草案生成", "AI Draft")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="knowledge-candidates-btn"
+                      onClick={() => {
+                        setHeaderMenu(null);
+                        setKnowledgeCandidatesOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                    >
+                      <BookOpenCheck className="h-3.5 w-3.5 text-xblue" />
+                      <span>{tx("知识建点候选", "KG Candidates")}</span>
+                    </button>
+                  </Popover>
+                )}
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="open-impact-scan-btn"
+                  onClick={() => setImpactScanOpen(true)}
+                >
+                  <Radar className="h-3.5 w-3.5 text-xblue" />
+                  {tx("影响检查", "Impact")}
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="open-ablation-drawer-btn"
+                  onClick={() => setAblationDrawerOpen(true)}
+                >
+                  <FlaskConical className="h-3.5 w-3.5 text-xblue" />
+                  {tx("消融体检", "Ablation")}
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="open-sdk-modal-btn"
+                  onClick={() => setSdkModalOpen(true)}
+                >
+                  <Code2 className="h-3.5 w-3.5 text-xblue" />
+                  {tx("客户端 SDK", "SDK")}
+                </Button>
+
+                <Popover
+                  open={headerMenu === "delivery"}
+                  onOpenChange={(open) => setHeaderMenu(open ? "delivery" : null)}
+                  align="right"
+                  contentClassName="w-48 p-1 space-y-0.5"
+                  trigger={
+                    <Button
+                      variant="outline"
+                      aria-expanded={headerMenu === "delivery"}
+                      onClick={() =>
+                        setHeaderMenu((m) => (m === "delivery" ? null : "delivery"))
+                      }
+                    >
+                      <BookOpen className="h-3.5 w-3.5 text-xblue" />
+                      {tx("治理与交付", "Governance")}
+                      <ChevronDown className="h-3 w-3 opacity-70" />
+                    </Button>
+                  }
+                >
+                  <button
+                    type="button"
+                    data-testid="open-spec-doc-btn"
+                    onClick={() => {
+                      setHeaderMenu(null);
+                      setSpecOverviewOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                  >
                     <BookOpen className="h-3.5 w-3.5 text-xblue" />
-                    {tx("治理与交付", "Governance")}
-                    <ChevronDown className="h-3 w-3 opacity-70" />
-                  </Button>
-                  {headerMenu === "delivery" && (
-                    <div className="absolute right-0 top-full mt-1.5 z-40 w-48 rounded-lg border border-border bg-card shadow-lg p-1 space-y-0.5">
-                      <button
-                        type="button"
-                        data-testid="open-spec-doc-btn"
-                        onClick={() => {
-                          setHeaderMenu(null);
-                          setSpecOverviewOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                      >
-                        <BookOpen className="h-3.5 w-3.5 text-xblue" />
-                        <span>{tx("模型规格书", "Spec Doc")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="open-competency-suite-btn"
-                        onClick={() => {
-                          setHeaderMenu(null);
-                          setCompetencyModalOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                      >
-                        <ListChecks className="h-3.5 w-3.5 text-xblue" />
-                        <span>{tx("能力验收", "Competency QA")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="open-version-panel-btn"
-                        onClick={() => {
-                          setHeaderMenu(null);
-                          setVersionPanelOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                      >
-                        <History className="h-3.5 w-3.5" />
-                        <span>{tx("版本历史", "Versions")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="open-domain-drawer-btn"
-                        onClick={() => {
-                          setHeaderMenu(null);
-                          setDomainDrawerOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                      >
-                        <Code2 className="h-3.5 w-3.5 text-xblue" />
-                        <span>{tx("领域接口", "Domain API")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="studio-package-app-btn"
-                        onClick={() => {
-                          setHeaderMenu(null);
-                          setAppDrawerFilterNode(null);
-                          setAppDrawerOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                      >
-                        <Blocks className="h-3.5 w-3.5 text-xblue" />
-                        <span>{tx("应用包装", "Package App")}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
+                    <span>{tx("模型规格书", "Spec Doc")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-competency-suite-btn"
+                    onClick={() => {
+                      setHeaderMenu(null);
+                      setCompetencyModalOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                  >
+                    <ListChecks className="h-3.5 w-3.5 text-xblue" />
+                    <span>{tx("能力验收", "Competency QA")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-version-panel-btn"
+                    onClick={() => {
+                      setHeaderMenu(null);
+                      setVersionPanelOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    <span>{tx("版本历史", "Versions")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-domain-drawer-btn"
+                    onClick={() => {
+                      setHeaderMenu(null);
+                      setDomainDrawerOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                  >
+                    <Code2 className="h-3.5 w-3.5 text-xblue" />
+                    <span>{tx("领域接口", "Domain API")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="studio-package-app-btn"
+                    onClick={() => {
+                      setHeaderMenu(null);
+                      setAppDrawerFilterNode(null);
+                      setAppDrawerOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                  >
+                    <Blocks className="h-3.5 w-3.5 text-xblue" />
+                    <span>{tx("应用包装", "Package App")}</span>
+                  </button>
+                </Popover>
 
                 {lineageNodeName !== null && (
                   <Button
@@ -1920,46 +2355,108 @@ export function XBlueStudioPage() {
         onDryRunSubgraph={handleDryRunSubgraph}
         onResetSubgraphNodes={handleResetSubgraphNodes}
         onOpenMergeDialog={() => void openMergeDialog()}
+        extraActions={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="studio-open-er"
+              onClick={() => setErDrawerOpen(true)}
+            >
+              <GitMerge className="h-3.5 w-3.5 text-xblue" />
+              {tx("实体对齐", "Entity Match")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="studio-open-standard-schema"
+              onClick={() => setStandardSchemaOpen(true)}
+            >
+              <FileCode2 className="h-3.5 w-3.5 text-xblue" />
+              {tx("标准模式", "Standard Schema")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="studio-open-datalog"
+              onClick={() => setRecursiveRuleOpen(true)}
+            >
+              <GitBranch className="h-3.5 w-3.5 text-xblue" />
+              {tx("递归试算", "Recursive Rules")}
+            </Button>
+          </>
+        }
         />
       )}
 
-      {/* 409 VERSION_CONFLICT Alert */}
-      {conflictBanner && (
-        <div
-          data-testid="version-conflict-banner"
-          className="shrink-0 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-        >
-          <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>{conflictBanner}</span>
-          </div>
-          <div className="flex items-center gap-2">
+      {/* Schema Load Error Banner */}
+      {schemaLoadError && (
+        <AlertBanner
+          variant="error"
+          data-testid="studio-load-error-banner"
+          className="shrink-0"
+          action={
             <Button
               variant="outline"
-              size="sm"
-              onClick={() => setVersionPanelOpen(true)}
-            >
-              <GitCompare className="h-3.5 w-3.5" />
-              {tx("查看差异", "View Diff")}
-            </Button>
-            <Button
               size="sm"
               onClick={() => void loadSubgraphWorkspace(activeSubgraph)}
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              {tx("重载最新", "Reload Latest")}
+              {tx("重试", "Retry")}
             </Button>
+          }
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{schemaLoadError}</span>
           </div>
-        </div>
+        </AlertBanner>
+      )}
+
+      {/* 409 VERSION_CONFLICT Alert */}
+      {conflictBanner && (
+        <AlertBanner
+          variant="warning"
+          data-testid="version-conflict-banner"
+          className="shrink-0"
+          action={
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setVersionPanelOpen(true)}
+              >
+                <GitCompare className="h-3.5 w-3.5" />
+                {tx("查看差异", "View Diff")}
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => void loadSubgraphWorkspace(activeSubgraph)}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {tx("重载最新", "Reload Latest")}
+              </Button>
+            </div>
+          }
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{conflictBanner}</span>
+          </div>
+        </AlertBanner>
       )}
 
       {/* 409 SCHEMA_BREAKING_CHANGE Alert */}
       {breakingBanner && (
         <div
+          role="alert"
           data-testid="breaking-change-banner"
-          className="shrink-0 rounded-md border border-red-500/50 bg-red-500/10 px-3 py-2 space-y-2 text-xs"
+          className="shrink-0 rounded-md border border-[var(--status-err-border)] bg-[var(--status-err-bg)] px-3 py-2 space-y-2 text-xs"
         >
-          <div className="flex items-center gap-2 text-red-700 dark:text-red-300 font-medium">
+          <div className="flex items-center gap-2 text-[var(--status-err-fg)] font-medium">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>{breakingBanner}</span>
           </div>
@@ -2033,7 +2530,7 @@ export function XBlueStudioPage() {
             panes={[
               {
                 id: "canvas",
-                defaultSize: !isCanvasFullscreen && inspectorOpen ? 77 : 100,
+                defaultSize: !isCanvasFullscreen && inspectorOpen ? 72 : 100,
                 minSize: 35,
                 handleTestId: "resizable-handle-right",
                 className:
@@ -2044,11 +2541,11 @@ export function XBlueStudioPage() {
                 ? [
                     {
                       id: "inspector",
-                      defaultSize: 23,
-                      defaultPx: 320,
-                      minSize: 18,
-                      minPx: 300,
-                      maxSize: 45,
+                      defaultSize: 28,
+                      defaultPx: 356,
+                      minSize: 22,
+                      minPx: 328,
+                      maxSize: 48,
                       className: "pl-1",
                       children: (
                         <Card className="w-full h-full min-h-0 p-3 flex flex-col gap-2.5 overflow-hidden">
@@ -2078,9 +2575,16 @@ export function XBlueStudioPage() {
                 className="fixed right-4 top-14 bottom-4 z-45 w-[320px] max-w-[calc(100vw-2rem)] p-3 flex flex-col gap-2.5 overflow-hidden backdrop-blur-md bg-card/92 shadow-2xl rounded-xl border border-border"
               >
                 <div
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setFsInspectorCollapsed(true);
+                    }
+                  }}
                   onClick={() => setFsInspectorCollapsed(true)}
-                  title={tx("收起属性浮窗", "Collapse panel")}
-                  className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-border cursor-pointer select-none hover:opacity-80"
+                  className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-border cursor-pointer select-none hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 rounded"
                 >
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
                     <ChevronsRight className="h-3.5 w-3.5 text-muted-foreground" />
@@ -2116,60 +2620,73 @@ export function XBlueStudioPage() {
         >
         <div
           data-testid="studio-bottom-dock-header"
+          role="button"
+          tabIndex={0}
+          aria-expanded={!dockCollapsed}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setDockCollapsed((v) => !v);
+            }
+          }}
           onClick={() => setDockCollapsed((v) => !v)}
-          title={
-            dockCollapsed
-              ? tx("展开底部面板", "Expand bottom dock")
-              : tx("收起底部面板", "Collapse bottom dock")
-          }
-          className="flex items-center justify-between gap-2 bg-muted/25 hover:bg-hover-bg transition-colors px-3 py-1 cursor-pointer select-none"
+          className="flex flex-wrap items-center justify-between gap-2 bg-muted/25 hover:bg-hover-bg transition-colors px-3 py-1 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-xblue/45"
         >
-          <div className="flex flex-wrap items-center gap-2" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={dockTab === "issues" && !dockCollapsed}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (dockTab === "issues") {
-                  setDockCollapsed((v) => !v);
+          <div
+            className="flex flex-wrap items-center gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <SegmentedControl<DockTab>
+              value={dockTab}
+              onChange={(next) => {
+                if (next === dockTab && !dockCollapsed) {
+                  setDockCollapsed(true);
                 } else {
-                  setDockTab("issues");
+                  setDockTab(next);
                   setDockCollapsed(false);
                 }
               }}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer",
-                dockTab === "issues" && !dockCollapsed
-                  ? "bg-xblue-soft text-xblue"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <ShieldAlert className="h-3.5 w-3.5 text-xblue" />
-              <span>{tx("校验诊断", "Diagnostics")}</span>
-              <Badge
-                variant="success"
-                data-testid="dock-pass-count-badge"
-                className="tabular-nums"
-              >
-                <CheckCircle2 className="h-3 w-3 mr-0.5" />
-                {tx(`${passCount} 项通过`, `${passCount} Passed`)}
-              </Badge>
-              {issues.length > 0 && (
-                <Badge variant={errorCount > 0 ? "danger" : "warning"}>
-                  {issues.length}
-                </Badge>
-              )}
-              {unconfirmedCount > 0 && (
-                <Badge
-                  variant="warning"
-                  data-testid="dock-proposal-count-badge"
-                  className="tabular-nums"
-                >
-                  {tx(`${unconfirmedCount} 待确认`, `${unconfirmedCount} Proposed`)}
-                </Badge>
-              )}
-            </button>
+              className="h-7"
+              items={[
+                {
+                  key: "issues",
+                  icon: <ShieldAlert className="h-3.5 w-3.5 text-xblue" />,
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>{tx("校验诊断", "Diagnostics")}</span>
+                      <Badge
+                        variant="success"
+                        data-testid="dock-pass-count-badge"
+                        className="tabular-nums"
+                      >
+                        <CheckCircle2 className="h-3 w-3 mr-0.5" />
+                        {tx(`${passCount} 项通过`, `${passCount} Passed`)}
+                      </Badge>
+                      {issues.length > 0 && (
+                        <Badge variant={errorCount > 0 ? "danger" : "warning"}>
+                          {issues.length}
+                        </Badge>
+                      )}
+                      {unconfirmedCount > 0 && (
+                        <Badge
+                          variant="warning"
+                          data-testid="dock-proposal-count-badge"
+                          className="tabular-nums"
+                        >
+                          {tx(`${unconfirmedCount} 待确认`, `${unconfirmedCount} Proposed`)}
+                        </Badge>
+                      )}
+                    </span>
+                  ),
+                },
+                {
+                  key: "nodes",
+                  icon: <Database className="h-3.5 w-3.5 text-xblue" />,
+                  label: tx("运行时节点快照", "Runtime Snapshots"),
+                  count: runtimeNodes.length,
+                },
+              ]}
+            />
 
             {unconfirmedCount > 0 && canEdit && dockCollapsed && (
               <Button
@@ -2182,41 +2699,12 @@ export function XBlueStudioPage() {
                   e.stopPropagation();
                   void handleConfirmAllProposals();
                 }}
-                className="h-6 px-2 text-[11px] border-amber-500/50 text-amber-700 dark:text-amber-300"
+                className="h-6 px-2 text-[11px] border-[var(--status-warn-border)] text-[var(--status-warn-fg)]"
               >
                 <CheckCheck className="h-3 w-3" />
                 {tx("全部确认", "Confirm All")}
               </Button>
             )}
-
-            <span className="text-border">|</span>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={dockTab === "nodes" && !dockCollapsed}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (dockTab === "nodes") {
-                  setDockCollapsed((v) => !v);
-                } else {
-                  setDockTab("nodes");
-                  setDockCollapsed(false);
-                }
-              }}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer",
-                dockTab === "nodes" && !dockCollapsed
-                  ? "bg-xblue-soft text-xblue"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <Database className="h-3.5 w-3.5 text-xblue" />
-              <span>{tx("运行时节点快照", "Runtime Snapshots")}</span>
-              <span className="font-mono-tech text-[11px] text-foreground font-semibold tabular-nums">
-                {runtimeNodes.length}
-              </span>
-            </button>
           </div>
 
           <span className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium text-muted-foreground">
@@ -2455,6 +2943,95 @@ export function XBlueStudioPage() {
         activeDraftId={activeDraft?.id ?? null}
         canEdit={canEdit}
         onClose={() => setCompetencyModalOpen(false)}
+      />
+
+      <ImpactScanDrawer
+        open={impactScanOpen}
+        subgraphSlug={activeSubgraph}
+        activeDraftId={activeDraft?.id ?? null}
+        onClose={() => setImpactScanOpen(false)}
+      />
+
+      <AblationReportDrawer
+        open={ablationDrawerOpen}
+        subgraphSlug={activeSubgraph}
+        activeDraftId={activeDraft?.id ?? null}
+        nodeTypes={workingDoc.node_types}
+        canEdit={canEdit}
+        onClose={() => setAblationDrawerOpen(false)}
+      />
+
+      <SdkDownloadModal
+        open={sdkModalOpen}
+        subgraphSlug={activeSubgraph}
+        onClose={() => setSdkModalOpen(false)}
+      />
+
+      <EntityResolutionDrawer
+        open={erDrawerOpen}
+        subgraphSlug={activeSubgraph}
+        nodeTypes={workingDoc.node_types}
+        datasets={datasets}
+        canEdit={canEdit}
+        onClose={() => setErDrawerOpen(false)}
+      />
+
+      <StandardSchemaModal
+        open={standardSchemaOpen}
+        subgraphSlug={activeSubgraph}
+        workingDoc={workingDoc}
+        canEdit={canEdit}
+        onClose={() => setStandardSchemaOpen(false)}
+        onLoadDraft={async (draftId) => {
+          await loadSubgraphWorkspace(activeSubgraph, draftId);
+          setStatusBanner(
+            tx(
+              `已载入标准模式导入草稿 ${draftId.slice(0, 8)}`,
+              `Loaded standard schema draft ${draftId.slice(0, 8)}`
+            )
+          );
+        }}
+      />
+
+      <RecursiveRulePanel
+        open={recursiveRuleOpen}
+        subgraphSlug={activeSubgraph}
+        nodeTypes={workingDoc.node_types}
+        onHighlightNodes={(identifiers) => {
+          const idSet = new Set(
+            identifiers.map((s) => s.trim().toLowerCase()).filter(Boolean)
+          );
+          const matchedTypes = new Set<string>();
+          for (const nt of workingDoc.node_types) {
+            if (
+              idSet.has(nt.name.toLowerCase()) ||
+              idSet.has(nt.display_name.toLowerCase())
+            ) {
+              matchedTypes.add(nt.name);
+            }
+          }
+          for (const rn of runtimeNodes) {
+            if (
+              idSet.has(rn.id.toLowerCase()) ||
+              idSet.has(rn.node_key.toLowerCase()) ||
+              idSet.has(rn.title.toLowerCase())
+            ) {
+              matchedTypes.add(rn.type_name);
+            }
+          }
+          setDatalogHighlightNodes(matchedTypes);
+          const firstMatched = Array.from(matchedTypes)[0];
+          if (firstMatched) {
+            setSelectedNodeName(firstMatched);
+          }
+          setStatusBanner(
+            tx(
+              `递归试算命中 ${identifiers.length} 个标识，画布高亮 ${matchedTypes.size} 个对象类型`,
+              `Recursive rules matched ${identifiers.length} items, highlighted ${matchedTypes.size} node types`
+            )
+          );
+        }}
+        onClose={() => setRecursiveRuleOpen(false)}
       />
 
       <SubgraphMergeDialog

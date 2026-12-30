@@ -11,6 +11,7 @@ from parsers.docx_parser import DocxParser
 from parsers.excel_parser import ExcelParser
 from parsers.json_parser import JsonParser
 from parsers.log_parser import LogParser
+from parsers.parquet_parser import ParquetParser
 from parsers.pdf_parser import PdfAndImageParser
 from parsers.pptx_parser import PptxParser
 from parsers.text_parser import TextParser
@@ -26,9 +27,10 @@ _PDF_IMG = PdfAndImageParser()
 _JSON = JsonParser()
 _XML = XmlParser()
 _LOG = LogParser()
+_PARQUET = ParquetParser()
 
 _SUFFIX_MAP: dict[str, BaseParser] = {}
-for _parser in (_CSV, _TEXT, _EXCEL, _PPTX, _DOCX, _PDF_IMG, _JSON, _XML, _LOG):
+for _parser in (_CSV, _TEXT, _EXCEL, _PPTX, _DOCX, _PDF_IMG, _JSON, _XML, _LOG, _PARQUET):
     for _sfx in _parser.suffixes:
         _SUFFIX_MAP[_sfx] = _parser
 
@@ -76,6 +78,8 @@ def _detect_zip_container(data: bytes, suffix: str) -> BaseParser | None:
 
 
 def _detect_magic_parser(data: bytes, suffix: str) -> BaseParser | None:
+    if data.startswith(b"PAR1"):
+        return _PARQUET
     if data.startswith(b"PK\x03\x04"):
         return _detect_zip_container(data, suffix)
     if data.startswith(b"%PDF-"):

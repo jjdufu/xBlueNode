@@ -505,6 +505,9 @@ impl PgStore {
                     sim_result,
                     created_at,
                     updated_at: created_at,
+                    as_of_ts: None,
+                    base_schema_hash: String::new(),
+                    schema_drifted: false,
                 }
             })
             .collect())
@@ -562,6 +565,9 @@ impl PgStore {
             sim_result: None,
             created_at,
             updated_at: created_at,
+            as_of_ts: None,
+            base_schema_hash: String::new(),
+            schema_drifted: false,
         })
     }
 

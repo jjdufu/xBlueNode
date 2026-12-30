@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -96,7 +96,7 @@ export function Button({
 
 export interface IconButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  size?: "sm" | "md";
+  size?: "xs" | "sm" | "md";
   active?: boolean;
 }
 
@@ -111,7 +111,11 @@ export function IconButton({
       type="button"
       className={cn(
         "inline-flex items-center justify-center rounded-lg transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:transition-transform [&_svg]:duration-150 hover:[&_svg]:scale-108 active:scale-[0.94] disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
-        size === "sm" ? "h-7 w-7" : "h-8 w-8",
+        size === "xs"
+          ? "h-6 w-6 rounded-md"
+          : size === "sm"
+            ? "h-7 w-7"
+            : "h-8 w-8",
         active
           ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover"
           : "text-foreground/78 hover:text-foreground hover:bg-hover-bg active:bg-active-bg",
@@ -119,6 +123,175 @@ export function IconButton({
       )}
       {...props}
     />
+  );
+}
+
+export type AlertBannerVariant = "error" | "warning" | "success" | "info";
+
+export interface AlertBannerProps extends React.HTMLAttributes<HTMLDivElement> {
+  variant?: AlertBannerVariant;
+  action?: React.ReactNode;
+}
+
+export function AlertBanner({
+  variant = "error",
+  action,
+  className,
+  children,
+  ...props
+}: AlertBannerProps) {
+  const isUrgent = variant === "error" || variant === "warning";
+  return (
+    <div
+      role={isUrgent ? "alert" : "status"}
+      className={cn(
+        "flex items-center justify-between gap-2.5 rounded-md border px-3 py-2 text-xs",
+        variant === "error" &&
+          "border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)]",
+        variant === "warning" &&
+          "border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)]",
+        variant === "success" &&
+          "border-[var(--status-ok-border)] bg-[var(--status-ok-bg)] text-[var(--status-ok-fg)]",
+        variant === "info" &&
+          "border-xblue/35 bg-xblue-soft text-foreground",
+        className
+      )}
+      {...props}
+    >
+      <div className="min-w-0 flex-1 break-words">{children}</div>
+      {action ? <div className="shrink-0">{action}</div> : null}
+    </div>
+  );
+}
+
+export interface TooltipProps {
+  content: React.ReactNode;
+  children: React.ReactNode;
+  side?: "top" | "bottom" | "left" | "right";
+  delayMs?: number;
+  disabled?: boolean;
+  className?: string;
+}
+
+export function Tooltip({
+  content,
+  children,
+  side = "top",
+  delayMs = 380,
+  disabled = false,
+  className,
+}: TooltipProps) {
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const tipId = useId();
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const updatePosition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el || typeof window === "undefined") return;
+    const rect = el.getBoundingClientRect();
+    const gap = 6;
+    let top = rect.top - gap;
+    let left = rect.left + rect.width / 2;
+    if (side === "bottom") {
+      top = rect.bottom + gap;
+    } else if (side === "left") {
+      top = rect.top + rect.height / 2;
+      left = rect.left - gap;
+    } else if (side === "right") {
+      top = rect.top + rect.height / 2;
+      left = rect.right + gap;
+    }
+    const clampedLeft = Math.max(12, Math.min(window.innerWidth - 12, left));
+    const clampedTop = Math.max(12, Math.min(window.innerHeight - 12, top));
+    setCoords({ top: clampedTop, left: clampedLeft });
+  }, [side]);
+
+  const scheduleOpen = useCallback(
+    (immediate = false) => {
+      if (disabled || !content) return;
+      clearTimer();
+      if (immediate) {
+        updatePosition();
+        setOpen(true);
+        return;
+      }
+      timerRef.current = window.setTimeout(() => {
+        updatePosition();
+        setOpen(true);
+      }, delayMs);
+    },
+    [clearTimer, content, delayMs, disabled, updatePosition]
+  );
+
+  const close = useCallback(() => {
+    clearTimer();
+    setOpen(false);
+  }, [clearTimer]);
+
+  useEffect(() => clearTimer, [clearTimer]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") close();
+    };
+    const onScrollOrResize = () => close();
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [open, close]);
+
+  const transformClass =
+    side === "bottom"
+      ? "-translate-x-1/2"
+      : side === "left"
+        ? "-translate-x-full -translate-y-1/2"
+        : side === "right"
+          ? "-translate-y-1/2"
+          : "-translate-x-1/2 -translate-y-full";
+
+  return (
+    <span
+      ref={triggerRef}
+      className={cn("inline-flex", className)}
+      aria-describedby={open ? tipId : undefined}
+      onMouseEnter={() => scheduleOpen(false)}
+      onMouseLeave={close}
+      onFocus={() => scheduleOpen(true)}
+      onBlur={close}
+    >
+      {children}
+      {open && coords && typeof document !== "undefined"
+        ? createPortal(
+            <span
+              id={tipId}
+              role="tooltip"
+              style={{ top: coords.top, left: coords.left }}
+              className={cn(
+                "pointer-events-none fixed z-[80] max-w-[260px] rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-lg whitespace-normal break-words",
+                transformClass
+              )}
+            >
+              {content}
+            </span>,
+            document.body
+          )
+        : null}
+    </span>
   );
 }
 
@@ -332,11 +505,6 @@ export function PasswordInput({
             ? tx("隐藏口令", "Hide password")
             : tx("显示口令", "Show password")
         }
-        title={
-          visible
-            ? tx("隐藏口令", "Hide password")
-            : tx("显示口令", "Show password")
-        }
         className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-foreground cursor-pointer"
       >
         {visible ? (
@@ -476,12 +644,83 @@ export function Select({
     top: number;
     left: number;
     minWidth: number;
+    maxWidth: number;
     maxHeight: number;
-  }>({ top: 0, left: 0, minWidth: 160, maxHeight: 280 });
+  }>({ top: 0, left: 0, minWidth: 140, maxWidth: 260, maxHeight: 280 });
+  const [hoverTip, setHoverTip] = useState<{
+    text: string;
+    top: number;
+    left?: number;
+    right?: number;
+    placement: "above" | "below" | "side";
+  } | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const triggerLabelRef = useRef<HTMLSpanElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const hasExplicitWidth = Boolean(
+    className && /\b(w-|max-w-|flex-1|grow|col-span-)/.test(className)
+  );
+
+  const clearHoverTip = useCallback(() => {
+    setHoverTip(null);
+  }, []);
+
+  const showHoverTipIfTruncated = useCallback(
+    (
+      anchorEl: HTMLElement,
+      labelEl: HTMLElement | null,
+      fullText: string,
+      mode: "trigger" | "option"
+    ) => {
+      const text = fullText.trim();
+      if (!text || !labelEl || typeof window === "undefined") {
+        setHoverTip(null);
+        return;
+      }
+      if (labelEl.scrollWidth <= labelEl.clientWidth + 1) {
+        setHoverTip(null);
+        return;
+      }
+      const rect = anchorEl.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const estTipWidth = Math.min(380, Math.max(180, text.length * 9 + 24));
+      if (mode === "option") {
+        const spaceRight = vw - rect.right - 12;
+        const spaceLeft = rect.left - 12;
+        if (spaceRight >= Math.min(estTipWidth, 220)) {
+          setHoverTip({
+            text,
+            top: Math.max(8, Math.min(Math.round(rect.top), vh - 48)),
+            left: Math.round(rect.right + 8),
+            placement: "side",
+          });
+          return;
+        }
+        if (spaceLeft >= 180) {
+          setHoverTip({
+            text,
+            top: Math.max(8, Math.min(Math.round(rect.top), vh - 48)),
+            right: Math.max(8, Math.round(vw - rect.left + 8)),
+            placement: "side",
+          });
+          return;
+        }
+      }
+      const left = Math.max(8, Math.min(Math.round(rect.left), vw - estTipWidth - 8));
+      const openAbove = rect.top >= 48;
+      setHoverTip({
+        text,
+        top: openAbove ? Math.round(rect.top - 6) : Math.round(rect.bottom + 6),
+        left,
+        placement: openAbove ? "above" : "below",
+      });
+    },
+    []
+  );
 
   const enableSearch = searchable ?? parsedOptions.length > 10;
 
@@ -512,15 +751,18 @@ export function Select({
       120,
       Math.min(300, openUpward ? spaceAbove : spaceBelow)
     );
-    const minWidth = Math.max(140, Math.round(rect.width));
+    const triggerW = Math.round(rect.width);
+    const maxAllowed = Math.max(140, viewportW - 16);
+    const minWidth = Math.min(Math.max(120, triggerW), maxAllowed);
+    const maxWidth = Math.min(Math.max(triggerW, 260), maxAllowed);
     const left = Math.max(
       8,
-      Math.min(Math.round(rect.left), viewportW - minWidth - 8)
+      Math.min(Math.round(rect.left), viewportW - maxWidth - 8)
     );
     const top = openUpward
       ? Math.max(8, Math.round(rect.top - Math.min(desiredHeight, maxHeight) - 4))
       : Math.round(rect.bottom + 4);
-    setMenuPos({ top, left, minWidth, maxHeight });
+    setMenuPos({ top, left, minWidth, maxWidth, maxHeight });
   }, [parsedOptions.length, enableSearch]);
 
   const commitValue = useCallback(
@@ -530,6 +772,7 @@ export function Select({
       }
       setOpen(false);
       setQuery("");
+      setHoverTip(null);
       if (onChange) {
         const syntheticEvent = {
           target: { value: nextValue, name: name ?? "" },
@@ -544,7 +787,10 @@ export function Select({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setHoverTip(null);
+      return;
+    }
     updatePosition();
     const selectedIdx = filteredOptions.findIndex(
       (o) => o.value === currentValue
@@ -564,6 +810,7 @@ export function Select({
       ) {
         setOpen(false);
         setQuery("");
+        setHoverTip(null);
       }
     };
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -571,10 +818,14 @@ export function Select({
         ev.stopPropagation();
         setOpen(false);
         setQuery("");
+        setHoverTip(null);
         triggerRef.current?.focus();
       }
     };
-    const onViewportChange = () => updatePosition();
+    const onViewportChange = () => {
+      setHoverTip(null);
+      updatePosition();
+    };
     window.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("resize", onViewportChange);
@@ -627,23 +878,37 @@ export function Select({
         aria-expanded={open}
         aria-haspopup="listbox"
         aria-label={ariaLabel}
-        title={title ?? selectedOption?.text}
+        title={title}
         disabled={disabled}
         data-testid={testId}
         data-value={currentValue}
+        data-full-text={selectedOption?.text ?? ""}
+        onMouseEnter={(e) => {
+          if (!open && selectedOption?.text) {
+            showHoverTipIfTruncated(
+              e.currentTarget,
+              triggerLabelRef.current,
+              selectedOption.text,
+              "trigger"
+            );
+          }
+        }}
+        onMouseLeave={clearHoverTip}
         onClick={() => {
           if (!disabled) {
+            setHoverTip(null);
             setOpen((v) => !v);
           }
         }}
         onKeyDown={handleKeyDown}
         className={cn(
-          "inline-flex h-8 items-center justify-between gap-2 rounded-md border border-control-border bg-control-bg px-2.5 py-1 text-xs text-foreground transition-all duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:ring-2 focus:ring-xblue/25 disabled:opacity-50 disabled:pointer-events-none cursor-pointer text-left",
+          "inline-flex h-8 min-w-0 max-w-full overflow-hidden items-center justify-between gap-2 rounded-md border border-control-border bg-control-bg px-2.5 py-1 text-xs text-foreground transition-all duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:ring-2 focus:ring-xblue/25 disabled:opacity-50 disabled:pointer-events-none cursor-pointer text-left",
+          !hasExplicitWidth && "max-w-[220px]",
           open && "bg-card ring-2 ring-xblue/25 border-xblue",
           className
         )}
       >
-        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+        <span className="inline-flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
           {selectedOption?.dotColor && (
             <span
               className="h-2 w-2 rounded-full shrink-0"
@@ -655,7 +920,11 @@ export function Select({
               {selectedOption.icon}
             </span>
           )}
-          <span className="truncate">
+          <span
+            ref={triggerLabelRef}
+            data-select-label="true"
+            className="truncate block min-w-0"
+          >
             {selectedOption ? (
               selectedOption.label
             ) : (
@@ -686,7 +955,7 @@ export function Select({
               top: `${menuPos.top}px`,
               left: `${menuPos.left}px`,
               minWidth: `${menuPos.minWidth}px`,
-              maxWidth: "min(420px, calc(100vw - 16px))",
+              maxWidth: `${menuPos.maxWidth}px`,
               zIndex: 80,
             }}
             className="rounded-lg border border-border bg-card text-card-foreground shadow-xl overflow-hidden"
@@ -710,6 +979,7 @@ export function Select({
             )}
             <div
               style={{ maxHeight: `${menuPos.maxHeight}px` }}
+              onScroll={clearHoverTip}
               className="overflow-y-auto p-1 space-y-0.5"
             >
               {filteredOptions.length === 0 ? (
@@ -726,7 +996,7 @@ export function Select({
                   return (
                     <React.Fragment key={`${opt.value}-${idx}`}>
                       {showGroup && (
-                        <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground truncate">
                           {opt.group}
                         </div>
                       )}
@@ -734,16 +1004,30 @@ export function Select({
                         type="button"
                         role="option"
                         aria-selected={selected}
+                        aria-label={opt.text}
                         disabled={opt.disabled}
                         data-option-value={opt.value}
-                        onMouseEnter={() => setActiveIndex(idx)}
+                        data-full-text={opt.text}
+                        onMouseEnter={(e) => {
+                          setActiveIndex(idx);
+                          const lbl = e.currentTarget.querySelector<HTMLElement>(
+                            '[data-select-label="true"]'
+                          );
+                          showHoverTipIfTruncated(
+                            e.currentTarget,
+                            lbl,
+                            opt.text,
+                            "option"
+                          );
+                        }}
+                        onMouseLeave={clearHoverTip}
                         onClick={() => {
                           if (!opt.disabled) {
                             commitValue(opt.value);
                           }
                         }}
                         className={cn(
-                          "w-full flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs text-left transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer",
+                          "w-full min-w-0 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs text-left transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer",
                           selected
                             ? "bg-xblue-soft text-xblue font-medium hover:bg-xblue-soft-hover"
                             : highlighted
@@ -751,7 +1035,7 @@ export function Select({
                               : "text-foreground hover:bg-hover-bg"
                         )}
                       >
-                        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                        <span className="inline-flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
                           {opt.dotColor && (
                             <span
                               className="h-2 w-2 rounded-full shrink-0"
@@ -761,7 +1045,12 @@ export function Select({
                           {opt.icon && (
                             <span className="shrink-0">{opt.icon}</span>
                           )}
-                          <span className="truncate">{opt.label}</span>
+                          <span
+                            data-select-label="true"
+                            className="truncate block min-w-0"
+                          >
+                            {opt.label}
+                          </span>
                         </span>
                         {selected && (
                           <Check className="h-3.5 w-3.5 text-xblue shrink-0" />
@@ -772,6 +1061,28 @@ export function Select({
                 })
               )}
             </div>
+          </div>,
+          document.body
+        )}
+
+      {hoverTip &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="tooltip"
+            data-testid="select-hover-tooltip"
+            style={{
+              position: "fixed",
+              top: `${hoverTip.top}px`,
+              ...(hoverTip.left !== undefined ? { left: `${hoverTip.left}px` } : {}),
+              ...(hoverTip.right !== undefined ? { right: `${hoverTip.right}px` } : {}),
+              transform:
+                hoverTip.placement === "above" ? "translateY(-100%)" : undefined,
+              zIndex: 95,
+            }}
+            className="pointer-events-none max-w-[380px] rounded-md border border-zinc-700 bg-zinc-900 text-zinc-50 dark:border-zinc-300 dark:bg-zinc-100 dark:text-zinc-950 px-2.5 py-1.5 text-xs font-medium leading-snug shadow-2xl break-words"
+          >
+            {hoverTip.text}
           </div>,
           document.body
         )}
@@ -800,6 +1111,7 @@ export function NumberInput({
   "aria-label"?: string;
   "data-testid"?: string;
 }) {
+  const { tx } = useI18n();
   const clamp = (n: number): number => {
     let next = n;
     if (min !== undefined && next < min) next = min;
@@ -818,6 +1130,7 @@ export function NumberInput({
       <button
         type="button"
         tabIndex={-1}
+        aria-label={tx("减少", "Decrease")}
         disabled={disabled || (min !== undefined && value <= min)}
         onClick={() => onChange(clamp(Number((value - step).toFixed(6))))}
         className="inline-flex h-full w-5 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
@@ -844,6 +1157,7 @@ export function NumberInput({
       <button
         type="button"
         tabIndex={-1}
+        aria-label={tx("增加", "Increase")}
         disabled={disabled || (max !== undefined && value >= max)}
         onClick={() => onChange(clamp(Number((value + step).toFixed(6))))}
         className="inline-flex h-full w-5 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
@@ -941,7 +1255,7 @@ export function PageHeader({
         )}
       </div>
       {actions && (
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0">
           {actions}
         </div>
       )}
@@ -1011,18 +1325,21 @@ export function Tabs<K extends string>({
   items,
   value,
   onChange,
+  compact = false,
   className,
 }: {
   items: readonly TabOption<K>[];
   value: K;
   onChange: (next: K) => void;
+  compact?: boolean;
   className?: string;
 }) {
   return (
     <div
       role="tablist"
       className={cn(
-        "flex items-center gap-1 border-b border-border-subtle overflow-x-auto",
+        "flex items-center border-b border-border-subtle overflow-x-auto",
+        compact ? "gap-0.5" : "gap-1",
         className
       )}
     >
@@ -1038,7 +1355,10 @@ export function Tabs<K extends string>({
             data-testid={item.testId}
             onClick={() => onChange(item.key)}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-t-md border-b-2 px-2.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-all duration-150 disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px [&_svg]:transition-colors",
+              "inline-flex items-center rounded-t-md border-b-2 font-medium whitespace-nowrap shrink-0 transition-all duration-150 disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px [&_svg]:transition-colors",
+              compact
+                ? "gap-1 px-1.5 py-1.5 text-[11px]"
+                : "gap-1.5 px-2.5 py-2 text-xs",
               active
                 ? "border-xblue text-xblue font-semibold"
                 : "border-transparent text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg hover:border-border-hover hover:[&_svg]:text-xblue"
@@ -1080,7 +1400,7 @@ export function SegmentedControl<K extends string>({
     <div
       role="tablist"
       className={cn(
-        "inline-flex h-8 items-center gap-0.5 rounded-lg border border-border-subtle bg-muted/85 p-0.5",
+        "inline-flex h-8 max-w-full overflow-x-auto items-center gap-0.5 rounded-lg border border-border-subtle bg-muted/85 p-0.5",
         className
       )}
     >
@@ -1171,23 +1491,122 @@ export function Pagination({
   );
 }
 
-function useOverlayEscapeAndLock(open: boolean, onClose: () => void): void {
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "textarea:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
+
+let overlayScrollLockCount = 0;
+let savedBodyOverflow = "";
+const activeOverlayStack: symbol[] = [];
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => {
+      if (el.getAttribute("aria-hidden") === "true") return false;
+      const style = window.getComputedStyle(el);
+      return style.visibility !== "hidden" && style.display !== "none";
+    }
+  );
+}
+
+function useOverlayEscapeAndLock(
+  open: boolean,
+  onClose: () => void,
+  containerRef: React.RefObject<HTMLElement | null>
+): void {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+
+    const token = Symbol("overlay");
+    activeOverlayStack.push(token);
+
+    if (overlayScrollLockCount === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    overlayScrollLockCount += 1;
+
+    const previousFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const container = containerRef.current;
+      if (!container) return;
+      const active = document.activeElement;
+      if (active instanceof Node && container.contains(active)) return;
+      const focusables = getFocusableElements(container);
+      const firstTarget = focusables[0] ?? container;
+      try {
+        firstTarget.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus errors in headless or detached contexts
+      }
+    });
+
     const onKey = (ev: KeyboardEvent) => {
+      if (activeOverlayStack[activeOverlayStack.length - 1] !== token) return;
       if (ev.key === "Escape") {
         ev.stopPropagation();
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+      if (ev.key === "Tab") {
+        const container = containerRef.current;
+        if (!container) return;
+        const focusables = getFocusableElements(container);
+        if (focusables.length === 0) {
+          ev.preventDefault();
+          container.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement;
+        if (ev.shiftKey) {
+          if (active === first || !(active instanceof Node) || !container.contains(active)) {
+            ev.preventDefault();
+            last.focus({ preventScroll: true });
+          }
+        } else if (active === last || !(active instanceof Node) || !container.contains(active)) {
+          ev.preventDefault();
+          first.focus({ preventScroll: true });
+        }
       }
     };
+
     window.addEventListener("keydown", onKey);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      window.cancelAnimationFrame(rafId);
       window.removeEventListener("keydown", onKey);
+      const stackIdx = activeOverlayStack.lastIndexOf(token);
+      if (stackIdx !== -1) {
+        activeOverlayStack.splice(stackIdx, 1);
+      }
+      overlayScrollLockCount = Math.max(0, overlayScrollLockCount - 1);
+      if (overlayScrollLockCount === 0) {
+        document.body.style.overflow = savedBodyOverflow;
+      }
+      if (previousFocused && previousFocused.isConnected) {
+        window.requestAnimationFrame(() => {
+          try {
+            if (previousFocused.isConnected) {
+              previousFocused.focus({ preventScroll: true });
+            }
+          } catch {
+            // Ignore focus restoration errors
+          }
+        });
+      }
     };
-  }, [open, onClose]);
+  }, [open, containerRef]);
 }
 
 export function Modal({
@@ -1210,38 +1629,47 @@ export function Modal({
   closeTestId?: string;
 }) {
   const { tx } = useI18n();
-  useOverlayEscapeAndLock(open, onClose);
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useOverlayEscapeAndLock(open, onClose, panelRef);
   if (!open || typeof document === "undefined") return null;
 
   return createPortal(
     <div
       role="dialog"
       aria-modal="true"
+      aria-labelledby={titleId}
       data-testid={testId}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px] p-4"
     >
-      <Card
+      <div
+        ref={panelRef}
+        tabIndex={-1}
         className={cn(
-          "w-full max-h-[88vh] rounded-xl flex flex-col overflow-hidden shadow-xl",
+          "w-full max-h-[88vh] rounded-xl border border-border bg-card text-card-foreground shadow-xl dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.055)] flex flex-col overflow-hidden outline-none",
           maxWidthClass
         )}
       >
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 shrink-0">
-          <div className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate">
+          <div
+            id={titleId}
+            className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate"
+          >
             {title}
           </div>
-          <IconButton
-            size="sm"
-            onClick={onClose}
-            data-testid={closeTestId}
-            aria-label={tx("关闭", "Close")}
-            title={tx("关闭", "Close")}
-          >
-            <X className="h-4 w-4" />
-          </IconButton>
+          <Tooltip content={tx("关闭", "Close")} side="bottom">
+            <IconButton
+              size="sm"
+              onClick={onClose}
+              data-testid={closeTestId}
+              aria-label={tx("关闭", "Close")}
+            >
+              <X className="h-4 w-4" />
+            </IconButton>
+          </Tooltip>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
           {children}
@@ -1251,7 +1679,7 @@ export function Modal({
             {footer}
           </div>
         )}
-      </Card>
+      </div>
     </div>,
     document.body
   );
@@ -1264,6 +1692,7 @@ export function Drawer({
   footer,
   children,
   widthClass = "max-w-xl",
+  side = "right",
   testId,
   closeTestId,
   closeAriaLabel,
@@ -1274,12 +1703,15 @@ export function Drawer({
   footer?: React.ReactNode;
   children: React.ReactNode;
   widthClass?: string;
+  side?: "left" | "right";
   testId?: string;
   closeTestId?: string;
   closeAriaLabel?: string;
 }) {
   const { tx } = useI18n();
-  useOverlayEscapeAndLock(open, onClose);
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useOverlayEscapeAndLock(open, onClose, panelRef);
   if (!open || typeof document === "undefined") return null;
   const closeLabel = closeAriaLabel ?? tx("关闭", "Close");
 
@@ -1287,31 +1719,44 @@ export function Drawer({
     <div
       role="dialog"
       aria-modal="true"
+      aria-labelledby={titleId}
       data-testid={testId}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[1px]"
+      className={cn(
+        "fixed inset-0 z-50 flex bg-black/45 backdrop-blur-[1px]",
+        side === "left" ? "justify-start" : "justify-end"
+      )}
     >
       <div
+        ref={panelRef}
+        tabIndex={-1}
         className={cn(
-          "w-full h-full bg-card text-card-foreground border-l border-border-subtle flex flex-col shadow-2xl",
+          "w-full h-full bg-card text-card-foreground flex flex-col shadow-2xl outline-none",
+          side === "left"
+            ? "border-r border-border-subtle"
+            : "border-l border-border-subtle",
           widthClass
         )}
       >
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 shrink-0">
-          <div className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate">
+          <div
+            id={titleId}
+            className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate"
+          >
             {title}
           </div>
-          <IconButton
-            size="sm"
-            onClick={onClose}
-            data-testid={closeTestId}
-            aria-label={closeLabel}
-            title={closeLabel}
-          >
-            <X className="h-4 w-4" />
-          </IconButton>
+          <Tooltip content={closeLabel} side="bottom">
+            <IconButton
+              size="sm"
+              onClick={onClose}
+              data-testid={closeTestId}
+              aria-label={closeLabel}
+            >
+              <X className="h-4 w-4" />
+            </IconButton>
+          </Tooltip>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
           {children}
@@ -1378,7 +1823,7 @@ export function Popover({
         <div
           data-testid={contentTestId}
           className={cn(
-            "absolute top-full mt-1.5 z-50 rounded-lg border border-border bg-card text-card-foreground shadow-xl",
+            "absolute top-full mt-1.5 z-50 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-card text-card-foreground shadow-xl",
             align === "right" ? "right-0" : "left-0",
             contentClassName
           )}
@@ -1420,7 +1865,7 @@ export function ConfirmDialog({
           <AlertTriangle
             className={cn(
               "h-4 w-4 shrink-0",
-              danger ? "text-red-500" : "text-amber-500"
+              danger ? "text-[var(--status-err-fg)]" : "text-[var(--status-warn-fg)]"
             )}
           />
           <span>{title}</span>

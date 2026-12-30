@@ -1428,6 +1428,83 @@ pub struct PinChartToDashboardResponse {
     pub deep_link: String,
 }
 
+/// Persisted dashboard pre-mutation snapshot (`xv_dashboard_snapshots`, `04-STEP44` §44.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardSnapshotRecord {
+    /// Snapshot UUID.
+    pub id: Uuid,
+    /// Target dashboard UUID.
+    pub dashboard_id: Uuid,
+    /// Snapshot reason (e.g., `COPILOT_PATCH`, `MANUAL`).
+    pub reason: String,
+    /// Captured widgets & canvas JSON payload.
+    pub snapshot_json: serde_json::Value,
+    /// Creator user UUID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Operation kind emitted by `xBlueView` incremental Copilot (`04-STEP44` §44.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DashboardPatchOpKind {
+    /// Appends a new widget onto the draft canvas.
+    AddWidget,
+    /// Updates an existing widget's title, chart kind, SQL/query, or grid position.
+    UpdateWidget,
+    /// Removes an existing widget by UUID.
+    RemoveWidget,
+    /// Compacts and reflows widget layout positions without altering data bindings.
+    ReflowLayout,
+}
+
+/// Structured incremental patch instruction produced for `POST /api/xblueview/dashboards/{id}/copilot` (`04-STEP44` §44.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardPatchOp {
+    /// Patch operation kind.
+    pub op: DashboardPatchOpKind,
+    /// Target widget UUID for `UPDATE_WIDGET` / `REMOVE_WIDGET`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_id: Option<Uuid>,
+    /// Optional widget kind (`BAR_CHART`, `LINE_CHART`, `KPI_CARD`, `TABLE`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_kind: Option<WidgetKind>,
+    /// Optional widget title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Optional guarded SQL query for SQL-backed widgets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql: Option<String>,
+    /// Optional grid geometry override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<WidgetPosition>,
+}
+
+/// Request payload for `POST /api/xblueview/dashboards/{id}/copilot` (`04-STEP44` §44.0).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewCopilotRequest {
+    /// Natural-language incremental instruction.
+    pub prompt: String,
+    /// Currently focused widget UUID in the cockpit editor, if any.
+    #[serde(default)]
+    pub focused_widget_id: Option<Uuid>,
+}
+
+/// Response returned by `POST /api/xblueview/dashboards/{id}/copilot` (`04-STEP44` §44.0).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewCopilotResponse {
+    /// Pre-mutation snapshot UUID saved for 1-click rollback.
+    pub snapshot_id: Uuid,
+    /// Structured operations applied to the dashboard draft.
+    pub applied_ops: Vec<DashboardPatchOp>,
+    /// Human-readable summary of applied changes.
+    pub summary: String,
+    /// Updated widget list on the dashboard.
+    pub widgets: Vec<WidgetRecord>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{InvokeWidgetActionRequest, WidgetDataSource};

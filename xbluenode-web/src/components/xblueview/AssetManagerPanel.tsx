@@ -364,6 +364,20 @@ export function AssetManagerPanel() {
         };
         rafId = requestAnimationFrame(animate);
       } catch {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        ro?.disconnect();
+        ro = null;
+        controls?.dispose();
+        controls = null;
+        if (renderer) {
+          renderer.domElement.removeEventListener("click", onCanvasClick);
+          if (container.contains(renderer.domElement)) {
+            container.removeChild(renderer.domElement);
+          }
+          renderer.dispose();
+          renderer = null;
+        }
         setPreview3dWebgl(false);
       }
     }

@@ -507,7 +507,6 @@ export function EndpointPublishDialog({
                 type="checkbox"
                 checked={exposeMcp}
                 onChange={(e) => setExposeMcp(e.target.checked)}
-                className="accent-[#2563eb]"
               />
               <span>{tx("暴露为 MCP 工具", "Expose via MCP")}</span>
             </label>
@@ -516,7 +515,6 @@ export function EndpointPublishDialog({
                 type="checkbox"
                 checked={showAsApp}
                 onChange={(e) => setShowAsApp(e.target.checked)}
-                className="accent-[#2563eb]"
               />
               <span>{tx("显示为查询应用", "Show in Apps Gallery")}</span>
             </label>

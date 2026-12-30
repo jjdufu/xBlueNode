@@ -836,6 +836,8 @@ mod tests {
             semantic_layer_tier: None,
             domain_group: None,
             actions: Vec::new(),
+            state_machine: None,
+            authoritative_mappings: BTreeMap::new(),
         };
         let mut main_order = draft_order.clone();
         main_order.properties = vec![

@@ -71,7 +71,7 @@
 
 ### `AxHub` 数据接入、同步与资产目录（`/api/axhub/*`，Step 02）
 
-- `GET /api/axhub/connector-types`（`DATA_READ`）：返回 33 种 `ConnectorType` 规格卡片（含受控扩展源 `EXTENSION_FEED`；当租户未启用对应扩展包或 `AXPOINT_ALLOWED_PACKS` 不放行时，Core 与 Sidecar 双重拦截 `EXTENSION_FEED` 并返回 `403 PACK_DISABLED`，Step 02 / Step 37）。
+- `GET /api/axhub/connector-types`（`DATA_READ`）：返回 35 种 `ConnectorType` 规格卡片（含 `HDFS`、`TRINO` 及受控扩展源 `EXTENSION_FEED`；当租户未启用对应扩展包或 `AXPOINT_ALLOWED_PACKS` 不放行时，Core 与 Sidecar 双重拦截 `EXTENSION_FEED` 并返回 `403 PACK_DISABLED`，Step 02 / Step 37）。
 - `GET /api/axhub/connections` / `POST /api/axhub/connections`（`DATA_READ` / `DATA_ADMIN`）：列表或创建连接；秘密字段拆分加密存入 `ds_credentials`，响应仅返回 `secret_fields_set`（永不回显秘密）。
 - `GET /api/axhub/connections/{id}` / `PATCH /api/axhub/connections/{id}` / `DELETE /api/axhub/connections/{id}`（`DATA_READ` / `DATA_ADMIN`）：读取、增量更新或删除连接（存在关联数据集时返回 `409`）。
 - `POST /api/axhub/connections/{id}/test` / `GET /api/axhub/connections/{id}/discover`（`DATA_ADMIN`）：连接测试（返回 `{ok, message, latency_ms}`）与远端对象发现（返回 `DiscoveredObject[]`）。
@@ -84,7 +84,8 @@
 - `GET /api/axhub/datasets/{id}/columns` / `PUT /api/axhub/datasets/{id}/columns/{column}`（`DATA_READ` / `DATA_ADMIN`）：列级目录元数据与人工 PII 确认。
 - `GET /api/axhub/datasets/{id}/quality-rules` / `POST /api/axhub/datasets/{id}/quality-rules` / `DELETE /api/axhub/quality-rules/{rule_id}`（`DATA_READ` / `DATA_ADMIN`）：数据质量规则管理。
 - `GET /api/axhub/datasets/{id}/lineage`（`DATA_READ`）：上下游资产血缘图（`?depth=3`）。
-- `POST /api/axhub/uploads` / `GET /api/axhub/uploads/{id}`（`DATA_SYNC` / `DATA_READ`）：统一文件上传（SHA-256 去重、`PARSE_FILE` 双轨入知识库与入湖）。
+- `POST /api/axhub/uploads` / `POST /api/axhub/uploads/preview` / `GET /api/axhub/uploads/{id}`（`DATA_SYNC` / `DATA_READ`）：统一流式文件上传（SHA-256 去重、`PARSE_FILE` 双轨入知识库与入湖，`>= 50 MiB` 或结构化文件默认跳过知识库入图）与解析预览；配套大文件分片上传接口 `POST /api/axhub/uploads/init`、`PUT /api/axhub/uploads/sessions/{id}/parts/{part}`（`1..=10000`，单分片 `1..=64 MiB`）、`POST /api/axhub/uploads/sessions/{id}/complete` 与 `DELETE /api/axhub/uploads/sessions/{id}`（`DATA_SYNC`）。
+- `GET /api/axhub/reference-datasets`（`DATA_READ`）/ `POST /api/axhub/reference-datasets/{key}/install`（`DATA_SYNC`）：列出并一键灌入内置标准参考维表（行政区划字典与标准告警码表）。
 - `POST /api/axhub/webhooks` / `GET /api/axhub/webhooks` / `DELETE /api/axhub/webhooks/{id}`（`DATA_ADMIN`）：Webhook 创建（一次性返回随机秘密）、列表与删除。
 - `POST /api/axhub/webhooks/{tenant_id}/{slug}/ingest`（外部入口，`HMAC_SHA256` 或 `Bearer` 签名校验）：幂等写入 `ds_webhook_buffer`（新投递 `202`，重复 `delivery_id` 返回 `200`）。
 - `GET /api/axhub/catalog/search` / `GET /api/axhub/glossary` / `POST /api/axhub/glossary` / `DELETE /api/axhub/glossary/{id}`（`DATA_READ` / `DATA_ADMIN`）：全文与同义词扩展资产目录检索及业务术语表管理。
@@ -119,7 +120,8 @@
 - `POST /api/analytics/ask` / `POST /api/analytics/ask/{turn_id}/feedback` / `GET /api/analytics/ask/sessions/{session_id}`（`DATA_READ`）：智能问数管线（第 0 阶段认证指标与领域对象槽位确定性编译、FTS+向量模式链接、`sql_guard` + 法定 `JOIN` 守卫 + `EXPLAIN` 自修复、数值逐字核验摘要、零依据确定性拒答、图表建议、多轮会话与少样本反馈），`context` 支持 `{dataset_ids, doc_ids, doc_title_prefix?, subgraph_slug?, endpoint_slugs, filters, drill_path, dashboard_id?}` 显式作用域硬隔离（越权目标返回 `403`），返回接地元数据 `{grounding_mode, verified_numbers, verified_citations, abstained, slot_payload?}`（Step 04 / Step 16 / Step 20）。
 - `POST /api/analytics/grounding-eval/run`（`GUARD_ADMIN` 或 `OPS_ADMIN`）/ `GET /api/analytics/grounding-eval/runs?limit=20`（`DATA_READ`）：执行内置 50 例云/端双轨（`CLOUD` + `LOCAL_7B`）反幻觉对抗基准并持久化或查询历史评测记录 `an_grounding_eval_runs`（Step 16）。
 - `GET /api/analytics/score-models?model_key=&maturity=&limit=&cursor=` / `GET /api/analytics/score-models/{id}`（`DATA_READ`）、`POST /api/analytics/score-models`（`DATA_ADMIN` → `201 ScoreModelRecord`，强制 `embargo_steps >= horizon_steps` 且初始落 `PROPOSED` 草稿态）与 `POST /api/analytics/score-models/{id}/promote`（`DATA_ADMIN` → `200 PromoteScoreModelResponse`，拦截 `BUILDER` 令牌，单事务原子晋升为 `CONFIRMED` 并记录 `SCORE_MODEL_PROMOTE` 审计，Step 37 / Step 38）。
-- `POST /api/analytics/transform/draft` / `PATCH /api/analytics/transform/{id}` / `POST /api/analytics/transform/{id}/apply` / `POST /api/analytics/transform/{id}/discard`（`DATA_SYNC`）：自然语言 → `SELECT` 变换草案 → 100 行脱敏预览 → 确认物化为 `DERIVED_VIEW` 派生数据集并级联同步。
+- `POST /api/analytics/transform/draft` / `PATCH /api/analytics/transform/{id}` / `POST /api/analytics/transform/{id}/apply` / `POST /api/analytics/transform/{id}/discard`（`DATA_SYNC`）：自然语言 → `SELECT` 变换草案 → 100 行脱敏预览 → 确认物化为 `DERIVED_VIEW` 派生数据集（支持 `SNAPSHOT | APPEND | UPSERT` 水位线增量物化与 `schedule_cron` 定时同步）。
+- `GET /api/analytics/data-apis` / `GET /api/analytics/data-apis/{id}` / `GET /api/analytics/data-apis/{id}/calls` / `POST /api/analytics/data-apis/{id}/test`（`DATA_READ`）与 `POST /api/analytics/data-apis` / `PATCH /api/analytics/data-apis/{id}` / `DELETE /api/analytics/data-apis/{id}`（`DATA_SYNC`）：管理原生参数化 Data API、在线调测与调用计量流水；运行时消费入口 `GET|POST /api/data-api/{tenant_id}/{slug}` 与 `GET /api/data-api/{tenant_id}/{slug}/openapi`（`DATA_READ`）继承调用方 `AxGuard` 行列脱敏并支持 `json | csv | geojson` 输出与 RPM 限流。
 - `GET /api/analytics/history`（`DATA_READ` 看本人，`DATA_ADMIN` 看全租户）：SQL/透视/指标/问数/变换执行历史分页查询。
 - `POST /api/chat/query`（`DATA_READ`）：支持 `session_id?`、`mode?: "AUTO"|"DOC"|"DATA"` 与会话级显式作用域 `scope?: ChatQueryScope {dataset_ids, doc_ids, doc_title_prefix?, subgraph_slug?, endpoint_slugs}`（五路超图召回在 SQL 层按 `doc_ids` 与转义 `doc_title_prefix` 过滤，`TenantCatalog` 与认证指标按 `dataset_ids` 硬裁剪，越权目标返回 `403`），覆盖 `DOC`（`[文N]` 段落引用越界剥离与零召回 `ABSTAINED` 拒答）、`DATA`、`HYBRID`（`[文N]` + `[表]` 双重核验合成）与 `related_nodes` 业务节点关联返回，附带 `{grounding_mode, verified_numbers, verified_citations, abstained, slot_payload?, applied_scope?}`（Step 04 / Step 16 / Step 20）。
 
@@ -267,6 +269,42 @@
 - 交付追踪工作项：
   - `GET /api/axops/work-items`、`GET /api/axops/work-items/{id}`（`DATA_READ`）；`POST /api/axops/work-items`、`PATCH /api/axops/work-items/{id}`、`POST /api/axops/work-items/{id}/comments`（`FLOW_RUN`）：租户内 `WI-<n>` 自增编号，支持手动、`AxFlow` `ACTION_EMIT(WORK_ITEM)`、告警转工作项（告警解决自动追加 `LINK` 事件）、推演决策与模板待办五类来源。
 
+### Phase 6 联邦直查、状态真相运行时、应用工厂与共享能力仓库增量接口（Step 41～44）
+
+- 超宽表拆分探查（`AxHub`，Step 41）：
+  - `POST /api/axhub/datasets/{id}/decompose-preview {sample_rows?}`（`DATA_READ` → `200 WideTableDecomposeReport`）：委托 Sidecar `/lake/decompose_preview` 基于列基数与函数依赖自动识别嵌套实体簇与候选外键关联。
+- 表图一体联邦 `AxQL` 与关系边级治理（`AxAnalytics` / `AxGuard`，Step 42）：
+  - `POST /api/analytics/axql/compile` 与 `POST /api/analytics/axql/run`：扩充 `source_mode = "FEDERATED_LIVE"` 零搬迁外部直查（要求主体具备 `DATA_SYNC` / 直查权限，并在虚拟 CTE 最内层先行应用行策略与 `ax_mask_*` 列脱敏防侧信道反推）、`FROM VIEW(<slug>, k = v)` 参数化视图展开与外层谓词下推、多分支 `FROM MATCH (a)->(b), (a)->(c)` 及 `SELECT GRAPH`（返回 `graph: {nodes, links}` + `columns/rows`）；
+  - `/api/axguard/row-policies*`、`/api/axguard/column-policies*`、`/api/axguard/grants*` 目标类型 `PolicyTargetKind` / `GrantResourceKind` 全面支持 `EDGE_TYPE`（支持基于边实时指标与属性的状态驱动动态视野裁剪与脱敏豁免）；图算法端点扩充 `LOUVAIN`、`BETWEENNESS_CENTRALITY` 与 `KCORE`（含超 50 万边 DuckDB 向量化 `PAGERANK` 与 `KCORE` 下推）。
+- 状态机、权威真相源裁决、外部同步补偿、双时态沙盘与副本消融门禁（`xBlueStudio` / `AxFlow` / `AxSim`，Step 43）：
+  - `POST /api/xblue/subgraphs/{slug}/impact-scan {schema_doc}`（`STUDIO_EDIT` → `200 ImpactScanReport`）与 `POST /api/xblue/subgraphs/{slug}/ablation-verify {cases, holdout_assertions}`（`STUDIO_EDIT` → `200 AblationVerifyReport`）：跨下游查询/流程/看板/智能体扫描破坏性 Schema 变更（未带 `force: true` 发布时返回 `409 SCHEMA_BREAKING_CHANGE`），以及开发沙盒双跑复现哈希 + 封存留出集四格（`TP / FP / FN / Abstain`）副本消融门禁（伪因果规则返回 `status = "ABLATION_INVARIANT_VIOLATED"`）；
+  - `POST /api/xblue/objects/{type_name}/{node_key}/actions/{action}`：强制校验 `NodeTypeSpec.state_machine`（非法跃迁返回 `422 INVALID_STATE_TRANSITION`），并在配置 `trigger_flow_slug` 时原子外发 `object.action_triggered` 驱动外部流程同步；同步失败记录 `sync_status = "EXT_SYNC_FAILED"` 并开放 `POST /api/axflow/actions/{id}/retry-sync`（`FLOW_RUN` → `200 ActionLogRecord`）幂等补偿；
+  - `GET /api/xblue/objects/{type_name}?as_of=`、`GET /api/xblue/objects/{type_name}/{node_key}?as_of=` 与 `POST /api/axsim/sandboxes {as_of?}`：基于 `xb_node_history` / `xb_link_history` 双时态时间旅行读取与建沙盘，锁定 `base_schema_hash` 并在模型重发布后标示 `schema_drifted`；`POST /api/axsim/scenarios/{id}/decisions` 支持 `selected_node_ids` / `selected_metrics` 勾选式部分合并，并拦截生产处于 `sim_protected_states`（如 `FROZEN`）的节点（返回 `409 SEMANTIC_STATE_CONFLICT`）。
+- 全要素脱敏打包、两级受控共享仓库、强类型 SDK、看板增量助手与 MCP OAuth 2.0（`AxOps` / `xBlueStudio` / `xBlueView` / `AxAgent`，Step 44）：
+  - `POST /api/axops/templates/export {subgraph_slug, include_sample_rows?}`（`OPS_ADMIN` → `200 application/zip`）与 `POST /api/axops/templates/import {archive_base64, target_subgraph_slug, dry_run?, slot_bindings?}`（`OPS_ADMIN` → `200 PackImportResponse`）：导出物理剥离全部密钥凭证的 `.axpack.zip`（含 SHA-256 清单与 `slot_1..N` 符号槽位）并支持篡改校验（`422 ARCHIVE_CHECKSUM_MISMATCH`）与离线安装；
+  - `GET /api/axops/registry/listings?scope=TENANT|PLATFORM`、`POST /api/axops/registry/listings`、`POST /api/axops/registry/listings/{id}/status {review_status}`、`POST /api/axops/registry/listings/{id}/subscribe`、`GET /api/axops/registry/subscriptions`、`DELETE /api/axops/registry/subscriptions/{id}`、`POST /api/axops/registry/subscriptions/{id}/query` 与 `POST /api/mcp/subscribed`：两级受控共享能力仓库（零复制知识订阅 PII 掩码检索、调用方租户计费共享智能体、`SUSPENDED` 毫秒级熔断）；
+  - `GET /api/xblue/subgraphs/{slug}/sdk/{typescript|python}`（`DATA_READ` → `200 TypedSdkResponse`）：确定性生成零第三方重依赖的强类型客户端代码；
+  - `GET /.well-known/oauth-authorization-server`、`POST /api/auth/mcp-oauth/authorize` 与 `POST /api/auth/mcp-oauth/token`：标准 RFC 8414 元数据与 `S256` PKCE 单次授权码换发 `MCP_CALL` 作用域令牌；
+  - `POST /api/xblueview/dashboards/{id}/copilot {prompt, focused_widget_id?}`、`GET /api/xblueview/dashboards/{id}/snapshots` 与 `POST /api/xblueview/dashboards/{id}/snapshots/{snapshot_id}/restore`：焦点感知单组件增量改看板（强制过 `sql_guard`）与一键快照回退。
+
+### Phase 7 逆向决策优化、因果发现归因与科学图谱建模增量契约（Step 47～50）
+
+> 注：以下 Core 端点契约在 L28 先行锁定 DTO / 迁移 / 前端类型，具体 Axum 路由于 Step 49～50 实现 PR 中挂载并同步登记至 `A4` §1～§11。
+
+- 科学图谱、六路 PPR 召回与 H3 / Datalog（`AxQuery` / `AxAnalytics` / `xBlueStudio`，Step 49～50）：
+  - `POST /api/analytics/axql/compile` / `POST /api/analytics/axql/run`：`AxqlCompilePlan` 新增 `execution_backend: "DUCKDB_CTE" | "DUCKPGQ_CSR"`，变长路径与 `ANY SHORTEST` 优先下推 `DuckPGQ` CSR 内存图并在缺失扩展时确定性回退递归 CTE；
+  - `POST /api/chat/query`：支持可选 `as_of` 回溯 `hg_edges` 双时态有效期（`valid_from / valid_to / invalidated_by`），升级为包含纯 Rust `ppr_multihop` 的六路超图融合召回；
+  - `POST /api/xblue/graph/algorithms/{algo}`：扩充 `LEIDEN_MULTIPLEX`、`TEMPORAL_MOTIF`、`MAX_FLOW_MIN_CUT`、`HYPERGRAPH_CENTRALITY`、`NESTED_SBM`、`WEIGHTED_BETWEENNESS_APPROX` 与四后端路由 `GraphAlgoBackend`（`PETGRAPH_MEMORY | DUCKDB_PUSHDOWN | DUCKPGQ_CSR | SIDECAR_SCIENCE`）；
+  - `POST /api/xblue/geo/h3-rollup`（`DATA_READ` → `200 H3RollupResponse`）：基于纯 Rust `h3o` 按 H3 分辨率聚合受行级动态视野治理的节点数量与指标并输出 `GeoJSON FeatureCollection`；
+  - `POST /api/xblue/subgraphs/{slug}/datalog-eval`（`DATA_READ` → `200 DatalogEvalResponse`）：纯 Safe Rust 分层 Semi-Naive Datalog 固定点递归推理（股权穿透与环形互保闭环）；
+  - `POST /api/xblue/er/run`、`GET /api/xblue/er/runs/{id}/candidates`、`POST /api/xblue/er/candidates/{id}/decide`（`STUDIO_EDIT`，写 `ER_CANDIDATE_DECIDE` 审计）及 `POST /api/xblue/subgraphs/{slug}/ontology/{export,import}`（导入落入 `PROPOSED` 草稿并写 `ONTOLOGY_IMPORT` 审计）。
+- 共形层级预测、逆向约束优化、因果归因与物理协同仿真（`AxAnalytics` / `AxSim` / `AxFlow`，Step 47～50）：
+  - `POST /api/analytics/forecast/run`（`DATA_READ`，写 `FORECAST_RUN` 审计）：调用 Sidecar `/forecast/run` 执行多序列统计预测与 `MINT_SHRINK` 层级协调，强制校验 `LIGHTGBM_CONFORMAL` 下的 `embargo_steps >= horizon_steps`；
+  - `POST /api/axsim/sandboxes/{id}/optimize` / `GET /api/axsim/sandboxes/{id}/optimizations`（`SIM_RUN` / `DATA_READ`，写 `SIM_OPTIMIZE_RUN` 审计）：`AxSim` 第三模态 `OPTIMIZE`，求解最优 `AxSimAction[]` 提案并由纯 Rust `AxSim` 前向内核二次独立复核 `verified_by_forward_kernel`，落入 `PROPOSED` 候选场景；`UncertaintyConfig` 扩充 `sampler_kind: "PSEUDO_RANDOM" | "SOBOL_QMC"`（默认 `SOBOL_QMC`）；
+  - `POST /api/axsim/causal/discover`（`STUDIO_EDIT`）、`POST /api/axsim/causal/rca`（`SIM_RUN`）与 `POST /api/axsim/causal/influence`（`SIM_RUN`，写 `CAUSAL_RUN` 审计）：滞后时序因果发现（落入 `PROPOSED` 模型草稿）、反事实异常根因定位与影响图 MEU 决策；
+  - `POST /api/axsim/fmu/models`、`POST /api/axsim/sandboxes/{id}/fmu-run`（`SIM_RUN`，写 `FMU_SIM_RUN` 审计）：FMI 2.0/3.0 物理模型注册与协同仿真步进，以及受扩展包启停门禁约束的行业物理算子；
+  - `AxFlow` 算子清单扩充 `OPTIMIZE_SOLVE`、`CAUSAL_RCA`、`ENTITY_RESOLVE`、`FORECAST_SERIES` 与 `FMU_CO_SIM` 五类持久化科学计算算子。
+
 ---
 
 ## 2. AxParser Sidecar（`axpoint-parser`，端口 `8001`，仅内部网络）
@@ -279,12 +317,13 @@
 ### `POST /parse`
 `multipart/form-data`（字段 `file`），仅返回文本轨轻量结果 `ParseResponse {title, markdown, engine}`（不写 Parquet 暂存文件）。
 
-### `POST /parse/unified`（Step 01）
-`multipart/form-data`（`file`、`log_format?`、`json_explode?`、`ocr?`），返回 `UnifiedParseResponse {parse_id, title, source_format, engine, sha256, markdown, tables, warnings}`，表格轨 Parquet 暂存文件写入 `${AXPOINT_DATA_ROOT}/tenants/<tenant_id>/staging/<parse_id>/`。
+### `POST /parse/unified` / `POST /parse/unified_by_path` / `POST /parse/preview`（Step 01）
+`multipart/form-data` 或基于数据根目录相对路径解析（含 `Parquet` 零重编码直通暂存），返回 `UnifiedParseResponse {parse_id, title, source_format, engine, sha256, markdown, tables, warnings}`，表格轨 Parquet 暂存文件写入 `${AXPOINT_DATA_ROOT}/tenants/<tenant_id>/staging/<parse_id>/`。
 
 ### 连接器与 DuckLake 内部接口（Step 02 & Step 04）
 
-- `GET /connectors/types`：返回 32 个 `ConnectorSpecModel[]`。
+- `GET /connectors/types`：返回 34 个 Sidecar `ConnectorSpecModel[]`。
+- `GET /reference/catalog` / `POST /reference/install`：查询内置参考维表目录并写入当前租户 `DuckLake`。
 - `POST /connectors/test`：测试连接并返回 `TestResult {ok, message, latency_ms}`。
 - `POST /connectors/discover`：发现远端对象并返回 `DiscoveredObject[]`。
 - `POST /connectors/preview`：抽样预览远端对象（PII 样例脱敏）。
@@ -292,6 +331,7 @@
 - `POST /lake/commit_staging`：把 `/parse/unified` 生成的暂存 Parquet 原子提交入 DuckLake。
 - `POST /lake/preview` / `GET /lake/snapshots` / `POST /lake/maintenance` / `POST /lake/drop_table`：湖表快照预览、历史快照列表、小文件合并与快照清理、删表。
 - `POST /lake/materialize`（Step 04）：经 `sqlglot` 二次校验 SQL 仅引用 `lake."tenant_<id>".*` 且 `enable_external_access=false` 后，在写连接事务内执行 `CREATE OR REPLACE TABLE lake."tenant_<id>".<t> AS <sql>` 并返回 `SyncResult`。
+- `POST /lake/decompose_preview {tenant_id, table_name, sample_rows?}`（Step 41）：在只读 DuckLake 快照上探查列函数依赖与基数分布，输出超宽表归一化实体组与关联边候选建议 `WideTableDecomposeReport`。
 
 ### 服务端图表渲染与全格式出品内部接口（Step 12）
 
@@ -307,3 +347,22 @@
 
 - `POST /scoring/evaluate {tenant_id, model_key, input_lake_table, output_lake_table, regime_output_lake_table?, spec_json, artifact_relpath?}`：执行向量化横截面规则评分卡、状态边界裕度（`boundary_margin`）分类与已确认排序树推理并写回 `DuckLake`，返回 `SidecarScoreEvaluateResponse {scored_rows, regime_code?, boundary_margin?, snapshot_id, schema, regime_schema}`。
 - `POST /scoring/train {tenant_id, model_key, source_table, time_col, entity_col, group_col?, feature_cols, label_col, horizon_steps, embargo_steps, train_end_step, validation_windows, deterministic_seed?}`：强制 `embargo_steps >= horizon_steps` 截断尾部未结算样本，执行多时间窗口样本外核验的截面排序树训练并序列化模型文件，返回 `SidecarScoreTrainResponse {artifact_relpath, purged_train_rows, embargo_dropped_rows, metrics_json}`。
+
+### Phase 7 科学计算、概率实体对齐、因果推理、逆向优化与物理孪生内部接口（Step 47～48）
+
+> 全部接口统一校验 `X-AxPoint-Internal-Token` 与 `X-AxPoint-Tenant`，可选重型引擎未安装时返回结构化 `501 / 422 ENGINE_NOT_INSTALLED`，超时返回 `504 UPSTREAM_TIMEOUT`。
+
+- 高保真 PDF 双轨解析扩展（Step 47）：
+  - `POST /parse`、`POST /parse/unified`、`POST /parse/preview` 支持可选表单参数或 `options.parser_engine ∈ {AUTO, PYMUPDF, MINERU, DOCLING}`；`POST /scoring/evaluate` 支持可选 `conformal_alpha ∈ (0.01, 0.5)` 返回共形区间上下界与实测覆盖率 `empirical_coverage`。
+- 概率实体解析与标准本体互操作（Step 47）：
+  - `POST /er/link {tenant_id, mode, left_lake_table, right_lake_table?, id_column, blocking_rules, comparisons, match_probability_threshold?, random_seed?, timeout_sec?}`：直连租户只读 DuckDB 2.0 执行 `Splink` Fellegi-Sunter 无监督 EM 估计与匹配聚类，返回 `ErLinkResponse {mode, candidate_count, cluster_count, candidates, summary_json, duration_ms}`。
+  - `POST /ontology/export {tenant_id, format, schema_doc}` 与 `POST /ontology/import {tenant_id, format, content}`：基于 `LinkML` 实现 `SchemaDoc ↔ LINKML_YAML | OWL_TURTLE | SHACL | JSON_SCHEMA` 确定性双向互转（导入返回 `PROPOSED` 态草案及 `unmapped_constructs` 诊断）。
+- 共形层级预测与高阶图算法服务（Step 47）：
+  - `POST /forecast/run {tenant_id, dataset_name, time_col, entity_col, value_col, model_kind, reconciliation, horizon_steps, embargo_steps, conformal_alpha?, hierarchy_edges?, random_seed?, output_dataset?}`：执行 `StatsForecast` 多序列预测、`HierarchicalForecast` MinT 层级一致协调与 `MAPIE` 共形区间校准（`LIGHTGBM_CONFORMAL` 强制校验 `embargo_steps >= horizon_steps`）。
+  - `POST /graph/science/run {tenant_id, algo, nodes, edges, params?, random_seed?, timeout_sec?}`：在 Core 剥离 PII 与执行边级动态视野剪枝后的纯拓扑数据上运行 `LEIDEN_MULTIPLEX`、`MAX_FLOW_MIN_CUT`、`WEIGHTED_BETWEENNESS_APPROX`（`igraph + leidenalg`）、`TEMPORAL_MOTIF`（`Raphtory`）、`HYPERGRAPH_CENTRALITY`（`HyperNetX`）与 `NESTED_SBM`（可选 `graph-tool`）。
+- 时序因果发现、反事实根因归因与影响图决策（Step 48）：
+  - `POST /causal/discover`（`Tigramite PCMCI+ / LPCMCI` 输出滞后因果边与 `PropagationRule` 提案）、`POST /causal/rca`（`DoWhy-GCM` 异常与分布漂移反事实归因）、`POST /causal/influence-diagram`（`pyAgrum` 贝叶斯影响图 MEU 序贯决策）。
+- 全谱系逆向约束优化求解器（Step 48）：
+  - `POST /optimize/solve {tenant_id, solver_kind, variables, objective, constraints, time_limit_sec?, num_workers?, random_seed?}`：分发至 `ORTOOLS_CPSAT`、`ORTOOLS_VRP`、`HIGHS_MIP`、`SCIP_MINLP` 或 `CASADI_NMPC`，输出 `OptimizeSolveResponse {status, objective_value?, optimality_gap?, proposed_actions, binding_constraints, shadow_prices, diagnostics_json, duration_ms}`。
+- 多物理场 FMI 协同仿真与扩展物理引擎（Step 48）：
+  - `POST /twin/fmu/simulate`（基于 `FMPy` 校验受控租户目录下 SHA-256 一致的 `.fmu` 归档，防路径穿越与超限步数执行 FMI 2.0/3.0 步进仿真）与 `POST /twin/industry/run`（强校验 `X-AxPoint-Pack-Enabled` 扩展包门禁，未启用返回 `403 PACK_DISABLED`，按需运行 `PANDAPOWER_AC_PF`、`PANDAPOWER_DC_OPF`、`PYSD_ODE` 或 `SIMPY_DES`）。

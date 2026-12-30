@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -11,6 +10,14 @@ import orjson
 import pyarrow as pa
 
 from connectors.base import BaseConnector, ReadBatch, records_to_arrow_table
+from connectors.mqtt_stream import (
+    DEFAULT_MQTT_IDLE_TTL_SECONDS,
+    MQTT_RING_BUFFER_MAXLEN,
+    DurableMqttSubscription,
+    MqttSubscriberPool,
+    build_mqtt_client_id,
+    get_mqtt_subscriber_pool,
+)
 from parsers.json_parser import flatten_json_records
 from schemas import ConnectorSpecModel, DiscoveredObject
 from security import SidecarError, check_outbound_host
@@ -49,8 +56,11 @@ MQTT_SPEC = ConnectorSpecModel(
             "port": {"type": "integer", "default": 1883},
             "tls": {"type": "boolean", "default": False},
             "qos": {"type": "integer", "default": 1},
-            "sample_seconds": {"type": "number", "default": 5.0},
-            "max_messages": {"type": "integer", "default": 10000},
+            "client_id": {"type": "string"},
+            "clean_session": {"type": "boolean", "default": False},
+            "idle_ttl_seconds": {"type": "number", "default": 600.0},
+            "sample_seconds": {"type": "number", "default": 2.0},
+            "max_messages": {"type": "integer", "default": 50000},
         },
     },
     secret_fields=["username", "password"],
@@ -295,50 +305,58 @@ class MqttConnector(BaseConnector):
         batch_rows: int = 50_000,
         stream_offsets: dict[str, str] | None = None,
     ) -> Iterator[ReadBatch]:
-        import paho.mqtt.client as mqtt
-
         topic_filter = str(ref.get("topic_filter") or ref.get("topic") or "#")
-        sample_s = min(float(self.config.get("sample_seconds") or 2.0), 30.0)
-        max_msgs = min(int(self.config.get("max_messages") or 10_000), batch_rows)
-        qos = int(self.config.get("qos") or 1)
-
-        collected: list[dict[str, Any]] = []
-
-        def _on_message(_client: Any, _userdata: Any, message: Any) -> None:
-            if len(collected) >= max_msgs:
-                return
-            now_dt = datetime.now(UTC)
-            payload_bytes = bytes(message.payload or b"")
-            digest = hashlib.sha256(
-                f"{message.topic}:{int(now_dt.timestamp() * 1000)}:".encode() + payload_bytes
-            ).hexdigest()[:24]
-            rec = parse_stream_payload(payload_bytes, f"mqtt:{digest}", now_dt)
-            rec["topic"] = str(message.topic)
-            collected.append(rec)
-
-        cli = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)  # type: ignore[attr-defined]
-        cli.on_message = _on_message
-        if self.secrets.get("username") or self.config.get("username"):
-            cli.username_pw_set(
-                str(self.secrets.get("username") or self.config.get("username") or ""),
-                self.secrets.get("password"),
-            )
-        cli.connect(str(self.config["host"]), int(self.config.get("port") or 1883), keepalive=10)
-        cli.subscribe(topic_filter, qos=qos)
-        cli.loop_start()
-        try:
-            deadline = time.monotonic() + sample_s
-            while time.monotonic() < deadline and len(collected) < max_msgs:
-                time.sleep(0.05)
-        finally:
-            cli.loop_stop()
-            cli.disconnect()
-
+        raw_sample = self.config.get("sample_seconds")
+        sample_s = min(float(raw_sample) if raw_sample is not None else 1.0, 30.0)
+        max_msgs = min(
+            int(self.config.get("max_messages") or MQTT_RING_BUFFER_MAXLEN),
+            batch_rows,
+            MQTT_RING_BUFFER_MAXLEN,
+        )
+        raw_qos = self.config.get("qos")
+        qos = int(raw_qos) if raw_qos is not None else 1
+        idle_ttl_s = float(
+            self.config.get("idle_ttl_seconds") or DEFAULT_MQTT_IDLE_TTL_SECONDS
+        )
+        explicit_cid = str(
+            ref.get("client_id") or self.config.get("client_id") or ""
+        ).strip() or None
+        dataset_hint = str(ref.get("dataset_id") or self.config.get("dataset_id") or "").strip()
+        client_id = build_mqtt_client_id(
+            self.tenant_id,
+            topic_filter,
+            explicit_client_id=explicit_cid,
+            dataset_id=dataset_hint or None,
+        )
+        username = (
+            str(self.secrets.get("username") or self.config.get("username") or "").strip()
+            or None
+        )
+        auth_tok = self.secrets.get("password") or self.config.get("password")
+        pool: MqttSubscriberPool = get_mqtt_subscriber_pool()
+        sub: DurableMqttSubscription = pool.acquire(
+            tenant_id=self.tenant_id,
+            host=str(self.config["host"]),
+            port=int(self.config.get("port") or 1883),
+            tls=bool(self.config.get("tls", False)),
+            username=username,
+            auth_token=str(auth_tok) if auth_tok is not None else None,
+            client_id=client_id,
+            topic_filter=topic_filter,
+            qos=qos,
+            idle_ttl_seconds=idle_ttl_s,
+        )
+        collected, new_offsets = sub.drain(
+            max_messages=max_msgs,
+            wait_seconds=sample_s,
+        )
         if not collected:
             return
+        merged_offsets = dict(stream_offsets or {})
+        merged_offsets.update(new_offsets)
         tbl = records_to_arrow_table(collected)
         for rb in tbl.to_batches(max_chunksize=max(batch_rows, 1)):
-            yield ReadBatch(batch=rb)
+            yield ReadBatch(batch=rb, offsets=merged_offsets)
 
 
 class PulsarConnector(BaseConnector):
@@ -366,6 +384,7 @@ class PulsarConnector(BaseConnector):
         check_outbound_host(
             parsed.hostname, parsed.port or 6650, allow_private_network=allow_private_network
         )
+        self._pending_acks: list[tuple[Any, Any, list[Any]]] = []
 
     def _create_client(self) -> Any:
         import pulsar
@@ -387,10 +406,15 @@ class PulsarConnector(BaseConnector):
             return False, str(exc)
 
     def preview(self, ref: dict[str, Any], limit: int) -> pa.Table:
-        batches = list(self.read(ref, "APPEND", None, None, batch_rows=min(max(limit, 1), 100)))
-        if not batches:
-            return pa.table({})
-        return pa.Table.from_batches([b.batch for b in batches])
+        try:
+            batches = list(
+                self.read(ref, "APPEND", None, None, batch_rows=min(max(limit, 1), 100))
+            )
+            if not batches:
+                return pa.table({})
+            return pa.Table.from_batches([b.batch for b in batches])
+        finally:
+            self.close()
 
     def read(
         self,
@@ -408,6 +432,8 @@ class PulsarConnector(BaseConnector):
             raise SidecarError(400, "INVALID_ARGUMENT", "Pulsar ref missing 'topic'")
 
         cli = self._create_client()
+        consumer: Any = None
+        handed_off = False
         try:
             sub = str(self.config.get("subscription") or f"axhub-{self.tenant_id}")
             consumer = cli.subscribe(
@@ -416,6 +442,7 @@ class PulsarConnector(BaseConnector):
                 initial_position=pulsar.InitialPosition.Earliest,
             )
             records: list[dict[str, Any]] = []
+            pending_msgs: list[Any] = []
             max_msgs = min(int(self.config.get("max_messages_per_run") or 50_000), batch_rows)
             max_wait_s = max(float(self.config.get("max_wait_s") or 5.0), 0.1)
             deadline = time.monotonic() + max_wait_s
@@ -436,16 +463,47 @@ class PulsarConnector(BaseConnector):
                     else datetime.now(UTC)
                 )
                 records.append(parse_stream_payload(msg.data(), f"pulsar:{mid}", ts_dt))
-                consumer.acknowledge(msg)
+                pending_msgs.append(msg)
                 last_id_str = mid
-            consumer.close()
             if not records:
                 return
             new_off = dict(stream_offsets or {})
             if last_id_str:
                 new_off["0"] = last_id_str
             tbl = records_to_arrow_table(records)
+            self._pending_acks.append((cli, consumer, pending_msgs))
+            handed_off = True
             for rb in tbl.to_batches(max_chunksize=max(batch_rows, 1)):
                 yield ReadBatch(batch=rb, offsets=new_off)
         finally:
-            cli.close()
+            if not handed_off:
+                if consumer is not None:
+                    try:
+                        consumer.close()
+                    except Exception:
+                        pass
+                try:
+                    cli.close()
+                except Exception:
+                    pass
+
+    def commit_offsets(self) -> None:
+        for _cli, consumer, msgs in self._pending_acks:
+            for msg in msgs:
+                consumer.acknowledge(msg)
+            msgs.clear()
+
+    def close(self) -> None:
+        pending = list(self._pending_acks)
+        self._pending_acks.clear()
+        for cli, consumer, _msgs in pending:
+            if consumer is not None:
+                try:
+                    consumer.close()
+                except Exception:
+                    pass
+            if cli is not None:
+                try:
+                    cli.close()
+                except Exception:
+                    pass

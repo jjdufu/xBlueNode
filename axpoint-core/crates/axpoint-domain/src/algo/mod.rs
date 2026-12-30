@@ -1,10 +1,12 @@
 //! Pure `petgraph`-backed graph algorithms (`PageRank`, degree centrality,
 //! deterministic label propagation, connected components, and shortest paths).
 
+pub mod advanced;
 pub mod components;
 pub mod label_propagation;
 pub mod pagerank;
 pub mod paths;
+pub mod ppr;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,12 +17,21 @@ use uuid::Uuid;
 use crate::AppError;
 use crate::enums::GraphAlgo;
 
+pub use self::advanced::{
+    BetweennessParams, LouvainParams, betweenness_centrality, kcore_decomposition,
+    louvain_communities,
+};
+
 pub use self::components::{strongly_connected_components, weakly_connected_components};
 pub use self::label_propagation::{LabelPropagationParams, label_propagation};
 pub use self::pagerank::{
     DegreeParams, MAX_PAGERANK_ITER, PageRankParams, degree_centrality, pagerank,
 };
 pub use self::paths::{ShortestPathResult, unweighted_shortest_path, weighted_shortest_path};
+pub use self::ppr::{
+    DEFAULT_PPR_DAMPING, DEFAULT_PPR_TOL, MAX_PPR_ITER, PersonalizedPageRankParams,
+    hipporag_bipartite_ppr, personalized_pagerank,
+};
 
 /// Canonical directed weighted business graph (`node = Uuid`, `edge = weight`).
 pub type WeightedDiGraph = DiGraph<Uuid, f64>;
@@ -122,6 +133,23 @@ pub fn execute_algorithm_on_graph(
             } else {
                 strongly_connected_components(graph)
             }
+        }
+        GraphAlgo::Louvain => {
+            let lv_params = LouvainParams::from_json_map(params_map)?;
+            louvain_communities(graph, lv_params)
+        }
+        GraphAlgo::BetweennessCentrality => {
+            let bc_params = BetweennessParams::from_json_map(params_map)?;
+            betweenness_centrality(graph, bc_params)
+        }
+        GraphAlgo::Kcore => kcore_decomposition(graph),
+        GraphAlgo::LeidenMultiplex
+        | GraphAlgo::TemporalMotif
+        | GraphAlgo::MaxFlowMinCut
+        | GraphAlgo::HypergraphCentrality
+        | GraphAlgo::NestedSbm
+        | GraphAlgo::WeightedBetweennessApprox => {
+            Err(AppError::Unsupported("SIDECAR_GRAPH_ALGO_REQUIRED"))
         }
     }
 }

@@ -3,10 +3,15 @@
 pub mod action_emit;
 pub mod agent_task;
 pub mod agg_trigger;
+pub mod causal_rca;
 pub mod causal_sim;
+pub mod entity_resolve;
+pub mod fmu_co_sim;
+pub mod forecast_series;
 pub mod http_call;
 pub mod human_approval;
 pub mod llm_extract;
+pub mod optimize_solve;
 pub mod panel_replay;
 pub mod source_ingest;
 pub mod sql_transform;
@@ -24,7 +29,7 @@ use axpoint_domain::platform::BoxFuture;
 use axpoint_domain::ports::{
     AgentTaskPort, AiPort, AnalyticsQueryPort, AnalyticsRepository, DatasetRepository,
     FlowCredentialUnsealPort, FlowRepository, FlowSqlMaterializePort, GraphStorePort, JobQueuePort,
-    LakeInternalQueryPort, MetricStorePort, OutboundUrlGuardPort, SimRepository,
+    LakeInternalQueryPort, MetricStorePort, OutboundUrlGuardPort, SidecarPort, SimRepository,
     StudioExecutionPort, StudioRepository, TopologyRepository,
 };
 use uuid::Uuid;
@@ -32,10 +37,15 @@ use uuid::Uuid;
 pub use action_emit::ActionEmitOperator;
 pub use agent_task::AgentTaskOperator;
 pub use agg_trigger::AggTriggerOperator;
+pub use causal_rca::CausalRcaOperator;
 pub use causal_sim::CausalSimOperator;
+pub use entity_resolve::EntityResolveOperator;
+pub use fmu_co_sim::FmuCoSimOperator;
+pub use forecast_series::ForecastSeriesOperator;
 pub use http_call::HttpCallOperator;
 pub use human_approval::HumanApprovalOperator;
 pub use llm_extract::LlmExtractOperator;
+pub use optimize_solve::OptimizeSolveOperator;
 pub use panel_replay::PanelReplayOperator;
 pub use source_ingest::SourceIngestOperator;
 pub use sql_transform::SqlTransformOperator;
@@ -322,11 +332,112 @@ where
         store_for_replay,
         analytics_for_replay,
     )));
+    register_phase7_schema_specs(&mut reg);
     reg
 }
 
-/// Builds a lightweight [`OperatorRegistry`] exposing all 12 operator metadata & JSON Schemas
-/// (`9` Step 07 + `AGENT_TASK` + `TABULAR_SCORE` + `PANEL_REPLAY`) for static validation and `GET /api/axflow/operators`.
+/// Port dependency bundle passed to [`build_step50_operator_registry`].
+pub struct Step50OperatorDeps<R, Q, M, A, L, U, C, SC> {
+    /// Step 10 core + `AxSim` operator dependencies.
+    pub step10: Step10OperatorDeps<R, Q, M, A, L, U, C>,
+    /// Internal Sidecar client port for Step 50 scientific operators.
+    pub sidecar: Arc<SC>,
+}
+
+/// Builds an [`OperatorRegistry`] populated with all 17 executable operators
+/// (`12` Step 10 + `5` Step 50 scientific & prescriptive operators: `OPTIMIZE_SOLVE`,
+/// `CAUSAL_RCA`, `ENTITY_RESOLVE`, `FORECAST_SERIES`, `FMU_CO_SIM`).
+#[must_use]
+pub fn build_step50_operator_registry<R, Q, M, A, L, U, C, SC>(
+    deps: Step50OperatorDeps<R, Q, M, A, L, U, C, SC>,
+) -> OperatorRegistry
+where
+    R: FlowRepository
+        + DatasetRepository
+        + AnalyticsRepository
+        + SimRepository
+        + JobQueuePort
+        + StudioRepository
+        + StudioExecutionPort
+        + TopologyRepository
+        + GraphStorePort
+        + MetricStorePort
+        + 'static,
+    Q: AnalyticsQueryPort + 'static,
+    M: FlowSqlMaterializePort + 'static,
+    A: AiPort + 'static,
+    L: LakeInternalQueryPort + 'static,
+    U: OutboundUrlGuardPort + 'static,
+    C: FlowCredentialUnsealPort + 'static,
+    SC: SidecarPort + 'static,
+{
+    let store_ref = Arc::clone(&deps.step10.step09.step07.store);
+    let mut reg = build_step10_operator_registry(deps.step10);
+    reg.register(Arc::new(OptimizeSolveOperator::new(
+        Arc::clone(&store_ref),
+        Arc::clone(&deps.sidecar),
+    )));
+    reg.register(Arc::new(CausalRcaOperator::new(
+        Arc::clone(&store_ref),
+        Arc::clone(&deps.sidecar),
+    )));
+    reg.register(Arc::new(EntityResolveOperator::new(
+        Arc::clone(&store_ref),
+        Arc::clone(&deps.sidecar),
+    )));
+    reg.register(Arc::new(ForecastSeriesOperator::new(
+        Arc::clone(&store_ref),
+        Arc::clone(&deps.sidecar),
+    )));
+    reg.register(Arc::new(FmuCoSimOperator::new(store_ref, deps.sidecar)));
+    reg
+}
+
+fn register_phase7_schema_specs(reg: &mut OperatorRegistry) {
+    let entries: [SchemaOnlyEntry; 5] = [
+        (
+            FlowOperator::OptimizeSolve,
+            optimize_solve::DISPLAY_NAME,
+            optimize_solve::DESCRIPTION,
+            optimize_solve::config_schema,
+        ),
+        (
+            FlowOperator::CausalRca,
+            causal_rca::DISPLAY_NAME,
+            causal_rca::DESCRIPTION,
+            causal_rca::config_schema,
+        ),
+        (
+            FlowOperator::EntityResolve,
+            entity_resolve::DISPLAY_NAME,
+            entity_resolve::DESCRIPTION,
+            entity_resolve::config_schema,
+        ),
+        (
+            FlowOperator::ForecastSeries,
+            forecast_series::DISPLAY_NAME,
+            forecast_series::DESCRIPTION,
+            forecast_series::config_schema,
+        ),
+        (
+            FlowOperator::FmuCoSim,
+            fmu_co_sim::DISPLAY_NAME,
+            fmu_co_sim::DESCRIPTION,
+            fmu_co_sim::config_schema,
+        ),
+    ];
+    for (kind, display_name, description, schema_fn) in entries {
+        reg.register(Arc::new(SchemaOnlyOperator {
+            kind,
+            display_name,
+            description,
+            schema_fn,
+        }));
+    }
+}
+
+/// Builds a lightweight [`OperatorRegistry`] exposing all 17 operator metadata & JSON Schemas
+/// (`9` Step 07 + `AGENT_TASK` + `TABULAR_SCORE` + `PANEL_REPLAY` + `5` Step 50 scientific operators) for static validation and `GET /api/axflow/operators`.
 #[must_use]
 pub fn step09_schema_only_registry() -> OperatorRegistry {
     let mut reg = step07_schema_only_registry();
@@ -348,11 +459,11 @@ pub fn step09_schema_only_registry() -> OperatorRegistry {
         description: panel_replay::DESCRIPTION,
         schema_fn: panel_replay::config_schema,
     }));
+    register_phase7_schema_specs(&mut reg);
     reg
 }
 
-/// Returns the canonical 12 [`OperatorSpecDto`] descriptors (including `AGENT_TASK`, `TABULAR_SCORE`,
-/// and `PANEL_REPLAY`) for `GET /api/axflow/operators`.
+/// Returns all canonical [`OperatorSpecDto`] descriptors (`FlowOperator::ALL`) for `GET /api/axflow/operators`.
 #[must_use]
 pub fn default_operator_specs() -> Vec<OperatorSpecDto> {
     step09_schema_only_registry().specs()

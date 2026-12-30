@@ -358,6 +358,9 @@ fn parse_transform_sql_response(raw: &str) -> Result<String, AppError> {
     Ok(clean)
 }
 
+const WATERMARK_NUM_SENTINEL: &str = "-918273645546372819";
+const WATERMARK_STR_SENTINEL: &str = "'__AX_WM_STR_SENTINEL__'";
+
 fn prepare_transform_guards(
     sql_text: &str,
     source_dataset_ids: &[Uuid],
@@ -376,8 +379,17 @@ fn prepare_transform_guards(
         }
     }
 
+    // Preserve optional incremental `{{watermark}}` / `{{watermark_str}}` macros cleanly through
+    // SQL AST validation by using unambiguous sentinels for materialize rewrite and zero/empty for preview.
+    let mat_input = clean_sql
+        .replace("{{watermark}}", WATERMARK_NUM_SENTINEL)
+        .replace("{{watermark_str}}", WATERMARK_STR_SENTINEL);
+    let preview_input = clean_sql
+        .replace("{{watermark}}", "0")
+        .replace("{{watermark_str}}", "''");
+
     // Sidecar `POST /lake/materialize` runs with `enable_external_access=false` and only allows `lake."tenant_<id>".*`!
-    let mat_guarded = guard_for_materialize(&clean_sql, catalog)?;
+    let mat_guarded = guard_for_materialize(&mat_input, catalog)?;
     if mat_guarded.uses_platform_views {
         return Err(AppError::bad(
             "SQL_REJECTED",
@@ -392,9 +404,13 @@ fn prepare_transform_guards(
     }
 
     let dep_ids = mat_guarded.referenced_datasets.clone();
+    let materialized_sql = mat_guarded
+        .sql
+        .replace(WATERMARK_NUM_SENTINEL, "{{watermark}}")
+        .replace(WATERMARK_STR_SENTINEL, "{{watermark_str}}");
 
     let preview_guarded = guard(
-        &clean_sql,
+        &preview_input,
         catalog,
         &GuardOptions {
             max_rows: TRANSFORM_PREVIEW_MAX_ROWS,
@@ -405,7 +421,7 @@ fn prepare_transform_guards(
         },
     )?;
 
-    Ok((clean_sql, mat_guarded.sql, dep_ids, preview_guarded))
+    Ok((clean_sql, materialized_sql, dep_ids, preview_guarded))
 }
 
 fn build_transform_preview(

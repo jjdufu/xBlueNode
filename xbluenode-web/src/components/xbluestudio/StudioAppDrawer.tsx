@@ -286,7 +286,7 @@ export function StudioAppDrawer({
                             checked={checked}
                             onChange={() => toggleCockpitNode(nt.name)}
                             data-testid={`cockpit-node-checkbox-${nt.name}`}
-                            className="h-3 w-3 accent-[#2563eb]"
+                            className="h-3 w-3"
                           />
                           <span>{nt.display_name || nt.name}</span>
                         </label>

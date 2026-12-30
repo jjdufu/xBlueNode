@@ -1,13 +1,15 @@
-//! Monte-Carlo edge-weight uncertainty sampling with reproducible `ChaCha8Rng` and `rayon` (`09-STEP10` §10.6 & `06-STEP28` §28.2).
+//! Monte-Carlo and Owen-scrambled Sobol QMC edge-weight uncertainty sampling (`09-STEP10` §10.6, `06-STEP28` §28.2 & `04-STEP50` §50.0).
 
 use std::collections::HashMap;
 
+use openqmc::SobolSampler;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 use uuid::Uuid;
 
 use crate::AppError;
+use crate::enums::MonteCarloSamplerKind;
 use crate::sim::action::normalize_actions_indexed;
 use crate::sim::deadline::evaluate_goal_constraints;
 use crate::sim::graph::IndexedSimGraph;
@@ -164,39 +166,94 @@ fn run_monte_carlo_band(
         .as_ref()
         .map(|adj| tarjan_scc_topo(system.vertices.len(), adj));
 
-    let mut master_rng = ChaCha8Rng::seed_from_u64(uc.seed);
-    let sample_seeds: Vec<u64> = (0..uc.samples).map(|_| master_rng.random()).collect();
+    let eval_ctx = DrawEvalContext {
+        indexed,
+        system: &system,
+        chan_lookup: &chan_lookup,
+        steady_adj: steady_adj.as_ref(),
+        steady_scc: steady_scc.as_ref(),
+        params,
+        compiled_events: &compiled_events,
+        use_stepped,
+    };
 
-    let draws: Vec<Vec<f64>> = sample_seeds
-        .into_par_iter()
-        .map(|seed| {
-            let edge_scales = sample_edge_scales(seed, system.edges.len(), uc.coefficient_cv);
-            if use_stepped {
-                let out = solve_stepped_numeric_with_events(&SteppedNumericInput {
-                    indexed,
-                    system: &system,
-                    chan_lookup: &chan_lookup,
-                    params,
-                    edge_scales: &edge_scales,
-                    events: &compiled_events,
-                    record_series: false,
-                })?;
-                Ok(out.final_after_vals)
-            } else {
-                let (Some(adj), Some(scc)) = (steady_adj.as_ref(), steady_scc.as_ref()) else {
-                    return Ok(Vec::new());
-                };
-                let out =
-                    solve_steady_numeric(indexed, &system, adj, scc, params, &edge_scales, false)?;
-                Ok(out.after_vals)
-            }
-        })
-        .collect::<Result<Vec<Vec<f64>>, AppError>>()?;
+    let draws: Vec<Vec<f64>> = match uc.sampler_kind {
+        MonteCarloSamplerKind::PseudoRandom => {
+            let mut master_rng = ChaCha8Rng::seed_from_u64(uc.seed);
+            let sample_seeds: Vec<u64> = (0..uc.samples).map(|_| master_rng.random()).collect();
+            sample_seeds
+                .into_par_iter()
+                .map(|seed| {
+                    let edge_scales =
+                        sample_edge_scales(seed, system.edges.len(), uc.coefficient_cv);
+                    evaluate_single_draw(&eval_ctx, &edge_scales)
+                })
+                .collect::<Result<Vec<Vec<f64>>, AppError>>()?
+        }
+        MonteCarloSamplerKind::SobolQmc => {
+            let indices: Vec<u32> = (0..uc.samples).collect();
+            indices
+                .into_par_iter()
+                .map(|sample_idx| {
+                    let edge_scales = sample_sobol_edge_scales(
+                        uc.seed,
+                        sample_idx,
+                        system.edges.len(),
+                        uc.coefficient_cv,
+                    );
+                    evaluate_single_draw(&eval_ctx, &edge_scales)
+                })
+                .collect::<Result<Vec<Vec<f64>>, AppError>>()?
+        }
+    };
 
     annotate_percentiles(indexed, &system, &draws, det_result)
 }
 
-fn validate_uncertainty_config(uc: &UncertaintyConfig) -> Result<(), AppError> {
+pub(crate) struct DrawEvalContext<'a> {
+    pub(crate) indexed: &'a IndexedSimGraph,
+    pub(crate) system: &'a crate::sim::steady::ChannelSystem,
+    pub(crate) chan_lookup: &'a HashMap<(usize, String), usize>,
+    pub(crate) steady_adj: Option<&'a Vec<Vec<usize>>>,
+    pub(crate) steady_scc: Option<&'a crate::sim::SccGraph>,
+    pub(crate) params: &'a SimParams,
+    pub(crate) compiled_events: &'a [crate::sim::stepped::CompiledSimEvent],
+    pub(crate) use_stepped: bool,
+}
+
+pub(crate) fn evaluate_single_draw(
+    ctx: &DrawEvalContext<'_>,
+    edge_scales: &[f64],
+) -> Result<Vec<f64>, AppError> {
+    if ctx.use_stepped {
+        let out = solve_stepped_numeric_with_events(&SteppedNumericInput {
+            indexed: ctx.indexed,
+            system: ctx.system,
+            chan_lookup: ctx.chan_lookup,
+            params: ctx.params,
+            edge_scales,
+            events: ctx.compiled_events,
+            record_series: false,
+        })?;
+        Ok(out.final_after_vals)
+    } else {
+        let (Some(adj), Some(scc)) = (ctx.steady_adj, ctx.steady_scc) else {
+            return Ok(Vec::new());
+        };
+        let out = solve_steady_numeric(
+            ctx.indexed,
+            ctx.system,
+            adj,
+            scc,
+            ctx.params,
+            edge_scales,
+            false,
+        )?;
+        Ok(out.after_vals)
+    }
+}
+
+pub(crate) fn validate_uncertainty_config(uc: &UncertaintyConfig) -> Result<(), AppError> {
     if uc.samples == 0 || uc.samples > MAX_UNCERTAINTY_SAMPLES {
         return Err(AppError::bad(
             "INVALID_ARGUMENT",
@@ -212,7 +269,109 @@ fn validate_uncertainty_config(uc: &UncertaintyConfig) -> Result<(), AppError> {
     Ok(())
 }
 
-fn sample_edge_scales(seed: u64, edge_count: usize, cv: f64) -> Vec<f64> {
+pub(crate) fn sample_sobol_edge_scales(
+    seed: u64,
+    sample_idx: u32,
+    edge_count: usize,
+    cv: f64,
+) -> Vec<f64> {
+    if cv <= 0.0 || edge_count == 0 {
+        return vec![1.0_f64; edge_count];
+    }
+    let uniforms = sample_sobol_unit_vector(seed, sample_idx, edge_count);
+    uniforms
+        .into_iter()
+        .map(|u| (1.0 + cv * inv_normal_cdf(u)).max(0.0))
+        .collect()
+}
+
+pub(crate) fn sample_sobol_unit_vector(seed: u64, sample_idx: u32, dim: usize) -> Vec<f64> {
+    if dim == 0 {
+        return Vec::new();
+    }
+    let [b0, b1, b2, b3, b4, b5, b6, b7] = seed.to_le_bytes();
+    let seed_lo = i32::from_le_bytes([b0, b1, b2, b3]);
+    let seed_hi = i32::from_le_bytes([b4, b5, b6, b7]);
+    let idx_i32 = i32::try_from(sample_idx).unwrap_or(i32::MAX);
+    let root = SobolSampler::new(seed_lo, seed_hi, 0, idx_i32);
+
+    let mut out = Vec::with_capacity(dim);
+    let blocks = dim.div_ceil(4);
+    for block_idx in 0..blocks {
+        let domain_key = i32::try_from(block_idx).unwrap_or(i32::MAX);
+        let raw = root.new_domain(domain_key).draw_sample::<4>();
+        for &val in &raw {
+            if out.len() >= dim {
+                break;
+            }
+            let u = (f64::from(val) + 0.5) / 4_294_967_296.0_f64;
+            out.push(u.clamp(1e-12, 1.0 - 1e-12));
+        }
+    }
+    out
+}
+
+/// Rational approximation to the inverse standard normal CDF (Acklam's algorithm, max error `< 1.15e-9`).
+#[must_use]
+pub(crate) fn inv_normal_cdf(p: f64) -> f64 {
+    const A: [f64; 6] = [
+        -3.969_683_028_665_376e1,
+        2.209_460_984_245_205e2,
+        -2.759_285_104_469_687e2,
+        1.383_577_518_672_69e2,
+        -3.066_479_806_614_716e1,
+        2.506_628_277_459_239e0,
+    ];
+    const B: [f64; 5] = [
+        -5.447_609_879_822_406e1,
+        1.615_858_368_580_409e2,
+        -1.556_989_798_598_866e2,
+        6.680_131_188_771_972e1,
+        -1.328_068_155_288_572e1,
+    ];
+    const C: [f64; 6] = [
+        -7.784_894_002_430_293e-3,
+        -3.223_964_580_411_365e-1,
+        -2.400_758_277_161_838e0,
+        -2.549_732_539_343_734e0,
+        4.374_664_141_464_968e0,
+        2.938_163_982_698_783e0,
+    ];
+    const D: [f64; 4] = [
+        7.784_695_709_041_462e-3,
+        3.224_671_290_700_398e-1,
+        2.445_134_137_142_996e0,
+        3.754_408_661_907_416e0,
+    ];
+    const P_LOW: f64 = 0.024_25;
+    const P_HIGH: f64 = 1.0 - P_LOW;
+
+    let [a0, a1, a2, a3, a4, a5] = A;
+    let [b0, b1, b2, b3, b4] = B;
+    let [c0, c1, c2, c3, c4, c5] = C;
+    let [d0, d1, d2, d3] = D;
+
+    let p_clamped = p.clamp(1e-12, 1.0 - 1e-12);
+    if p_clamped < P_LOW {
+        let q = (-2.0 * p_clamped.ln()).sqrt();
+        let num = (((((c0 * q + c1) * q + c2) * q + c3) * q + c4) * q) + c5;
+        let den = ((((d0 * q + d1) * q + d2) * q + d3) * q) + 1.0;
+        num / den
+    } else if p_clamped <= P_HIGH {
+        let q = p_clamped - 0.5;
+        let r = q * q;
+        let num = ((((((a0 * r + a1) * r + a2) * r + a3) * r + a4) * r) + a5) * q;
+        let den = (((((b0 * r + b1) * r + b2) * r + b3) * r + b4) * r) + 1.0;
+        num / den
+    } else {
+        let q = (-2.0 * (1.0 - p_clamped).ln()).sqrt();
+        let num = (((((c0 * q + c1) * q + c2) * q + c3) * q + c4) * q) + c5;
+        let den = ((((d0 * q + d1) * q + d2) * q + d3) * q) + 1.0;
+        -(num / den)
+    }
+}
+
+pub(crate) fn sample_edge_scales(seed: u64, edge_count: usize, cv: f64) -> Vec<f64> {
     if cv <= 0.0 {
         return vec![1.0_f64; edge_count];
     }
@@ -239,14 +398,14 @@ fn next_standard_normal(rng: &mut ChaCha8Rng, spare: &mut Option<f64>) -> f64 {
     mag * angle.cos()
 }
 
-struct QuantileWeights {
+pub(crate) struct QuantileWeights {
     lo: usize,
     hi: usize,
     frac: f64,
 }
 
 impl QuantileWeights {
-    fn for_len(len: usize, p: f64) -> Self {
+    pub(crate) fn for_len(len: usize, p: f64) -> Self {
         if len <= 1 {
             return Self {
                 lo: 0,
@@ -267,7 +426,7 @@ impl QuantileWeights {
         Self { lo, hi, frac }
     }
 
-    fn eval(&self, sorted: &[f64]) -> Option<f64> {
+    pub(crate) fn eval(&self, sorted: &[f64]) -> Option<f64> {
         let v_lo = sorted.get(self.lo).copied()?;
         let v_hi = sorted.get(self.hi).copied()?;
         Some(v_lo + self.frac * (v_hi - v_lo))
@@ -315,4 +474,47 @@ fn annotate_percentiles(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod qmc_tests {
+    use super::*;
+
+    fn mean_and_std(samples: &[f64]) -> (f64, f64) {
+        let count_f = u32::try_from(samples.len()).map_or(1.0, f64::from);
+        let mean = samples.iter().sum::<f64>() / count_f;
+        let var = samples.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / count_f;
+        (mean, var.sqrt())
+    }
+
+    #[test]
+    fn sobol_qmc_is_deterministic_and_reduces_monte_carlo_variance_under_500_samples() {
+        let a = sample_sobol_edge_scales(42, 0, 3, 0.25);
+        let b = sample_sobol_edge_scales(42, 0, 3, 0.25);
+        assert_eq!(a, b);
+
+        let mut sobol_means = Vec::new();
+        let mut prng_means = Vec::new();
+        for batch in 0_u64..8 {
+            let batch_seed = 1000 + batch * 17;
+            let mut rng = ChaCha8Rng::seed_from_u64(batch_seed);
+            let mut s_acc = 0.0_f64;
+            let mut p_acc = 0.0_f64;
+            for i in 0_u32..64 {
+                let s_vec = sample_sobol_edge_scales(batch_seed, i, 2, 0.25);
+                s_acc += s_vec.iter().sum::<f64>() / 2.0;
+                let p_vec = sample_edge_scales(rng.random(), 2, 0.25);
+                p_acc += p_vec.iter().sum::<f64>() / 2.0;
+            }
+            sobol_means.push(s_acc / 64.0);
+            prng_means.push(p_acc / 64.0);
+        }
+
+        let (_, sobol_std) = mean_and_std(&sobol_means);
+        let (_, prng_std) = mean_and_std(&prng_means);
+        assert!(
+            sobol_std < prng_std,
+            "expected Sobol QMC std ({sobol_std}) < PseudoRandom std ({prng_std})"
+        );
+    }
 }

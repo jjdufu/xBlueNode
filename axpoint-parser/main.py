@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Any, TypeVar
 
 import orjson
 from fastapi import FastAPI, File, Form, Query, Request, UploadFile
@@ -13,11 +14,18 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from causal.router import router as causal_router
 from charts import render_chart_bytes, shutdown_chart_pool
 from connectors.base import arrow_table_to_preview
+from connectors.mqtt_stream import shutdown_mqtt_subscriber_pool
 from connectors.registry import create_connector, list_connector_specs
+from er.router import router as er_router
 from exporters import export_document, normalize_export_format
+from forecast.router import router as forecast_router
+from graph_algo.router import router as graph_algo_router
+from lake.decompose import preview_wide_table_decomposition
 from lake.maintenance import run_maintenance
+from lake.reference import install_reference_dataset, list_reference_catalog
 from lake.writer import (
     commit_staging,
     drop_lake_table,
@@ -26,26 +34,38 @@ from lake.writer import (
     preview_lake,
     sync_dataset,
 )
-from parsers.engine import parse_bytes_to_markdown, parse_preview, parse_unified
+from ontology.router import router as ontology_router
+from optimize.router import router as optimize_router
+from parsers.engine import (
+    parse_bytes_to_markdown,
+    parse_preview,
+    parse_unified,
+    parse_unified_by_path,
+)
 from pii import analyze_texts, anonymize_texts
 from schemas import (
     CommitStagingRequest,
     ConnectorActionRequest,
     ConnectorPreviewRequest,
     ConnectorSpecModel,
+    DecomposePreviewRequest,
+    DecomposePreviewResponse,
     DiscoveredObject,
     DropLakeTableRequest,
+    InstallReferenceRequest,
     LakeMaintenanceRequest,
     LakeMaintenanceResult,
     LakePreviewRequest,
     LakeSnapshotInfo,
     MaterializeRequest,
+    ParseByPathRequest,
     ParseResponse,
     PiiAnalyzeRequest,
     PiiAnalyzeResponse,
     PiiAnonymizeRequest,
     PiiAnonymizeResponse,
     PreviewResponse,
+    ReferenceDatasetSpec,
     RenderChartRequest,
     SidecarExportRequest,
     SidecarExportResponse,
@@ -68,9 +88,11 @@ from security import (
     configure_logging,
     error_json_response,
     read_limited,
-    validate_tenant_id,
+    verify_enabled_pack,
+    verify_tenant_header,
 )
-from settings import get_model_path
+from settings import get_model_path, get_parse_timeout_s
+from twin.router import router as twin_router
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -86,6 +108,7 @@ _STATUS_ERROR_CODES: dict[int, str] = {
     415: "UNSUPPORTED_FORMAT",
     422: "PARSE_FAILED",
     429: "RATE_LIMITED",
+    501: "ENGINE_NOT_INSTALLED",
     502: "UPSTREAM_PARSER",
     504: "UPSTREAM_TIMEOUT",
 }
@@ -93,16 +116,27 @@ _STATUS_ERROR_CODES: dict[int, str] = {
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    if (get_model_path() / "mineru").is_dir():
+        os.environ.setdefault("MINERU_MODEL_SOURCE", "local")
     yield
+    await asyncio.to_thread(shutdown_mqtt_subscriber_pool)
     await asyncio.to_thread(shutdown_chart_pool)
 
 
 app = FastAPI(
     title="AxPoint Document & Data Parser Sidecar",
-    version="0.5.0",
+    version="0.7.0",
     lifespan=_lifespan,
 )
 app.add_middleware(InternalTokenMiddleware)
+app.include_router(er_router)
+app.include_router(ontology_router)
+app.include_router(forecast_router)
+app.include_router(graph_algo_router)
+app.include_router(causal_router)
+app.include_router(optimize_router)
+app.include_router(twin_router)
 
 
 @app.exception_handler(SidecarError)
@@ -159,9 +193,33 @@ async def handle_unexpected_exception(request: Request, exc: Exception) -> JSONR
     )
 
 
+_T = TypeVar("_T")
+
+
+async def _run_blocking(
+    fn: Callable[..., _T],
+    *args: Any,
+    timeout_s: float | None = None,
+    **kwargs: Any,
+) -> _T:
+    """Run synchronous I/O or CPU work on a worker thread with a bounded timeout."""
+    limit = float(timeout_s if timeout_s is not None else get_parse_timeout_s())
+    eff_limit = max(1.0, limit)
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(fn, *args, **kwargs),
+            timeout=eff_limit,
+        )
+    except TimeoutError as exc:
+        raise SidecarError(
+            504,
+            "UPSTREAM_TIMEOUT",
+            f"operation timed out after {int(eff_limit)}s",
+        ) from exc
+
+
 def _header_tenant(request: Request) -> str:
-    raw = request.headers.get("x-axpoint-tenant", "default").strip() or "default"
-    return validate_tenant_id(raw)
+    return verify_tenant_header(request)
 
 
 def _header_timezone(request: Request) -> str:
@@ -170,13 +228,7 @@ def _header_timezone(request: Request) -> str:
 
 def _header_enabled_pack(request: Request, body_enabled_pack: str | None = None) -> str | None:
     """Extract verified X-AxPoint-Enabled-Pack strictly from HTTP header (never body-forged)."""
-    hdr_val = request.headers.get("x-axpoint-enabled-pack", "").strip()
-    if not hdr_val:
-        return None
-    if body_enabled_pack is not None and body_enabled_pack.strip():
-        if body_enabled_pack.strip() != hdr_val:
-            return None
-    return hdr_val
+    return verify_enabled_pack(request, body_enabled_pack, required=False)
 
 
 @app.get("/health")
@@ -197,11 +249,17 @@ def health() -> dict[str, object]:
 @app.post("/parse", response_model=ParseResponse)
 async def parse_document(
     file: Annotated[UploadFile, File(...)],
+    parser_engine: Annotated[str | None, Form()] = None,
 ) -> ParseResponse:
     raw = await read_limited(file)
     if not raw:
         raise SidecarError(400, "INVALID_ARGUMENT", "Uploaded file is empty")
-    title, markdown, engine = parse_bytes_to_markdown(file.filename or "document.txt", raw)
+    title, markdown, engine = await _run_blocking(
+        parse_bytes_to_markdown,
+        file.filename or "document.txt",
+        raw,
+        parser_engine=parser_engine,
+    )
     return ParseResponse(title=title, markdown=markdown, engine=engine)
 
 
@@ -214,6 +272,7 @@ def _merge_parse_options(
     record_tag: str | None = None,
     split_by: str | None = None,
     parse_nested_json: str | None = None,
+    parser_engine: str | None = None,
 ) -> dict[str, str]:
     merged_opts: dict[str, str] = {}
     if options:
@@ -234,6 +293,7 @@ def _merge_parse_options(
         ("record_tag", record_tag),
         ("split_by", split_by),
         ("parse_nested_json", parse_nested_json),
+        ("parser_engine", parser_engine),
     ):
         if val is not None and val != "":
             merged_opts[key] = val
@@ -251,6 +311,7 @@ async def parse_unified_endpoint(
     record_tag: Annotated[str | None, Form()] = None,
     split_by: Annotated[str | None, Form()] = None,
     parse_nested_json: Annotated[str | None, Form()] = None,
+    parser_engine: Annotated[str | None, Form()] = None,
 ) -> UnifiedParseResponse:
     tenant_id = _header_tenant(request)
     tz = _header_timezone(request)
@@ -266,14 +327,33 @@ async def parse_unified_endpoint(
         record_tag=record_tag,
         split_by=split_by,
         parse_nested_json=parse_nested_json,
+        parser_engine=parser_engine,
     )
 
-    return parse_unified(
+    return await _run_blocking(
+        parse_unified,
         file.filename or "document.txt",
         raw,
         tenant_id=tenant_id,
         timezone=tz,
         options=merged_opts,
+    )
+
+
+@app.post("/parse/unified_by_path", response_model=UnifiedParseResponse)
+async def parse_unified_by_path_endpoint(
+    request: Request,
+    body: ParseByPathRequest,
+) -> UnifiedParseResponse:
+    tenant_id = _header_tenant(request)
+    tz = _header_timezone(request)
+    return await _run_blocking(
+        parse_unified_by_path,
+        body.relative_path,
+        body.filename,
+        tenant_id=tenant_id,
+        timezone=tz,
+        options=body.options,
     )
 
 
@@ -288,6 +368,7 @@ async def parse_preview_endpoint(
     record_tag: Annotated[str | None, Form()] = None,
     split_by: Annotated[str | None, Form()] = None,
     parse_nested_json: Annotated[str | None, Form()] = None,
+    parser_engine: Annotated[str | None, Form()] = None,
 ) -> UnifiedParseResponse:
     tenant_id = _header_tenant(request)
     tz = _header_timezone(request)
@@ -303,9 +384,11 @@ async def parse_preview_endpoint(
         record_tag=record_tag,
         split_by=split_by,
         parse_nested_json=parse_nested_json,
+        parser_engine=parser_engine,
     )
 
-    return parse_preview(
+    return await _run_blocking(
+        parse_preview,
         file.filename or "document.txt",
         raw,
         tenant_id=tenant_id,
@@ -314,16 +397,12 @@ async def parse_preview_endpoint(
     )
 
 
-@app.get("/connectors/types", response_model=list[ConnectorSpecModel])
-async def get_connector_types(request: Request) -> list[ConnectorSpecModel]:
-    _header_tenant(request)
-    return list_connector_specs()
-
-
-@app.post("/connectors/test", response_model=TestResult)
-async def post_connector_test(request: Request, req: ConnectorActionRequest) -> TestResult:
-    tenant_id = _header_tenant(request)
-    enabled_pack = _header_enabled_pack(request, req.enabled_pack)
+def _run_connector_test(
+    req: ConnectorActionRequest,
+    *,
+    tenant_id: str,
+    enabled_pack: str | None,
+) -> TestResult:
     t0 = time.perf_counter()
     conn = create_connector(
         req.connector_type,
@@ -341,12 +420,12 @@ async def post_connector_test(request: Request, req: ConnectorActionRequest) -> 
     return TestResult(ok=ok, message=msg, latency_ms=latency_ms)
 
 
-@app.post("/connectors/discover", response_model=list[DiscoveredObject])
-async def post_connector_discover(
-    request: Request, req: ConnectorActionRequest
+def _run_connector_discover(
+    req: ConnectorActionRequest,
+    *,
+    tenant_id: str,
+    enabled_pack: str | None,
 ) -> list[DiscoveredObject]:
-    tenant_id = _header_tenant(request)
-    enabled_pack = _header_enabled_pack(request, req.enabled_pack)
     conn = create_connector(
         req.connector_type,
         req.config,
@@ -361,11 +440,13 @@ async def post_connector_discover(
         conn.close()
 
 
-@app.post("/connectors/preview", response_model=PreviewResponse)
-async def post_connector_preview(request: Request, req: ConnectorPreviewRequest) -> PreviewResponse:
-    tenant_id = _header_tenant(request)
-    tz = _header_timezone(request)
-    enabled_pack = _header_enabled_pack(request, req.enabled_pack)
+def _run_connector_preview(
+    req: ConnectorPreviewRequest,
+    *,
+    tenant_id: str,
+    tz: str,
+    enabled_pack: str | None,
+) -> PreviewResponse:
     conn = create_connector(
         req.connector_type,
         req.config,
@@ -381,16 +462,69 @@ async def post_connector_preview(request: Request, req: ConnectorPreviewRequest)
     return arrow_table_to_preview(arrow_tbl, limit=req.limit, timezone_str=tz)
 
 
+@app.get("/connectors/types", response_model=list[ConnectorSpecModel])
+async def get_connector_types(request: Request) -> list[ConnectorSpecModel]:
+    _header_tenant(request)
+    return list_connector_specs()
+
+
+@app.post("/connectors/test", response_model=TestResult)
+async def post_connector_test(request: Request, req: ConnectorActionRequest) -> TestResult:
+    tenant_id = _header_tenant(request)
+    enabled_pack = _header_enabled_pack(request, req.enabled_pack)
+    return await _run_blocking(
+        _run_connector_test,
+        req,
+        tenant_id=tenant_id,
+        enabled_pack=enabled_pack,
+    )
+
+
+@app.post("/connectors/discover", response_model=list[DiscoveredObject])
+async def post_connector_discover(
+    request: Request, req: ConnectorActionRequest
+) -> list[DiscoveredObject]:
+    tenant_id = _header_tenant(request)
+    enabled_pack = _header_enabled_pack(request, req.enabled_pack)
+    return await _run_blocking(
+        _run_connector_discover,
+        req,
+        tenant_id=tenant_id,
+        enabled_pack=enabled_pack,
+    )
+
+
+@app.post("/connectors/preview", response_model=PreviewResponse)
+async def post_connector_preview(request: Request, req: ConnectorPreviewRequest) -> PreviewResponse:
+    tenant_id = _header_tenant(request)
+    tz = _header_timezone(request)
+    enabled_pack = _header_enabled_pack(request, req.enabled_pack)
+    return await _run_blocking(
+        _run_connector_preview,
+        req,
+        tenant_id=tenant_id,
+        tz=tz,
+        enabled_pack=enabled_pack,
+    )
+
+
 @app.post(
     "/connectors/sync",
     response_model=SyncResult,
     response_model_by_alias=True,
 )
 async def post_connector_sync(request: Request, req: SyncRequest) -> SyncResult:
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     tz = _header_timezone(request)
     enabled_pack = _header_enabled_pack(request, req.enabled_pack)
-    eff_req = req.model_copy(update={"enabled_pack": enabled_pack})
-    return sync_dataset(eff_req, timezone_str=tz, raise_on_quality_block=True)
+    eff_req = req.model_copy(update={"tenant_id": eff_tenant, "enabled_pack": enabled_pack})
+    return await _run_blocking(
+        sync_dataset,
+        eff_req,
+        timezone_str=tz,
+        raise_on_quality_block=True,
+        timeout_s=max(get_parse_timeout_s(), 1800),
+    )
 
 
 @app.post(
@@ -399,8 +533,15 @@ async def post_connector_sync(request: Request, req: SyncRequest) -> SyncResult:
     response_model_by_alias=True,
 )
 async def post_lake_commit_staging(request: Request, req: CommitStagingRequest) -> list[SyncResult]:
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     tz = _header_timezone(request)
-    return commit_staging(req, timezone_str=tz)
+    eff_req = req.model_copy(update={"tenant_id": eff_tenant})
+    return await _run_blocking(
+        commit_staging,
+        eff_req,
+        timezone_str=tz,
+        timeout_s=max(get_parse_timeout_s(), 1800),
+    )
 
 
 @app.post(
@@ -409,24 +550,44 @@ async def post_lake_commit_staging(request: Request, req: CommitStagingRequest) 
     response_model_by_alias=True,
 )
 async def post_lake_materialize(request: Request, req: MaterializeRequest) -> SyncResult:
-    raw_hdr_tenant = request.headers.get("x-axpoint-tenant", "").strip()
-    body_tenant = validate_tenant_id(req.tenant_id)
-    if raw_hdr_tenant:
-        hdr_tenant = validate_tenant_id(raw_hdr_tenant)
-        if hdr_tenant != body_tenant:
-            raise SidecarError(
-                403,
-                "PERMISSION_DENIED",
-                "x-axpoint-tenant header does not match request tenant_id",
-            )
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     tz = _header_timezone(request)
-    return materialize_derived_view(req, timezone_str=tz)
+    eff_req = req.model_copy(update={"tenant_id": eff_tenant})
+    return await _run_blocking(materialize_derived_view, eff_req, timezone_str=tz)
+
+
+@app.get("/reference/catalog", response_model=list[ReferenceDatasetSpec])
+async def get_reference_catalog() -> list[ReferenceDatasetSpec]:
+    return list_reference_catalog()
+
+
+@app.post(
+    "/reference/install",
+    response_model=SyncResult,
+    response_model_by_alias=True,
+)
+async def post_reference_install(request: Request, req: InstallReferenceRequest) -> SyncResult:
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
+    tz = _header_timezone(request)
+    eff_req = req.model_copy(update={"tenant_id": eff_tenant})
+    return await _run_blocking(install_reference_dataset, eff_req, timezone_str=tz)
 
 
 @app.post("/lake/preview", response_model=PreviewResponse)
 async def post_lake_preview(request: Request, req: LakePreviewRequest) -> PreviewResponse:
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     tz = _header_timezone(request)
-    return preview_lake(req, timezone_str=tz)
+    eff_req = req.model_copy(update={"tenant_id": eff_tenant})
+    return await _run_blocking(preview_lake, eff_req, timezone_str=tz)
+
+
+@app.post("/lake/decompose_preview", response_model=DecomposePreviewResponse)
+async def post_lake_decompose_preview(
+    request: Request, req: DecomposePreviewRequest
+) -> DecomposePreviewResponse:
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
+    eff_req = req.model_copy(update={"tenant_id": eff_tenant})
+    return await _run_blocking(preview_wide_table_decomposition, eff_req)
 
 
 @app.get("/lake/snapshots", response_model=list[LakeSnapshotInfo])
@@ -435,22 +596,23 @@ async def get_lake_snapshots(
     lake_table: Annotated[str, Query()],
     tenant_id: Annotated[str | None, Query()] = None,
 ) -> list[LakeSnapshotInfo]:
-    eff_tenant = validate_tenant_id(tenant_id) if tenant_id else _header_tenant(request)
-    return list_snapshots(eff_tenant, lake_table)
+    eff_tenant = verify_tenant_header(request, tenant_id)
+    return await _run_blocking(list_snapshots, eff_tenant, lake_table)
 
 
 @app.post("/lake/maintenance", response_model=LakeMaintenanceResult)
 async def post_lake_maintenance(
     request: Request, req: LakeMaintenanceRequest
 ) -> LakeMaintenanceResult:
-    _header_tenant(request)
-    return run_maintenance(req)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
+    eff_req = req.model_copy(update={"tenant_id": eff_tenant})
+    return await _run_blocking(run_maintenance, eff_req)
 
 
 @app.post("/lake/drop_table")
 async def post_lake_drop_table(request: Request, req: DropLakeTableRequest) -> dict[str, bool]:
-    _header_tenant(request)
-    dropped = drop_lake_table(req.tenant_id, req.lake_table)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
+    dropped = await _run_blocking(drop_lake_table, eff_tenant, req.lake_table)
     return {"dropped": dropped}
 
 
@@ -460,8 +622,8 @@ async def delete_lake_drop_table(
     lake_table: Annotated[str, Query()],
     tenant_id: Annotated[str | None, Query()] = None,
 ) -> dict[str, bool]:
-    eff_tenant = validate_tenant_id(tenant_id) if tenant_id else _header_tenant(request)
-    dropped = drop_lake_table(eff_tenant, lake_table)
+    eff_tenant = verify_tenant_header(request, tenant_id)
+    dropped = await _run_blocking(drop_lake_table, eff_tenant, lake_table)
     return {"dropped": dropped}
 
 
@@ -471,15 +633,15 @@ async def delete_lake_table_by_path(
     lake_table: str,
     tenant_id: Annotated[str | None, Query()] = None,
 ) -> dict[str, bool]:
-    eff_tenant = validate_tenant_id(tenant_id) if tenant_id else _header_tenant(request)
-    dropped = drop_lake_table(eff_tenant, lake_table)
+    eff_tenant = verify_tenant_header(request, tenant_id)
+    dropped = await _run_blocking(drop_lake_table, eff_tenant, lake_table)
     return {"dropped": dropped}
 
 
 @app.post("/render/chart")
 async def post_render_chart(request: Request, req: RenderChartRequest) -> Response:
     _header_tenant(request)
-    img_bytes, mime = await asyncio.to_thread(render_chart_bytes, req)
+    img_bytes, mime = await _run_blocking(render_chart_bytes, req)
     return Response(content=img_bytes, media_type=mime)
 
 
@@ -490,42 +652,22 @@ async def post_export_document(
     req: SidecarExportRequest,
 ) -> SidecarExportResponse:
     fmt = normalize_export_format(export_format)
-    raw_hdr_tenant = request.headers.get("x-axpoint-tenant", "").strip()
-    body_tenant = validate_tenant_id(req.tenant_id)
-    if raw_hdr_tenant:
-        hdr_tenant = validate_tenant_id(raw_hdr_tenant)
-        if hdr_tenant != body_tenant:
-            raise SidecarError(
-                403,
-                "PERMISSION_DENIED",
-                "x-axpoint-tenant header does not match request tenant_id",
-            )
-    return await asyncio.to_thread(export_document, fmt, req)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
+    eff_req = req.model_copy(update={"tenant_id": eff_tenant})
+    return await _run_blocking(export_document, fmt, eff_req)
 
 
 @app.post("/pii/analyze", response_model=PiiAnalyzeResponse)
 async def post_pii_analyze(request: Request, req: PiiAnalyzeRequest) -> PiiAnalyzeResponse:
     _header_tenant(request)
-    return await asyncio.to_thread(analyze_texts, req)
+    return await _run_blocking(analyze_texts, req)
 
 
 @app.post("/pii/anonymize", response_model=PiiAnonymizeResponse)
 async def post_pii_anonymize(request: Request, req: PiiAnonymizeRequest) -> PiiAnonymizeResponse:
-    raw_hdr_tenant = request.headers.get("x-axpoint-tenant", "").strip()
-    if raw_hdr_tenant:
-        hdr_tenant = validate_tenant_id(raw_hdr_tenant)
-        if "tenant_id" in req.model_fields_set:
-            body_tenant = validate_tenant_id(req.tenant_id)
-            if hdr_tenant != body_tenant:
-                raise SidecarError(
-                    403,
-                    "PERMISSION_DENIED",
-                    "x-axpoint-tenant header does not match request tenant_id",
-                )
-        eff_tenant = hdr_tenant
-    else:
-        eff_tenant = validate_tenant_id(req.tenant_id)
-    return await asyncio.to_thread(anonymize_texts, req, eff_tenant)
+    declared = req.tenant_id if "tenant_id" in req.model_fields_set else None
+    eff_tenant = verify_tenant_header(request, declared)
+    return await _run_blocking(anonymize_texts, req, eff_tenant)
 
 
 @app.post(
@@ -536,33 +678,17 @@ async def post_pii_anonymize(request: Request, req: PiiAnonymizeRequest) -> PiiA
 async def post_scoring_evaluate(
     request: Request, req: SidecarScoreEvaluateRequest
 ) -> SidecarScoreEvaluateResponse:
-    raw_hdr_tenant = request.headers.get("x-axpoint-tenant", "").strip()
-    body_tenant = validate_tenant_id(req.tenant_id)
-    if raw_hdr_tenant:
-        hdr_tenant = validate_tenant_id(raw_hdr_tenant)
-        if hdr_tenant != body_tenant:
-            raise SidecarError(
-                403,
-                "PERMISSION_DENIED",
-                "x-axpoint-tenant header does not match request tenant_id",
-            )
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
+    eff_req = req.model_copy(update={"tenant_id": eff_tenant})
     tz = _header_timezone(request)
-    return await asyncio.to_thread(evaluate_tabular_score, req, timezone_str=tz)
+    return await _run_blocking(evaluate_tabular_score, eff_req, timezone_str=tz)
 
 
 @app.post("/scoring/train", response_model=SidecarScoreTrainResponse)
 async def post_scoring_train(
     request: Request, req: SidecarScoreTrainRequest
 ) -> SidecarScoreTrainResponse:
-    raw_hdr_tenant = request.headers.get("x-axpoint-tenant", "").strip()
-    body_tenant = validate_tenant_id(req.tenant_id)
-    if raw_hdr_tenant:
-        hdr_tenant = validate_tenant_id(raw_hdr_tenant)
-        if hdr_tenant != body_tenant:
-            raise SidecarError(
-                403,
-                "PERMISSION_DENIED",
-                "x-axpoint-tenant header does not match request tenant_id",
-            )
-    return await asyncio.to_thread(train_purged_ranker, req)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
+    eff_req = req.model_copy(update={"tenant_id": eff_tenant})
+    return await _run_blocking(train_purged_ranker, eff_req)
 

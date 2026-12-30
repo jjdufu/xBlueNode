@@ -212,6 +212,12 @@ export function DeptTree({ departments, onReload }: DeptTreeProps) {
             {hasChildren ? (
               <button
                 type="button"
+                aria-label={
+                  isCollapsed
+                    ? tx(`展开 ${node.record.name}`, `Expand ${node.record.name}`)
+                    : tx(`收起 ${node.record.name}`, `Collapse ${node.record.name}`)
+                }
+                aria-expanded={!isCollapsed}
                 onClick={() =>
                   setCollapsed((prev) => {
                     const next = new Set(prev);
@@ -269,6 +275,7 @@ export function DeptTree({ departments, onReload }: DeptTreeProps) {
                   variant="ghost"
                   size="sm"
                   type="button"
+                  aria-label={tx(`删除部门 ${node.record.name}`, `Delete ${node.record.name}`)}
                   onClick={() => void handleDelete(node.record)}
                   data-testid={`delete-dept-${node.record.dept_id}`}
                 >

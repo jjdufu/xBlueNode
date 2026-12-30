@@ -546,7 +546,8 @@ export function RuleEditor({
                               type="button"
                               variant="ghost"
                               size="sm"
-                              className="text-red-600 dark:text-red-400"
+                              aria-label={tx("删除告警规则", "Delete rule")}
+                              className="text-[var(--status-err-fg)]"
                               data-testid={`delete-rule-btn-${rule.id}`}
                               onClick={() => {
                                 void onDeleteRule(rule.id);
@@ -680,7 +681,7 @@ export function RuleEditor({
                 </div>
 
                 {scopeKind === "METRIC" && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[11px] text-muted-foreground mb-1">
                         {tx("节点类型", "Node Type")}
@@ -691,7 +692,7 @@ export function RuleEditor({
                         value={targetTypeName}
                         disabled={!canEdit}
                         onChange={(e) => setTargetTypeName(e.target.value)}
-                        placeholder="Warehouse"
+                        placeholder="HighRiskVehicle"
                         className="h-8 text-xs font-mono-tech"
                       />
                       <datalist id="axalerts-rule-type-names">
@@ -710,12 +711,12 @@ export function RuleEditor({
                         value={targetMetric}
                         disabled={!canEdit}
                         onChange={(e) => setTargetMetric(e.target.value)}
-                        placeholder="inventory"
+                        placeholder="risk_score"
                         className="h-8 text-xs font-mono-tech"
                       />
                     </div>
 
-                    <div>
+                    <div className="sm:col-span-2">
                       <label className="block text-[11px] text-muted-foreground mb-1">
                         {tx("节点过滤条件", "Node Filter")}
                       </label>

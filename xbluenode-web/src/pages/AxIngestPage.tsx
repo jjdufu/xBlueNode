@@ -120,12 +120,24 @@ export function AxIngestPage({
     useState<DocumentSummary | null>(null);
   const [deletingDoc, setDeletingDoc] = useState(false);
 
+  const docsReqIdRef = useRef(0);
+  const inspectReqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadDocuments = useCallback(
     async (
       targetPage: number,
       qValue: string,
       cursorMap?: Record<number, string | undefined>
     ) => {
+      const reqId = ++docsReqIdRef.current;
       setDocsLoading(true);
       try {
         const effectiveCursors = cursorMap ?? cursorsByPage;
@@ -136,6 +148,7 @@ export function AxIngestPage({
           limit: PAGE_SIZE,
           cursor,
         });
+        if (!mountedRef.current || reqId !== docsReqIdRef.current) return;
         const items = Array.isArray(res?.items) ? res.items : [];
         const total =
           typeof res?.total === "number" ? res.total : items.length;
@@ -148,14 +161,22 @@ export function AxIngestPage({
             [targetPage + 1]: res.next_cursor ?? undefined,
           }));
         }
-      } catch {
+      } catch (err) {
+        if (!mountedRef.current || reqId !== docsReqIdRef.current) return;
         setDocs([]);
         setDocTotal(0);
+        setError(
+          err instanceof Error
+            ? err.message
+            : tx("加载文档列表失败", "Failed to load documents")
+        );
       } finally {
-        setDocsLoading(false);
+        if (mountedRef.current && reqId === docsReqIdRef.current) {
+          setDocsLoading(false);
+        }
       }
     },
-    [cursorsByPage]
+    [cursorsByPage, tx]
   );
 
   useEffect(() => {
@@ -174,6 +195,7 @@ export function AxIngestPage({
 
   const openInspectDrawer = useCallback(
     async (doc: DocumentSummary, initialTab: InspectorTab = "chunks") => {
+      const reqId = ++inspectReqIdRef.current;
       setInspectDoc(doc);
       setInspectTab(initialTab);
       setInspectLoading(true);
@@ -186,6 +208,7 @@ export function AxIngestPage({
           api.listDocumentChunks(doc.id).catch(() => null),
           api.topology().catch(() => null),
         ]);
+        if (!mountedRef.current || reqId !== inspectReqIdRef.current) return;
 
         const rawChunks = Array.isArray(chunksRes?.items) ? chunksRes.items : [];
         if (rawChunks.length > 0) {
@@ -205,6 +228,7 @@ export function AxIngestPage({
           const queryRes = await api
             .chatQuery({ query: doc.title, mode: "DOC", top_k: 16 })
             .catch(() => null);
+          if (!mountedRef.current || reqId !== inspectReqIdRef.current) return;
           const allHits = Array.isArray(queryRes?.hits) ? queryRes.hits : [];
           const matchedHits = allHits.filter(
             (h) => h.doc_id === doc.id || h.doc_title === doc.title
@@ -240,7 +264,9 @@ export function AxIngestPage({
           }
         }
       } finally {
-        setInspectLoading(false);
+        if (mountedRef.current && reqId === inspectReqIdRef.current) {
+          setInspectLoading(false);
+        }
       }
     },
     []
@@ -410,6 +436,7 @@ export function AxIngestPage({
           <button
             type="button"
             onClick={() => setResult(null)}
+            aria-label={tx("关闭结果提示", "Dismiss result")}
             className="text-muted-foreground hover:text-foreground cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
@@ -548,9 +575,16 @@ export function AxIngestPage({
                   return (
                     <tr
                       key={doc.id}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void openInspectDrawer(doc, "chunks");
+                        }
+                      }}
                       onClick={() => void openInspectDrawer(doc, "chunks")}
                       data-testid={`ingest-doc-row-${doc.id}`}
-                      className={`cursor-pointer transition-colors ${
+                      className={`cursor-pointer focus-visible:outline-none focus-visible:bg-row-hover transition-colors ${
                         activeInspect
                           ? "bg-xblue-soft/55"
                           : "hover:bg-row-hover"
@@ -564,7 +598,6 @@ export function AxIngestPage({
                             void openInspectDrawer(doc, "chunks");
                           }}
                           className="font-medium text-foreground hover:text-xblue hover:underline truncate block max-w-full text-left cursor-pointer"
-                          title={doc.title}
                         >
                           {doc.title}
                         </button>
@@ -598,10 +631,7 @@ export function AxIngestPage({
                                 </span>
                               </span>
                             ) : (
-                              <span
-                                className="font-mono-tech text-muted-foreground truncate"
-                                title={doc.source_name}
-                              >
+                              <span className="font-mono-tech text-muted-foreground truncate">
                                 {doc.source_name}
                               </span>
                             )}
@@ -611,9 +641,8 @@ export function AxIngestPage({
                                 e.stopPropagation();
                                 handleCopySource(doc.id, doc.source_name);
                               }}
-                              title={tx("复制来源名称", "Copy source name")}
                               aria-label={tx("复制来源名称", "Copy source name")}
-                              className="opacity-0 group-hover:opacity-100 rounded-md p-0.5 text-muted-foreground hover:text-foreground hover:bg-hover-bg transition-opacity shrink-0 cursor-pointer"
+                              className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 rounded-md p-0.5 text-muted-foreground hover:text-foreground hover:bg-hover-bg transition-opacity shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45"
                             >
                               {copiedId === doc.id ? (
                                 <Check className="h-3 w-3 text-emerald-600" />
@@ -683,8 +712,7 @@ export function AxIngestPage({
                               setPendingDeleteDoc(doc);
                             }}
                             aria-label={tx("删除", "Delete")}
-                            title={tx("删除", "Delete")}
-                            className="text-muted-foreground hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10"
+                            className="text-muted-foreground hover:text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
                             data-testid={`ingest-doc-delete-${doc.id}`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />

@@ -7,8 +7,10 @@ mod axflow;
 mod axflow_rules;
 mod axguard;
 mod axhub;
+mod axhub_uploads;
 mod axops;
 pub(crate) mod axsim;
+mod data_api;
 pub(crate) mod documents;
 mod mcp;
 pub(crate) mod published;
@@ -34,6 +36,7 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .merge(documents::router())
         .merge(axhub::router())
         .merge(analytics::router())
+        .merge(data_api::router())
         .merge(xblue::router())
         .merge(axflow::router())
         .merge(axagent::router())
@@ -43,5 +46,11 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .merge(xblueview::router())
         .merge(axops::router())
         .fallback(|| async { HttpError(AppError::NotFound("ROUTE_NOT_FOUND")) });
-    Router::new().nest("/api", api).with_state(state)
+    Router::new()
+        .route(
+            "/.well-known/oauth-authorization-server",
+            axum::routing::get(mcp::oauth_metadata_handler),
+        )
+        .nest("/api", api)
+        .with_state(state)
 }

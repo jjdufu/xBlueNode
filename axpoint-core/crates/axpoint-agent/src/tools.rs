@@ -22,7 +22,8 @@ use axpoint_domain::ports::{
     RulesRepository, SimExecutionPort, StudioRepository,
 };
 use axpoint_domain::rules::AlertListQuery;
-use axpoint_domain::studio::PropertyKind;
+use axpoint_domain::studio::{InvokeObjectActionRequest, PropertyKind};
+use axpoint_llm::LlmRouter;
 use axpoint_security::AuthPrincipal;
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
@@ -62,7 +63,12 @@ pub fn is_known_builtin_tool(name: &str) -> bool {
     ALL_BUILTIN_TOOL_NAMES.contains(&name)
         || matches!(
             name,
-            "ask_analytics" | "query_sql" | "query_objects" | "node_metric_series" | "start_flow"
+            "ask_analytics"
+                | "query_sql"
+                | "query_objects"
+                | "node_metric_series"
+                | "start_flow"
+                | "invoke_object_action"
         )
 }
 
@@ -74,7 +80,7 @@ pub fn required_builtin_permission(name: &str) -> Option<Permission> {
         | "query_metric" | "query_objects" | "get_node" | "search_nodes" | "graph_neighbors"
         | "node_timeseries" | "node_metric_series" | "list_alerts" => Some(Permission::DataRead),
         "ack_alert" => Some(Permission::AlertAck),
-        "trigger_flow" | "start_flow" => Some(Permission::FlowRun),
+        "trigger_flow" | "start_flow" | "invoke_object_action" => Some(Permission::FlowRun),
         "write_node_metric" => Some(Permission::DataSync),
         "run_simulation" => Some(Permission::SimRun),
         _ => None,
@@ -187,6 +193,7 @@ pub struct BuiltinToolRegistry<R> {
     store: Arc<R>,
     capability: Arc<dyn AgentCapabilityPort>,
     sim_port: Option<Arc<dyn SimExecutionPort>>,
+    rerank_router: Option<Arc<LlmRouter>>,
 }
 
 impl<R> BuiltinToolRegistry<R> {
@@ -203,7 +210,16 @@ impl<R> BuiltinToolRegistry<R> {
             store,
             capability,
             sim_port,
+            rerank_router: None,
         }
+    }
+
+    /// Attaches an [`LlmRouter`] used to apply `Purpose::Rerank` cross-encoder passage refinement
+    /// after hybrid `search_knowledge` recall (`04-STEP44` §44.0).
+    #[must_use]
+    pub fn with_rerank_router(mut self, router: Arc<LlmRouter>) -> Self {
+        self.rerank_router = Some(router);
+        self
     }
 
     /// Returns `true` if `sim_port` is registered (`Step 10+`).
@@ -291,6 +307,10 @@ where
                 self.exec_write_node_metric(principal, args, idempotency_prefix)
                     .await
             }
+            "invoke_object_action" => {
+                self.exec_invoke_object_action(principal, args, idempotency_prefix)
+                    .await
+            }
             "run_simulation" => self.exec_run_simulation(principal, args).await,
             _ => Err(AppError::bad(
                 "INVALID_ARGUMENT",
@@ -333,10 +353,27 @@ where
             .get("doc_title_prefix")
             .and_then(serde_json::Value::as_str)
             .or(scope.doc_title_prefix.as_deref());
-        let hits = self
+        let fetch_k = if self.rerank_router.is_some() {
+            top_k.max(crate::rag::DEFAULT_RERANK_CANDIDATE_POOL)
+        } else {
+            top_k
+        };
+        let mut hits = self
             .capability
-            .search_knowledge(&principal.tenant_id, query, top_k, prefix)
+            .search_knowledge(&principal.tenant_id, query, fetch_k, prefix)
             .await?;
+        if let Some(ref router) = self.rerank_router {
+            let caller = (!principal.user_id.is_nil()).then_some(principal.user_id);
+            hits = crate::rag::rerank_fused_hits(
+                router,
+                &principal.tenant_id,
+                caller,
+                query,
+                hits,
+                top_k,
+            )
+            .await;
+        }
         Ok(serde_json::json!({ "hits": hits, "count": hits.len() }))
     }
 
@@ -704,6 +741,29 @@ where
             )
         };
 
+        let expected_ver = args
+            .get("expected_version")
+            .or_else(|| args.get("expected_row_version"))
+            .and_then(serde_json::Value::as_i64);
+        if expected_ver.is_some() {
+            let tk = match (&node_ref, node_id) {
+                (Some(nr), _) => Some((nr.type_name.as_str(), nr.node_key.as_str())),
+                (None, _) => None,
+            };
+            let _checked = crate::rag::verify_pre_write_node_freshness(
+                self.store.as_ref(),
+                crate::rag::PreWriteCheckInput {
+                    tenant_id: &principal.tenant_id,
+                    node_id,
+                    type_and_key: tk,
+                    action_name: None,
+                    explicit_expected_version: expected_ver,
+                    session_snapshots: None,
+                },
+            )
+            .await?;
+        }
+
         let write_res = self
             .store
             .write_metrics(
@@ -768,6 +828,66 @@ where
             .await?;
         serde_json::to_value(out)
             .map_err(|err| AppError::Config(format!("serialize SimRunToolOutput: {err}")))
+    }
+
+    async fn exec_invoke_object_action(
+        &self,
+        principal: &AuthPrincipal,
+        args: &serde_json::Value,
+        idempotency_prefix: &str,
+    ) -> Result<serde_json::Value, AppError> {
+        principal.enforce_no_prod_mutation()?;
+        let type_name = req_str(args, "type_name")?;
+        let node_key = req_str(args, "node_key")?;
+        let action_name = req_str(args, "action_name")?;
+        let expected_version = args
+            .get("expected_version")
+            .or_else(|| args.get("expected_row_version"))
+            .and_then(serde_json::Value::as_i64);
+        let dry_run = args
+            .get("dry_run")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let inputs = args
+            .get("inputs")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let idem = opt_str(args, "idempotency_key").map_or_else(
+            || format!("agent:{idempotency_prefix}:{type_name}:{node_key}:{action_name}"),
+            String::from,
+        );
+
+        let live_checked = crate::rag::verify_pre_write_node_freshness(
+            self.store.as_ref(),
+            crate::rag::PreWriteCheckInput {
+                tenant_id: &principal.tenant_id,
+                node_id: None,
+                type_and_key: Some((type_name, node_key)),
+                action_name: Some(action_name),
+                explicit_expected_version: expected_version,
+                session_snapshots: None,
+            },
+        )
+        .await?;
+        let locked_version = expected_version.or_else(|| live_checked.map(|n| n.row_version));
+
+        let resp = self
+            .capability
+            .invoke_published_object_action(
+                &to_analytics_principal(principal),
+                type_name,
+                node_key,
+                action_name,
+                InvokeObjectActionRequest {
+                    inputs,
+                    idempotency_key: idem,
+                    expected_version: locked_version,
+                    dry_run,
+                },
+            )
+            .await?;
+        serde_json::to_value(resp)
+            .map_err(|err| AppError::Config(format!("serialize InvokeObjectActionResponse: {err}")))
     }
 }
 
@@ -1014,7 +1134,25 @@ fn builtin_action_tool_def(name: &str) -> Option<ModelToolDef> {
                     "node_key": { "type": "string" },
                     "metric": { "type": "string", "minLength": 1 },
                     "value": { "type": "number" },
-                    "ts": { "type": "string", "format": "date-time" }
+                    "ts": { "type": "string", "format": "date-time" },
+                    "expected_version": { "type": "integer" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        "invoke_object_action" => (
+            "执行已发布领域对象上的 ActionSpec 业务动作（自动重读校验 row_version 与状态机）",
+            serde_json::json!({
+                "type": "object",
+                "required": ["type_name", "node_key", "action_name"],
+                "properties": {
+                    "type_name": { "type": "string", "minLength": 1 },
+                    "node_key": { "type": "string", "minLength": 1 },
+                    "action_name": { "type": "string", "minLength": 1 },
+                    "inputs": { "type": "object" },
+                    "expected_version": { "type": "integer" },
+                    "idempotency_key": { "type": "string" },
+                    "dry_run": { "type": "boolean" }
                 },
                 "additionalProperties": false
             }),

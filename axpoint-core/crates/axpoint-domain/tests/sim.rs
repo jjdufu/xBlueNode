@@ -634,6 +634,7 @@ fn sim_uncertainty_reproducible_and_percentile_ordered() -> Result<(), AppError>
             samples: 100,
             coefficient_cv: 0.25,
             seed: 42,
+            ..UncertaintyConfig::default()
         }),
         ..SimParams::default()
     };
@@ -837,6 +838,7 @@ fn bench_sim_50k_nodes_200k_links_100_cycles() -> Result<(), AppError> {
             samples: 200,
             coefficient_cv: 0.2,
             seed: 42,
+            ..UncertaintyConfig::default()
         }),
         ..SimParams::default()
     };

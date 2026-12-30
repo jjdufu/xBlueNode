@@ -41,18 +41,36 @@ use crate::tools::{
 };
 use crate::{EMBED_BATCH_CHUNK_SIZE, EmbeddingConfig, LlmConfig};
 
+#[path = "rerank.rs"]
+mod rerank;
+pub use rerank::RerankPassageScore;
+
 /// Previews outbound LLM PII placeholder redaction (`⟨PHONE_1⟩`, etc.) and inbound raw/masked
 /// restoration for `POST /api/axguard/debug/llm-egress-preview` (`11-STEP13` §13.8.3, §13.10).
+///
+/// # Errors
+/// Returns [`AppError::Config`] if `AXPOINT_MASK_KEYS` is invalid or missing in `production`.
+pub fn preview_egress_filter(
+    text: &str,
+    tenant_id: &str,
+) -> Result<LlmEgressPreviewResponse, AppError> {
+    let ring = MaskKeyRing::from_env()?;
+    Ok(preview_egress_filter_with_key(text, tenant_id, &ring))
+}
+
+/// Previews outbound LLM PII placeholder redaction using an explicit [`MaskKeyRing`].
 #[must_use]
-pub fn preview_egress_filter(text: &str, tenant_id: &str) -> LlmEgressPreviewResponse {
-    let key = resolve_tenant_mask_key(tenant_id);
+pub fn preview_egress_filter_with_key(
+    text: &str,
+    tenant_id: &str,
+    mask_keys: &MaskKeyRing,
+) -> LlmEgressPreviewResponse {
+    let key = mask_keys.tenant_key(tenant_id);
     preview_llm_egress(text, &key)
 }
 
-pub(crate) fn resolve_tenant_mask_key(tenant_id: &str) -> [u8; 32] {
-    MaskKeyRing::from_env()
-        .unwrap_or_else(|_| MaskKeyRing::dev_default())
-        .tenant_key(tenant_id)
+pub(crate) fn resolve_tenant_mask_key(tenant_id: &str) -> Result<[u8; 32], AppError> {
+    Ok(MaskKeyRing::from_env()?.tenant_key(tenant_id))
 }
 
 fn redact_json_strings(val: &mut serde_json::Value, session: &mut EgressSession) {
@@ -447,6 +465,7 @@ pub struct LlmRouter {
     store: Option<Arc<dyn LlmProviderStore>>,
     secret_resolver: Option<Arc<dyn ProviderSecretResolver>>,
     url_guard: Option<Arc<dyn OutboundUrlGuardPort>>,
+    mask_keys: Option<Arc<MaskKeyRing>>,
     default_llm: LlmConfig,
     default_embed: Option<EmbeddingConfig>,
     http: Client,
@@ -486,6 +505,7 @@ impl LlmRouter {
             store: None,
             secret_resolver: None,
             url_guard: None,
+            mask_keys: None,
             default_llm,
             default_embed: None,
             http: Client::new(),
@@ -553,6 +573,21 @@ impl LlmRouter {
     pub fn with_clock(mut self, clock: Arc<dyn RouterClock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Injects the startup [`MaskKeyRing`] for per-tenant HMAC egress restoration.
+    #[must_use]
+    pub fn with_mask_keys(mut self, mask_keys: Arc<MaskKeyRing>) -> Self {
+        self.mask_keys = Some(mask_keys);
+        self
+    }
+
+    fn resolve_tenant_mask_key(&self, tenant_id: &str) -> Result<[u8; 32], AppError> {
+        if let Some(ref ring) = self.mask_keys {
+            Ok(ring.tenant_key(tenant_id))
+        } else {
+            Ok(MaskKeyRing::from_env()?.tenant_key(tenant_id))
+        }
     }
 
     /// Configures circuit-breaker consecutive failure threshold and open cooldown duration.
@@ -1307,13 +1342,16 @@ impl LlmRouter {
             .await
             .map_err(ProviderCallFailure::non_breaker)?;
 
+        let tenant_key = self
+            .resolve_tenant_mask_key(tenant_id)
+            .map_err(ProviderCallFailure::non_breaker)?;
         let endpoint = ProviderHttpEndpoint {
             url,
             api_key,
             timeout_dur: Duration::from_secs(
                 u64::try_from(provider.timeout_s.max(1)).unwrap_or(60),
             ),
-            tenant_key: resolve_tenant_mask_key(tenant_id),
+            tenant_key,
             provider,
         };
 
@@ -1554,7 +1592,7 @@ impl LlmRouter {
             None => req.messages.clone(),
         };
         let (redacted, egress_session) = redact_messages_for_egress(&prepared_msgs);
-        let tenant_key = resolve_tenant_mask_key(tenant_id);
+        let tenant_key = self.resolve_tenant_mask_key(tenant_id)?;
         let stream_tx = if has_schema { None } else { token_tx.clone() };
         let (eff_tx, stream_join) = wrap_egress_stream_tx(
             stream_tx,
@@ -2570,7 +2608,7 @@ mod tests {
         }
 
         let preview =
-            preview_egress_filter("手机号 13812345678 身份证 110101199003077516", "t_router");
+            preview_egress_filter("手机号 13812345678 身份证 110101199003077516", "t_router")?;
         assert!(preview.outbound.contains("⟨PHONE_1⟩"));
         assert!(preview.outbound.contains("⟨ID_CARD_1⟩"));
         assert!(preview.masked.contains("138****5678"));

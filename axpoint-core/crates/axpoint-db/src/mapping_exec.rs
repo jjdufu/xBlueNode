@@ -10,7 +10,7 @@ use axpoint_domain::expr::{
     BinaryOp, EvalEnv, Expr, ExprValue, UnaryOp, collect_references, eval as eval_expr,
     parse as parse_expr,
 };
-use axpoint_domain::geo_ops::{GeoShapeDto, validate_geo_shape};
+use axpoint_domain::geo_ops::{GeoShapeDto, geo_to_h3_i64, validate_geo_shape};
 use axpoint_domain::graph::GeoPoint;
 use axpoint_domain::platform::{NewJob, NewOutboxEvent};
 use axpoint_domain::ports::LakeInternalQueryPort;
@@ -62,6 +62,7 @@ struct RunCounters {
     links_upserted: i64,
     points_written: i64,
     rows_rejected: i64,
+    skipped_lower_authority_fields: i64,
     reject_samples: Vec<MappingRejectSample>,
 }
 
@@ -532,14 +533,9 @@ async fn commit_chunk_tx(
     let mut upserted_ids = Vec::new();
     if !batch.upserts_by_key.is_empty() {
         let batch_rows: Vec<CoercedRow> = batch.upserts_by_key.into_values().collect();
-        let (key_to_id, metric_dirty_ids, pts_cnt, m_names) = upsert_mapped_nodes_tx(
-            &mut tx,
-            ctx,
-            &target_nt.name,
-            &batch_rows,
-            &batch.metric_samples,
-        )
-        .await?;
+        let (key_to_id, metric_dirty_ids, pts_cnt, m_names, skipped_auth_cnt) =
+            upsert_mapped_nodes_tx(&mut tx, ctx, target_nt, &batch_rows, &batch.metric_samples)
+                .await?;
 
         upserted_ids.extend(key_to_id.values().copied());
         dirty_agg_nodes.extend(metric_dirty_ids);
@@ -548,6 +544,9 @@ async fn commit_chunk_tx(
             .nodes_upserted
             .saturating_add(i64::try_from(key_to_id.len()).unwrap_or(i64::MAX));
         counters.points_written = counters.points_written.saturating_add(pts_cnt);
+        counters.skipped_lower_authority_fields = counters
+            .skipped_lower_authority_fields
+            .saturating_add(skipped_auth_cnt);
 
         let (link_cnt, link_dirty_ids) =
             upsert_mapped_links_tx(&mut tx, ctx, &batch_rows, &key_to_id).await?;
@@ -571,15 +570,32 @@ async fn commit_chunk_tx(
     Ok(())
 }
 
+struct ExistingMappedNode {
+    title: String,
+    properties: serde_json::Value,
+    metrics: serde_json::Value,
+    field_sources: serde_json::Value,
+}
+
+struct MergedNodeState {
+    title: String,
+    properties: serde_json::Value,
+    metrics: serde_json::Value,
+    field_sources: serde_json::Value,
+    metric_changed: bool,
+    skipped_fields: i64,
+    accepted_metrics: BTreeSet<String>,
+}
+
 async fn preload_existing_mapped_nodes_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
     subgraph_slug: &str,
     type_name: &str,
     keys: &[String],
-) -> Result<BTreeMap<String, (serde_json::Value, serde_json::Value)>, AppError> {
+) -> Result<BTreeMap<String, ExistingMappedNode>, AppError> {
     let existing_rows = sqlx::query(
-        "SELECT id, node_key, properties, metrics
+        "SELECT id, node_key, title, properties, metrics, COALESCE(field_sources, '{}'::jsonb) AS field_sources
            FROM xb_nodes
           WHERE tenant_id = $1 AND subgraph_slug = $2 AND type_name = $3 AND node_key = ANY($4)
           FOR UPDATE",
@@ -595,77 +611,156 @@ async fn preload_existing_mapped_nodes_tx(
     let mut existing_map = BTreeMap::new();
     for er in existing_rows {
         let k: String = er.get("node_key");
-        existing_map.insert(k, (er.get("properties"), er.get("metrics")));
+        existing_map.insert(
+            k,
+            ExistingMappedNode {
+                title: er.get("title"),
+                properties: er.get("properties"),
+                metrics: er.get("metrics"),
+                field_sources: er.get("field_sources"),
+            },
+        );
     }
     Ok(existing_map)
 }
 
-async fn upsert_mapped_nodes_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    ctx: &ChunkExecCtx<'_>,
-    type_name: &str,
-    batch_rows: &[CoercedRow],
-    metric_samples: &[MetricSeriesSample],
-) -> Result<
-    (
-        BTreeMap<String, Uuid>,
-        BTreeSet<Uuid>,
-        i64,
-        BTreeSet<String>,
-    ),
-    AppError,
-> {
-    let tenant_id = ctx.tenant_id;
-    let subgraph_slug = ctx.mapping.subgraph_slug.as_str();
-    let keys: Vec<String> = batch_rows.iter().map(|r| r.node_key.clone()).collect();
-    let existing_map =
-        preload_existing_mapped_nodes_tx(tx, tenant_id, subgraph_slug, type_name, &keys).await?;
+type UpsertMappedNodesOut = (
+    BTreeMap<String, Uuid>,
+    BTreeSet<Uuid>,
+    i64,
+    BTreeSet<String>,
+    i64,
+);
 
+type PreparedMappedColumns = (
+    Vec<String>,
+    Vec<String>,
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+    Vec<Option<f64>>,
+    Vec<Option<f64>>,
+    Vec<Option<serde_json::Value>>,
+);
+
+struct PreparedMappedBatch {
+    cols: PreparedMappedColumns,
+    h3_res7: Vec<Option<i64>>,
+    h3_res9: Vec<Option<i64>>,
+    dirty_keys: BTreeSet<String>,
+    dirty_metric_names: BTreeSet<String>,
+    accepted_by_key: BTreeMap<String, BTreeSet<String>>,
+    total_skipped: i64,
+}
+
+fn prepare_mapped_upsert_batch(
+    batch_rows: &[CoercedRow],
+    existing_map: &BTreeMap<String, ExistingMappedNode>,
+    mapping_meta: (&str, Uuid, i32),
+    target_nt: &NodeTypeSpec,
+) -> Result<PreparedMappedBatch, AppError> {
     let cap = batch_rows.len();
     let mut u_keys = Vec::with_capacity(cap);
     let mut u_titles = Vec::with_capacity(cap);
     let mut u_props = Vec::with_capacity(cap);
     let mut u_metrics = Vec::with_capacity(cap);
-    let mut u_lngs: Vec<Option<f64>> = Vec::with_capacity(cap);
-    let mut u_lats: Vec<Option<f64>> = Vec::with_capacity(cap);
-    let mut u_shapes: Vec<Option<serde_json::Value>> = Vec::with_capacity(cap);
+    let mut u_sources = Vec::with_capacity(cap);
+    let mut u_lngs = Vec::with_capacity(cap);
+    let mut u_lats = Vec::with_capacity(cap);
+    let mut u_shapes = Vec::with_capacity(cap);
+    let mut u_h3_res7 = Vec::with_capacity(cap);
+    let mut u_h3_res9 = Vec::with_capacity(cap);
     let mut dirty_keys = BTreeSet::new();
     let mut dirty_metric_names = BTreeSet::new();
+    let mut accepted_by_key = BTreeMap::new();
+    let mut total_skipped: i64 = 0;
 
     for row in batch_rows {
-        let (merged_props, merged_metrics, changed) =
-            merge_node_state(row, existing_map.get(&row.node_key))?;
-        if changed {
+        let merged = merge_node_state(
+            row,
+            existing_map.get(&row.node_key),
+            mapping_meta,
+            target_nt,
+        )?;
+        total_skipped = total_skipped.saturating_add(merged.skipped_fields);
+        if merged.metric_changed {
             dirty_keys.insert(row.node_key.clone());
-            dirty_metric_names.extend(row.metrics.keys().cloned());
+            dirty_metric_names.extend(merged.accepted_metrics.iter().cloned());
         }
+        accepted_by_key.insert(row.node_key.clone(), merged.accepted_metrics);
         u_keys.push(row.node_key.clone());
-        u_titles.push(row.title.clone());
-        u_props.push(merged_props);
-        u_metrics.push(merged_metrics);
+        u_titles.push(merged.title);
+        u_props.push(merged.properties);
+        u_metrics.push(merged.metrics);
+        u_sources.push(merged.field_sources);
         u_lngs.push(row.geo.map(|g| g.lng));
         u_lats.push(row.geo.map(|g| g.lat));
         u_shapes.push(row.geo_shape.clone());
+        u_h3_res7.push(row.geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 7).ok()));
+        u_h3_res9.push(row.geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 9).ok()));
     }
+
+    Ok(PreparedMappedBatch {
+        cols: (
+            u_keys, u_titles, u_props, u_metrics, u_sources, u_lngs, u_lats, u_shapes,
+        ),
+        h3_res7: u_h3_res7,
+        h3_res9: u_h3_res9,
+        dirty_keys,
+        dirty_metric_names,
+        accepted_by_key,
+        total_skipped,
+    })
+}
+
+async fn upsert_mapped_nodes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ChunkExecCtx<'_>,
+    target_nt: &NodeTypeSpec,
+    batch_rows: &[CoercedRow],
+    metric_samples: &[MetricSeriesSample],
+) -> Result<UpsertMappedNodesOut, AppError> {
+    let tenant_id = ctx.tenant_id;
+    let subgraph_slug = ctx.mapping.subgraph_slug.as_str();
+    let type_name = target_nt.name.as_str();
+    let keys: Vec<String> = batch_rows.iter().map(|r| r.node_key.clone()).collect();
+    let existing_map =
+        preload_existing_mapped_nodes_tx(tx, tenant_id, subgraph_slug, type_name, &keys).await?;
+
+    let mapping_meta = (
+        ctx.mapping.name.as_str(),
+        ctx.mapping.id,
+        ctx.mapping.spec.authority_rank,
+    );
+    let prepared = prepare_mapped_upsert_batch(batch_rows, &existing_map, mapping_meta, target_nt)?;
+    let (u_keys, u_titles, u_props, u_metrics, u_sources, u_lngs, u_lats, u_shapes) = prepared.cols;
 
     let returned = sqlx::query(
         "INSERT INTO xb_nodes (
              tenant_id, subgraph_slug, type_name, node_key, title, properties, metrics,
-             geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key
+             field_sources, geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key,
+             h3_res7, h3_res9
          )
          SELECT $1, $2, $3, u.node_key, u.title, u.properties, u.metrics,
-                u.geo_lng, u.geo_lat, u.geo_shape, $4, u.node_key
+                u.field_sources, u.geo_lng, u.geo_lat, u.geo_shape, $4, u.node_key,
+                u.h3_res7, u.h3_res9
            FROM UNNEST(
-               $5::text[], $6::text[], $7::jsonb[], $8::jsonb[],
-               $9::float8[], $10::float8[], $11::jsonb[]
-           ) AS u(node_key, title, properties, metrics, geo_lng, geo_lat, geo_shape)
+               $5::text[], $6::text[], $7::jsonb[], $8::jsonb[], $9::jsonb[],
+               $10::float8[], $11::float8[], $12::jsonb[], $13::bigint[], $14::bigint[]
+           ) AS u(
+               node_key, title, properties, metrics, field_sources,
+               geo_lng, geo_lat, geo_shape, h3_res7, h3_res9
+           )
          ON CONFLICT (tenant_id, subgraph_slug, type_name, node_key) DO UPDATE SET
              title = EXCLUDED.title,
              properties = EXCLUDED.properties,
              metrics = EXCLUDED.metrics,
+             field_sources = EXCLUDED.field_sources,
              geo_lng = COALESCE(EXCLUDED.geo_lng, xb_nodes.geo_lng),
              geo_lat = COALESCE(EXCLUDED.geo_lat, xb_nodes.geo_lat),
              geo_shape = COALESCE(EXCLUDED.geo_shape, xb_nodes.geo_shape),
+             h3_res7 = COALESCE(EXCLUDED.h3_res7, xb_nodes.h3_res7),
+             h3_res9 = COALESCE(EXCLUDED.h3_res9, xb_nodes.h3_res9),
              source_dataset_id = EXCLUDED.source_dataset_id,
              source_row_key = EXCLUDED.source_row_key,
              row_version = xb_nodes.row_version + 1,
@@ -680,38 +775,131 @@ async fn upsert_mapped_nodes_tx(
     .bind(&u_titles)
     .bind(&u_props)
     .bind(&u_metrics)
+    .bind(&u_sources)
     .bind(&u_lngs)
     .bind(&u_lats)
     .bind(&u_shapes)
+    .bind(&prepared.h3_res7)
+    .bind(&prepared.h3_res9)
     .fetch_all(&mut **tx)
     .await
     .map_err(|err| AppError::Database(format!("batch upsert mapped xb_nodes failed: {err}")))?;
 
     let mut key_to_id = BTreeMap::new();
     let mut dirty_ids = BTreeSet::new();
+    let mut upserted_node_ids = Vec::with_capacity(returned.len());
     for r in returned {
         let id: Uuid = r.get("id");
         let k: String = r.get("node_key");
-        if dirty_keys.contains(&k) {
+        if prepared.dirty_keys.contains(&k) {
             dirty_ids.insert(id);
         }
+        upserted_node_ids.push(id);
         key_to_id.insert(k, id);
     }
-
-    let pts = write_mapped_metric_series_tx(tx, tenant_id, ctx.run_id, metric_samples, &key_to_id)
+    crate::nodes::record_node_history_by_ids_tx(tx, tenant_id, &upserted_node_ids, "UPSERT", None)
         .await?;
-    Ok((key_to_id, dirty_ids, pts, dirty_metric_names))
+
+    let filtered_samples =
+        filter_accepted_metric_samples(metric_samples, &prepared.accepted_by_key);
+    let pts =
+        write_mapped_metric_series_tx(tx, tenant_id, ctx.run_id, &filtered_samples, &key_to_id)
+            .await?;
+    Ok((
+        key_to_id,
+        dirty_ids,
+        pts,
+        prepared.dirty_metric_names,
+        prepared.total_skipped,
+    ))
+}
+
+fn filter_accepted_metric_samples(
+    samples: &[MetricSeriesSample],
+    accepted_by_key: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<MetricSeriesSample> {
+    let mut out = Vec::with_capacity(samples.len());
+    for s in samples {
+        let Some(allowed) = accepted_by_key.get(&s.node_key) else {
+            continue;
+        };
+        let mut metrics = BTreeMap::new();
+        for (mk, &mv) in &s.metrics {
+            if allowed.contains(mk) {
+                metrics.insert(mk.clone(), mv);
+            }
+        }
+        if !metrics.is_empty() {
+            out.push(MetricSeriesSample {
+                node_key: s.node_key.clone(),
+                metric_ts: s.metric_ts,
+                metrics,
+            });
+        }
+    }
+    out
+}
+
+fn can_mapping_write_field(
+    field: &str,
+    has_existing_val: bool,
+    field_sources: &serde_json::Map<String, serde_json::Value>,
+    authoritative_mappings: &BTreeMap<String, String>,
+    mapping_name: &str,
+    mapping_rank: i32,
+) -> bool {
+    if let Some(designated) = authoritative_mappings.get(field) {
+        return designated == mapping_name;
+    }
+    if !has_existing_val {
+        return true;
+    }
+    let existing_rank = field_sources
+        .get(field)
+        .and_then(|v| v.get("rank"))
+        .and_then(serde_json::Value::as_i64);
+    existing_rank.is_none_or(|r| r <= i64::from(mapping_rank))
+}
+
+fn select_merged_node_title(
+    row: &CoercedRow,
+    existing: Option<&ExistingMappedNode>,
+    sources_map: &mut serde_json::Map<String, serde_json::Value>,
+    src_entry: serde_json::Value,
+    mapping_rank: i32,
+) -> String {
+    match existing {
+        Some(ex)
+            if sources_map
+                .get("__title")
+                .and_then(|v| v.get("rank"))
+                .and_then(serde_json::Value::as_i64)
+                .is_some_and(|r| r > i64::from(mapping_rank)) =>
+        {
+            ex.title.clone()
+        }
+        _ => {
+            sources_map.insert(String::from("__title"), src_entry);
+            row.title.clone()
+        }
+    }
 }
 
 fn merge_node_state(
     row: &CoercedRow,
-    existing: Option<&(serde_json::Value, serde_json::Value)>,
-) -> Result<(serde_json::Value, serde_json::Value, bool), AppError> {
+    existing: Option<&ExistingMappedNode>,
+    mapping_meta: (&str, Uuid, i32),
+    target_nt: &NodeTypeSpec,
+) -> Result<MergedNodeState, AppError> {
+    let (mapping_name, mapping_id, mapping_rank) = mapping_meta;
     let mut props_map = existing
-        .and_then(|(p, _)| p.as_object().cloned())
+        .and_then(|e| e.properties.as_object().cloned())
         .unwrap_or_default();
     let mut metrics_map: BTreeMap<String, f64> = existing
-        .and_then(|(_, m)| serde_json::from_value(m.clone()).ok())
+        .and_then(|e| serde_json::from_value(e.metrics.clone()).ok())
+        .unwrap_or_default();
+    let mut sources_map = existing
+        .and_then(|e| e.field_sources.as_object().cloned())
         .unwrap_or_default();
 
     let mut ts_obj = match props_map.remove("__metric_ts") {
@@ -719,13 +907,47 @@ fn merge_node_state(
         _ => serde_json::Map::new(),
     };
 
+    let ts_rfc = row.metric_ts.to_rfc3339();
+    let src_entry = serde_json::json!({
+        "mapping_name": mapping_name,
+        "mapping_id": mapping_id,
+        "rank": mapping_rank,
+        "updated_at": ts_rfc,
+    });
+
+    let mut skipped_fields: i64 = 0;
     for (ak, av) in &row.attributes {
-        props_map.insert(ak.clone(), av.clone());
+        if can_mapping_write_field(
+            ak,
+            props_map.contains_key(ak),
+            &sources_map,
+            &target_nt.authoritative_mappings,
+            mapping_name,
+            mapping_rank,
+        ) {
+            props_map.insert(ak.clone(), av.clone());
+            sources_map.insert(ak.clone(), src_entry.clone());
+        } else {
+            skipped_fields = skipped_fields.saturating_add(1);
+        }
     }
 
     let mut metric_changed = false;
-    let ts_rfc = row.metric_ts.to_rfc3339();
+    let mut accepted_metrics = BTreeSet::new();
     for (mk, &mv) in &row.metrics {
+        if !can_mapping_write_field(
+            mk,
+            metrics_map.contains_key(mk),
+            &sources_map,
+            &target_nt.authoritative_mappings,
+            mapping_name,
+            mapping_rank,
+        ) {
+            skipped_fields = skipped_fields.saturating_add(1);
+            continue;
+        }
+        accepted_metrics.insert(mk.clone());
+        sources_map.insert(mk.clone(), src_entry.clone());
         let prev_ts = ts_obj
             .get(mk)
             .and_then(serde_json::Value::as_str)
@@ -744,6 +966,8 @@ fn merge_node_state(
         }
     }
 
+    let title = select_merged_node_title(row, existing, &mut sources_map, src_entry, mapping_rank);
+
     if !ts_obj.is_empty() {
         props_map.insert(
             String::from("__metric_ts"),
@@ -753,11 +977,15 @@ fn merge_node_state(
 
     let metrics_json = serde_json::to_value(&metrics_map)
         .map_err(|err| AppError::Database(format!("serialize mapped metrics: {err}")))?;
-    Ok((
-        serde_json::Value::Object(props_map),
-        metrics_json,
+    Ok(MergedNodeState {
+        title,
+        properties: serde_json::Value::Object(props_map),
+        metrics: metrics_json,
+        field_sources: serde_json::Value::Object(sources_map),
         metric_changed,
-    ))
+        skipped_fields,
+        accepted_metrics,
+    })
 }
 
 async fn write_mapped_metric_series_tx(
@@ -919,7 +1147,7 @@ async fn upsert_mapped_links_tx(
         l_weights.push(w);
     }
 
-    sqlx::query(
+    let link_rows = sqlx::query(
         "INSERT INTO xb_links (tenant_id, subgraph_slug, link_type, src_node_id, dst_node_id, weight, source_dataset_id)
          SELECT $1, $2, u.link_type, u.src_id, u.dst_id, u.weight, $3
            FROM UNNEST($4::text[], $5::uuid[], $6::uuid[], $7::float8[])
@@ -927,7 +1155,9 @@ async fn upsert_mapped_links_tx(
          ON CONFLICT (tenant_id, subgraph_slug, link_type, src_node_id, dst_node_id) DO UPDATE SET
              weight = EXCLUDED.weight,
              source_dataset_id = EXCLUDED.source_dataset_id,
-             updated_at = NOW()",
+             row_version = xb_links.row_version + 1,
+             updated_at = NOW()
+         RETURNING id",
     )
     .bind(tenant_id)
     .bind(subgraph_slug)
@@ -936,9 +1166,12 @@ async fn upsert_mapped_links_tx(
     .bind(&l_srcs)
     .bind(&l_dsts)
     .bind(&l_weights)
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|err| AppError::Database(format!("batch upsert mapped xb_links failed: {err}")))?;
+
+    let link_ids: Vec<Uuid> = link_rows.iter().map(|r| r.get("id")).collect();
+    crate::nodes::record_link_history_by_ids_tx(tx, tenant_id, &link_ids, "UPSERT").await?;
 
     Ok((
         i64::try_from(l_types.len()).unwrap_or(i64::MAX),
@@ -1007,9 +1240,14 @@ async fn resolve_or_create_targets_tx(
         .await
         .map_err(|err| AppError::Database(format!("create missing link targets failed: {err}")))?;
 
+        let mut created_ids = Vec::with_capacity(created.len());
         for r in created {
-            resolved.insert((r.get("type_name"), r.get("node_key")), r.get("id"));
+            let cid: Uuid = r.get("id");
+            created_ids.push(cid);
+            resolved.insert((r.get("type_name"), r.get("node_key")), cid);
         }
+        crate::nodes::record_node_history_by_ids_tx(tx, tenant_id, &created_ids, "UPSERT", None)
+            .await?;
     }
 
     Ok(resolved)
@@ -1180,6 +1418,7 @@ async fn delete_node_ids_and_collect_neighbors_tx(
         }
     }
 
+    crate::nodes::record_node_delete_history_tx(tx, tenant_id, target_ids, None).await?;
     for sql in [
         "DELETE FROM xb_metric_series WHERE tenant_id = $1 AND node_id = ANY($2)",
         "DELETE FROM xb_metric_rollups WHERE tenant_id = $1 AND node_id = ANY($2)",
@@ -2115,7 +2354,8 @@ async fn load_subgraph_model_lookup_tx(
 ) -> Result<MainModelLookup, AppError> {
     let nt_rows = sqlx::query(
         "SELECT id, name, display_name, description, icon, color, title_template,
-                properties, agg_rules, derived_rules, sync_to_knowledge, pos_x, pos_y
+                properties, agg_rules, derived_rules, sync_to_knowledge, pos_x, pos_y,
+                state_machine, authoritative_mappings
            FROM xb_node_types
           WHERE tenant_id = $1 AND subgraph_slug = $2",
     )
@@ -2127,6 +2367,16 @@ async fn load_subgraph_model_lookup_tx(
 
     let mut node_types = BTreeMap::new();
     for r in nt_rows {
+        let state_machine = r
+            .try_get::<Option<serde_json::Value>, _>("state_machine")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value(v).ok());
+        let authoritative_mappings: BTreeMap<String, String> = r
+            .try_get::<serde_json::Value, _>("authoritative_mappings")
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
         let nt = NodeTypeSpec {
             id: Some(r.get("id")),
             name: r.get("name"),
@@ -2145,6 +2395,8 @@ async fn load_subgraph_model_lookup_tx(
             semantic_layer_tier: None,
             domain_group: None,
             actions: Vec::new(),
+            state_machine,
+            authoritative_mappings,
         };
         node_types.insert(nt.name.clone(), nt);
     }
@@ -2295,12 +2547,14 @@ async fn finalize_succeeded_run(
                 points_written = $6,
                 rows_rejected = $7,
                 reject_samples = $8,
+                skipped_lower_authority_fields = $9,
                 status = 'SUCCEEDED',
                 finished_at = NOW()
           WHERE tenant_id = $1 AND id = $2
           RETURNING id, mapping_id, job_id, mode, from_snapshot, to_snapshot,
                     nodes_upserted, nodes_deleted, links_upserted, points_written,
-                    rows_rejected, reject_samples, status, error_message, started_at, finished_at",
+                    rows_rejected, reject_samples, skipped_lower_authority_fields,
+                    status, error_message, started_at, finished_at",
     )
     .bind(tenant_id)
     .bind(run_id)
@@ -2310,6 +2564,7 @@ async fn finalize_succeeded_run(
     .bind(counters.points_written)
     .bind(counters.rows_rejected)
     .bind(samples_json)
+    .bind(counters.skipped_lower_authority_fields)
     .fetch_one(&mut *tx)
     .await
     .map_err(|err| {
@@ -2341,8 +2596,9 @@ async fn finalize_failed_run(
                 points_written = $6,
                 rows_rejected = $7,
                 reject_samples = $8,
+                skipped_lower_authority_fields = $9,
                 status = 'FAILED',
-                error_message = $9,
+                error_message = $10,
                 finished_at = NOW()
           WHERE tenant_id = $1 AND id = $2",
     )
@@ -2354,6 +2610,7 @@ async fn finalize_failed_run(
     .bind(counters.points_written)
     .bind(counters.rows_rejected)
     .bind(samples_json)
+    .bind(counters.skipped_lower_authority_fields)
     .bind(error_message)
     .execute(&mut *tx)
     .await
@@ -2368,12 +2625,26 @@ fn decode_mapping_row(row: &sqlx::postgres::PgRow) -> Result<MappingRecord, AppE
     let spec_json: serde_json::Value = row.get("spec");
     let spec: MappingSpec = serde_json::from_value(spec_json)
         .map_err(|err| AppError::Database(format!("decode xb_mappings.spec failed: {err}")))?;
+    let dataset_id = row
+        .try_get::<Option<Uuid>, _>("dataset_id")
+        .ok()
+        .flatten()
+        .unwrap_or_else(Uuid::nil);
+    let dataset_name = row
+        .try_get::<Option<String>, _>("dataset_name")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| {
+            spec.live_object_ref
+                .clone()
+                .unwrap_or_else(|| spec.dataset.clone())
+        });
     Ok(MappingRecord {
         id: row.get("id"),
         subgraph_slug: row.get("subgraph_slug"),
         name: row.get("name"),
-        dataset_id: row.get("dataset_id"),
-        dataset_name: row.get("dataset_name"),
+        dataset_id,
+        dataset_name,
         node_type: row.get("node_type"),
         spec,
         enabled: row.get("enabled"),
@@ -2403,6 +2674,7 @@ fn decode_mapping_run_row(row: &sqlx::postgres::PgRow) -> Result<MappingRunRecor
         points_written: row.get("points_written"),
         rows_rejected: row.get("rows_rejected"),
         reject_samples,
+        skipped_lower_authority_fields: row.try_get("skipped_lower_authority_fields").unwrap_or(0),
         status: MappingRunStatus::from_str(&status_raw)?,
         error_message: row.get("error_message"),
         started_at: row.get("started_at"),
@@ -2467,6 +2739,7 @@ mod tests {
             links: Vec::new(),
             on_source_delete: OnSourceDelete::Keep,
             mode: MappingMode::Full,
+            ..Default::default()
         };
         let cols_ok = BTreeSet::from([
             String::from("order_id"),
@@ -2548,6 +2821,7 @@ mod tests {
             links: Vec::new(),
             on_source_delete: OnSourceDelete::Keep,
             mode: MappingMode::Full,
+            ..Default::default()
         };
 
         let mut ok_row = JsonRow::new();

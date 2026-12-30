@@ -77,15 +77,19 @@ export function EdgeTypeEditor({
 
   return (
     <div className="space-y-3 text-xs" data-testid="edge-type-editor">
-      <div className="flex items-center justify-between rounded-md bg-muted/40 px-2.5 py-2 font-mono-tech">
-        <div className="flex items-center gap-1.5 truncate">
-          <span className="font-semibold">{edgeType.src_type_name || "?"}</span>
+      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md bg-muted/40 px-2.5 py-2 font-mono-tech">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
+          <span className="font-semibold break-all">{edgeType.src_type_name || "?"}</span>
           <ArrowRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-          <Badge variant="xblue">{edgeType.name || "UNNAMED"}</Badge>
+          <Badge variant="xblue" className="max-w-full truncate">
+            {edgeType.name || "UNNAMED"}
+          </Badge>
           <ArrowRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-          <span className="font-semibold">{edgeType.dst_type_name || "?"}</span>
+          <span className="font-semibold break-all">{edgeType.dst_type_name || "?"}</span>
         </div>
-        <Badge variant="outline">{edgeType.cardinality}</Badge>
+        <Badge variant="outline" className="shrink-0">
+          {edgeType.cardinality}
+        </Badge>
       </div>
 
       <div>
@@ -196,14 +200,15 @@ export function EdgeTypeEditor({
         <label className="block font-medium mb-1">
           {tx("关系说明", "Description")}
         </label>
-        <Input
+        <Textarea
+          rows={2}
           value={edgeType.description}
           disabled={!canEdit}
           onChange={(e) =>
             onChange({ ...edgeType, description: e.target.value })
           }
-          placeholder={tx("仓库向订单履约发货", "Warehouse fulfills order")}
-          className="h-8 text-xs"
+          placeholder={tx("描述该关系的业务语义", "Describe relation semantics")}
+          className="text-xs resize-y"
         />
       </div>
 

@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import { useI18n } from "@/i18n";
 import type { FlowOperator } from "@/lib/api/enums";
 import type { OperatorSpecDto } from "@/lib/api/axflow";
-import { Input } from "@/components/ui/primitives";
+import { IconButton, Input } from "@/components/ui/primitives";
 import {
   renderOperatorIcon,
   resolveOperatorDesc,
@@ -30,6 +30,34 @@ export function QuickOperatorPopover({
 }: QuickOperatorPopoverProps) {
   const { isZh, tx } = useI18n();
   const [search, setSearch] = useState("");
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>({
+    left: Math.max(12, screenX - 120),
+    top: Math.max(12, screenY + 12),
+  });
+
+  useLayoutEffect(() => {
+    const el = popoverRef.current;
+    if (!el) return;
+    const parent =
+      el.offsetParent instanceof HTMLElement ? el.offsetParent : null;
+    const pad = 12;
+    const width = el.offsetWidth || 240;
+    const height = el.offsetHeight || 280;
+    const maxW = parent ? parent.clientWidth : window.innerWidth;
+    const maxH = parent ? parent.clientHeight : window.innerHeight;
+    const clampedLeft = Math.max(
+      pad,
+      Math.min(screenX - width / 2, Math.max(pad, maxW - width - pad))
+    );
+    const fitsBelow = screenY + pad + height <= maxH - pad;
+    const desiredTop = fitsBelow ? screenY + pad : screenY - height - pad;
+    const clampedTop = Math.max(
+      pad,
+      Math.min(desiredTop, Math.max(pad, maxH - height - pad))
+    );
+    setPos({ left: Math.round(clampedLeft), top: Math.round(clampedTop) });
+  }, [screenX, screenY]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -57,26 +85,26 @@ export function QuickOperatorPopover({
 
   return (
     <div
+      ref={popoverRef}
       data-testid="quick-operator-popover"
       style={{
-        left: `${Math.max(12, screenX - 116)}px`,
-        top: `${Math.max(12, screenY + 12)}px`,
+        left: `${pos.left}px`,
+        top: `${pos.top}px`,
       }}
       onClick={(e) => e.stopPropagation()}
-      className="nodrag nopan absolute z-30 w-60 rounded-md border border-border bg-card p-2 shadow-xl space-y-1.5 text-xs"
+      className="nodrag nopan absolute z-30 w-60 max-w-[calc(100%-1.5rem)] rounded-md border border-border bg-card p-2 shadow-xl space-y-1.5 text-xs"
     >
       <div className="flex items-center justify-between gap-1.5">
         <span className="font-semibold text-foreground">
           {tx("插入算子", "Insert Operator")}
         </span>
-        <button
-          type="button"
+        <IconButton
+          size="xs"
           onClick={onClose}
           aria-label={tx("关闭", "Close")}
-          className="rounded-md p-0.5 text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
         >
           <X className="h-3.5 w-3.5" />
-        </button>
+        </IconButton>
       </div>
 
       <div className="relative">

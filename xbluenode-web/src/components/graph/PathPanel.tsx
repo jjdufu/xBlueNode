@@ -6,7 +6,7 @@ import {
   type BlueNode,
   type PathResponse,
 } from "@/lib/api/xblue";
-import { Badge, Button, Select } from "@/components/ui/primitives";
+import { AlertBanner, Badge, Button, Select } from "@/components/ui/primitives";
 
 export interface PathPanelProps {
   nodes: BlueNode[];
@@ -174,9 +174,9 @@ export function PathPanel({
       </div>
 
       {errorMsg && (
-        <div className="rounded border border-foreground/30 bg-muted px-2.5 py-1.5">
+        <AlertBanner variant="error" className="px-2.5 py-1.5">
           {errorMsg}
-        </div>
+        </AlertBanner>
       )}
 
       <div className="flex gap-2">

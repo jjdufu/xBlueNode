@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use axpoint_domain::AppError;
 use axpoint_domain::enums::{GeoPredicateOp, JobKind, OutboxTopic};
 use axpoint_domain::geo_ops::{
-    GeoShapeDto, matches_spatial_filter, shape_vertices, spatial_filter_bbox, validate_geo_shape,
+    GeoShapeDto, geo_to_h3_i64, matches_spatial_filter, shape_vertices, spatial_filter_bbox,
+    validate_geo_shape,
 };
 use axpoint_domain::graph::{
     BulkLinkInput, BulkNodeInput, BulkNodesRequest, BulkNodesResponse, EntityCandidatesResponse,
@@ -264,11 +265,32 @@ impl PgStore {
     /// # Errors
     /// Returns [`AppError::BadRequest`] if `query` pagination/bbox arguments are invalid, or
     /// [`AppError::Database`] if querying `xb_nodes` fails.
+    /// Lists runtime `BlueNode` records in `tenant_id` with row-level security policies applied.
+    ///
+    /// # Errors
+    /// Returns [`AppError::BadRequest`] if `query` pagination/bbox arguments are invalid, or
+    /// [`AppError::Database`] if querying `xb_nodes` fails.
     pub async fn list_nodes_with_row_policies(
         &self,
         tenant_id: &str,
         query: NodeListQuery,
         node_type_policies: Option<&BTreeMap<String, NodeTypePolicySpec>>,
+    ) -> Result<NodeListResponse, AppError> {
+        self.list_nodes_with_row_policies_as_of(tenant_id, query, node_type_policies, None)
+            .await
+    }
+
+    /// Lists runtime or historical (`as_of`) `BlueNode` records in `tenant_id` with row policies applied (`03-STEP43` §43.0).
+    ///
+    /// # Errors
+    /// Returns [`AppError::BadRequest`] if `query` pagination/bbox arguments are invalid, or
+    /// [`AppError::Database`] if querying `xb_nodes` / `xb_node_history` fails.
+    pub async fn list_nodes_with_row_policies_as_of(
+        &self,
+        tenant_id: &str,
+        query: NodeListQuery,
+        node_type_policies: Option<&BTreeMap<String, NodeTypePolicySpec>>,
+        as_of: Option<DateTime<Utc>>,
     ) -> Result<NodeListResponse, AppError> {
         let spatial_filter = query.parse_spatial_filter()?;
         let stage1_bbox = match &spatial_filter {
@@ -300,12 +322,13 @@ impl PgStore {
             None => None,
         };
 
-        let mut qb = build_list_nodes_query(
+        let mut qb = build_list_nodes_query_as_of(
             &query,
             stage1_bbox,
             needs_stage2,
             cursor_pair,
             node_type_policies,
+            as_of,
         );
         qb.push(" ORDER BY updated_at DESC, id DESC LIMIT ");
         qb.push_bind(fetch_limit);
@@ -342,7 +365,8 @@ impl PgStore {
             .filter(|s| !s.is_empty())
             .unwrap_or("main");
         let node_ids: Vec<Uuid> = nodes.iter().map(|n| n.id).collect();
-        let links = load_incident_blue_links_tx(&mut tx, &node_ids, subgraph_slug).await?;
+        let links =
+            load_incident_blue_links_as_of_tx(&mut tx, &node_ids, subgraph_slug, as_of).await?;
 
         tx.commit()
             .await
@@ -432,6 +456,21 @@ impl PgStore {
         node_ids: &[Uuid],
         node_type_policies: &BTreeMap<String, NodeTypePolicySpec>,
     ) -> Result<HashSet<Uuid>, AppError> {
+        self.filter_visible_node_ids_as_of(tenant_id, node_ids, node_type_policies, None)
+            .await
+    }
+
+    /// Evaluates compiled PostgreSQL row-policy predicates against `node_ids` at live or `as_of` state (`03-STEP43` §43.0).
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] if evaluating the predicate query fails.
+    pub async fn filter_visible_node_ids_as_of(
+        &self,
+        tenant_id: &str,
+        node_ids: &[Uuid],
+        node_type_policies: &BTreeMap<String, NodeTypePolicySpec>,
+        as_of: Option<DateTime<Utc>>,
+    ) -> Result<HashSet<Uuid>, AppError> {
         if node_ids.is_empty() {
             return Ok(HashSet::new());
         }
@@ -443,10 +482,27 @@ impl PgStore {
         }
 
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
-        let mut qb: QueryBuilder<Postgres> =
-            QueryBuilder::new("SELECT id FROM xb_nodes WHERE id = ANY(");
-        qb.push_bind(node_ids.to_vec());
-        qb.push(")");
+        let mut qb: QueryBuilder<Postgres> = if let Some(ts) = as_of {
+            let mut b = QueryBuilder::new(
+                "SELECT id FROM (
+                     SELECT DISTINCT ON (node_id)
+                            node_id AS id, type_name, node_key, title, properties, metrics
+                       FROM xb_node_history
+                      WHERE valid_from <= ",
+            );
+            b.push_bind(ts);
+            b.push(" AND (valid_to IS NULL OR valid_to > ");
+            b.push_bind(ts);
+            b.push(") AND op_kind != 'DELETE' AND node_id = ANY(");
+            b.push_bind(node_ids.to_vec());
+            b.push(") ORDER BY node_id, valid_from DESC, id DESC) AS xb_nodes WHERE TRUE");
+            b
+        } else {
+            let mut b = QueryBuilder::new("SELECT id FROM xb_nodes WHERE id = ANY(");
+            b.push_bind(node_ids.to_vec());
+            b.push(")");
+            b
+        };
         append_pg_row_policy_case(&mut qb, node_type_policies);
 
         let rows =
@@ -461,27 +517,53 @@ impl PgStore {
     }
 }
 
-fn build_list_nodes_query(
+fn build_list_nodes_query_as_of(
     query: &NodeListQuery,
     bbox: Option<[f64; 4]>,
     include_shape_without_point: bool,
     cursor_pair: Option<(DateTime<Utc>, Uuid)>,
     node_type_policies: Option<&BTreeMap<String, NodeTypePolicySpec>>,
+    as_of: Option<DateTime<Utc>>,
 ) -> QueryBuilder<Postgres> {
-    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-        "SELECT id, type_name, node_key, title, properties, metrics,
-                geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key,
-                row_version, created_at, updated_at
-           FROM xb_nodes
-          WHERE subgraph_slug = ",
-    );
     let subgraph_slug = query
         .subgraph
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("main");
-    qb.push_bind(String::from(subgraph_slug));
+    let mut qb: QueryBuilder<Postgres> = if let Some(ts) = as_of {
+        let mut b = QueryBuilder::new(
+            "SELECT id, type_name, node_key, title, properties, metrics,
+                    geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key,
+                    row_version, created_at, updated_at
+               FROM (
+                   SELECT DISTINCT ON (node_id)
+                          node_id AS id, type_name, node_key, title, properties, metrics,
+                          NULL::float8 AS geo_lng, NULL::float8 AS geo_lat, NULL::jsonb AS geo_shape,
+                          NULL::uuid AS source_dataset_id, NULL::text AS source_row_key,
+                          row_version, valid_from AS created_at, valid_from AS updated_at,
+                          to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(node_key, '')) AS fts
+                     FROM xb_node_history
+                    WHERE subgraph_slug = ",
+        );
+        b.push_bind(String::from(subgraph_slug));
+        b.push(" AND valid_from <= ");
+        b.push_bind(ts);
+        b.push(" AND (valid_to IS NULL OR valid_to > ");
+        b.push_bind(ts);
+        b.push(") AND op_kind != 'DELETE' ORDER BY node_id, valid_from DESC, id DESC) AS xb_nodes WHERE TRUE");
+        b
+    } else {
+        let mut b = QueryBuilder::new(
+            "SELECT id, type_name, node_key, title, properties, metrics,
+                    geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key,
+                    row_version, created_at, updated_at
+               FROM xb_nodes
+              WHERE subgraph_slug = ",
+        );
+        b.push_bind(String::from(subgraph_slug));
+        b
+    };
 
     if let Some(tf) = query
         .type_name
@@ -537,7 +619,7 @@ fn build_list_nodes_query(
     qb
 }
 
-fn append_pg_row_policy_case(
+pub(crate) fn append_pg_row_policy_case(
     qb: &mut QueryBuilder<Postgres>,
     policies: &BTreeMap<String, NodeTypePolicySpec>,
 ) {
@@ -622,13 +704,15 @@ impl GraphStorePort for PgStore {
             .map_err(|err| AppError::bad("INVALID_ARGUMENT", format!("invalid metrics: {err}")))?;
         let geo_lng = req.geo.map(|g| g.lng);
         let geo_lat = req.geo.map(|g| g.lat);
+        let h3_res7 = req.geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 7).ok());
+        let h3_res9 = req.geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 9).ok());
 
         let row = sqlx::query(
             "INSERT INTO xb_nodes (
                  tenant_id, type_name, node_key, title, properties, metrics,
-                 geo_lng, geo_lat, geo_shape
+                 geo_lng, geo_lat, geo_shape, h3_res7, h3_res9
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
              ON CONFLICT (tenant_id, subgraph_slug, type_name, node_key) DO UPDATE SET
                  title = EXCLUDED.title,
                  properties = EXCLUDED.properties,
@@ -636,6 +720,8 @@ impl GraphStorePort for PgStore {
                  geo_lng = COALESCE(EXCLUDED.geo_lng, xb_nodes.geo_lng),
                  geo_lat = COALESCE(EXCLUDED.geo_lat, xb_nodes.geo_lat),
                  geo_shape = COALESCE(EXCLUDED.geo_shape, xb_nodes.geo_shape),
+                 h3_res7 = COALESCE(EXCLUDED.h3_res7, xb_nodes.h3_res7),
+                 h3_res9 = COALESCE(EXCLUDED.h3_res9, xb_nodes.h3_res9),
                  row_version = xb_nodes.row_version + 1,
                  updated_at = NOW()
              RETURNING id, type_name, node_key, title, properties, metrics,
@@ -651,28 +737,34 @@ impl GraphStorePort for PgStore {
         .bind(geo_lng)
         .bind(geo_lat)
         .bind(shape_json)
+        .bind(h3_res7)
+        .bind(h3_res9)
         .fetch_one(&mut *tx)
         .await
         .map_err(|err| AppError::Database(format!("upsert xb_nodes failed: {err}")))?;
 
         let node = decode_blue_node(&row);
+        record_node_history_by_ids_tx(&mut tx, tenant_id, &[node.id], "UPSERT", None).await?;
 
         if let Some((target_id, ltype, weight)) = resolved_link {
-            sqlx::query(
+            let link_id: Uuid = sqlx::query_scalar(
                 "INSERT INTO xb_links (tenant_id, link_type, src_node_id, dst_node_id, weight)
                  VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (tenant_id, subgraph_slug, link_type, src_node_id, dst_node_id) DO UPDATE SET
                      weight = EXCLUDED.weight,
-                     updated_at = NOW()",
+                     row_version = xb_links.row_version + 1,
+                     updated_at = NOW()
+                 RETURNING id",
             )
             .bind(tenant_id)
             .bind(ltype)
             .bind(node.id)
             .bind(target_id)
             .bind(weight)
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|err| AppError::Database(format!("upsert linked xb_links failed: {err}")))?;
+            record_link_history_by_ids_tx(&mut tx, tenant_id, &[link_id], "UPSERT").await?;
         }
 
         emit_node_side_effects_tx(&mut tx, tenant_id, &node, metrics_changed).await?;
@@ -716,6 +808,8 @@ impl GraphStorePort for PgStore {
 
         let (new_title, props_json, metrics_json, new_geo, shape_json, metrics_changed) =
             prepare_patched_node_fields(current, req)?;
+        let patch_h3_res7 = new_geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 7).ok());
+        let patch_h3_res9 = new_geo.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 9).ok());
 
         let updated_row = sqlx::query(
             "UPDATE xb_nodes
@@ -725,6 +819,8 @@ impl GraphStorePort for PgStore {
                     geo_lng = $5,
                     geo_lat = $6,
                     geo_shape = $7,
+                    h3_res7 = $8,
+                    h3_res9 = $9,
                     row_version = row_version + 1,
                     updated_at = NOW()
               WHERE id = $1 AND subgraph_slug = 'main'
@@ -739,11 +835,15 @@ impl GraphStorePort for PgStore {
         .bind(new_geo.map(|g| g.lng))
         .bind(new_geo.map(|g| g.lat))
         .bind(shape_json)
+        .bind(patch_h3_res7)
+        .bind(patch_h3_res9)
         .fetch_one(&mut *tx)
         .await
         .map_err(|err| AppError::Database(format!("patch xb_nodes failed: {err}")))?;
 
         let updated_node = decode_blue_node(&updated_row);
+        record_node_history_by_ids_tx(&mut tx, tenant_id, &[updated_node.id], "UPSERT", None)
+            .await?;
         emit_node_side_effects_tx(&mut tx, tenant_id, &updated_node, metrics_changed).await?;
 
         tx.commit()
@@ -766,6 +866,7 @@ impl GraphStorePort for PgStore {
         .await
         .map_err(|err| AppError::Database(format!("query peer links before delete_node: {err}")))?;
         let peer_ids: Vec<Uuid> = peer_rows.into_iter().map(|r| r.get("peer_id")).collect();
+        record_node_delete_history_tx(&mut tx, tenant_id, &[node_id], None).await?;
 
         let deleted = sqlx::query(
             "DELETE FROM xb_nodes WHERE id = $1 AND subgraph_slug = 'main' RETURNING id",
@@ -1006,6 +1107,9 @@ impl GraphStorePort for PgStore {
         .await
         .map_err(|err| AppError::Database(format!("upsert xb_links failed: {err}")))?;
 
+        let link_rec = decode_link_record(&row);
+        record_link_history_by_ids_tx(&mut tx, tenant_id, &[link_rec.id], "UPSERT").await?;
+
         insert_outbox_tx(
             &mut tx,
             tenant_id,
@@ -1022,11 +1126,12 @@ impl GraphStorePort for PgStore {
             .await
             .map_err(|err| AppError::Database(format!("commit upsert_link tx failed: {err}")))?;
 
-        Ok(decode_link_record(&row))
+        Ok(link_rec)
     }
 
     async fn delete_link(&self, tenant_id: &str, link_id: Uuid) -> Result<(), AppError> {
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        record_link_delete_history_tx(&mut tx, tenant_id, &[link_id]).await?;
         let deleted_row = sqlx::query(
             "DELETE FROM xb_links WHERE id = $1 AND subgraph_slug = 'main' RETURNING src_node_id, dst_node_id",
         )
@@ -1196,24 +1301,48 @@ async fn emit_node_side_effects_tx(
     Ok(())
 }
 
-async fn load_incident_blue_links_tx(
+async fn load_incident_blue_links_as_of_tx(
     tx: &mut Transaction<'_, Postgres>,
     node_ids: &[Uuid],
     subgraph_slug: &str,
+    as_of: Option<DateTime<Utc>>,
 ) -> Result<Vec<BlueLink>, AppError> {
     if node_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let link_rows = sqlx::query(
-        "SELECT id, link_type, src_node_id, dst_node_id, weight
-           FROM xb_links
-          WHERE subgraph_slug = $2 AND src_node_id = ANY($1) AND dst_node_id = ANY($1)",
-    )
-    .bind(node_ids)
-    .bind(subgraph_slug)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|err| AppError::Database(format!("list incident xb_links failed: {err}")))?;
+    let link_rows = if let Some(ts) = as_of {
+        sqlx::query(
+            "SELECT DISTINCT ON (link_id)
+                    link_id AS id, link_type, src_node_id, dst_node_id, weight
+               FROM xb_link_history
+              WHERE subgraph_slug = $2
+                AND valid_from <= $3
+                AND (valid_to IS NULL OR valid_to > $3)
+                AND op_kind != 'DELETE'
+                AND src_node_id = ANY($1)
+                AND dst_node_id = ANY($1)
+              ORDER BY link_id, valid_from DESC, id DESC",
+        )
+        .bind(node_ids)
+        .bind(subgraph_slug)
+        .bind(ts)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|err| {
+            AppError::Database(format!("list historical xb_link_history failed: {err}"))
+        })?
+    } else {
+        sqlx::query(
+            "SELECT id, link_type, src_node_id, dst_node_id, weight
+               FROM xb_links
+              WHERE subgraph_slug = $2 AND src_node_id = ANY($1) AND dst_node_id = ANY($1)",
+        )
+        .bind(node_ids)
+        .bind(subgraph_slug)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|err| AppError::Database(format!("list incident xb_links failed: {err}")))?
+    };
 
     Ok(link_rows
         .into_iter()
@@ -1578,6 +1707,8 @@ async fn bulk_upsert_nodes_tx(
     let mut col_metrics = Vec::with_capacity(cap);
     let mut col_lngs: Vec<Option<f64>> = Vec::with_capacity(cap);
     let mut col_lats: Vec<Option<f64>> = Vec::with_capacity(cap);
+    let mut col_h3_res7: Vec<Option<i64>> = Vec::with_capacity(cap);
+    let mut col_h3_res9: Vec<Option<i64>> = Vec::with_capacity(cap);
     let mut col_shapes: Vec<Option<serde_json::Value>> = Vec::with_capacity(cap);
     let mut col_ds_ids: Vec<Option<Uuid>> = Vec::with_capacity(cap);
     let mut col_row_keys: Vec<Option<String>> = Vec::with_capacity(cap);
@@ -1601,6 +1732,8 @@ async fn bulk_upsert_nodes_tx(
         );
         col_lngs.push(final_p.2.map(|g| g.lng));
         col_lats.push(final_p.2.map(|g| g.lat));
+        col_h3_res7.push(final_p.2.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 7).ok()));
+        col_h3_res9.push(final_p.2.and_then(|g| geo_to_h3_i64(g.lng, g.lat, 9).ok()));
         col_shapes.push(shape_json);
         col_ds_ids.push(final_p.3);
         col_row_keys.push(final_p.4);
@@ -1609,22 +1742,28 @@ async fn bulk_upsert_nodes_tx(
     let returned = sqlx::query(
         "INSERT INTO xb_nodes (
              tenant_id, type_name, node_key, title, properties, metrics,
-             geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key
+             geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key,
+             h3_res7, h3_res9
          )
          SELECT $1, u.type_name, u.node_key, u.title, u.properties, u.metrics,
-                u.geo_lng, u.geo_lat, u.geo_shape, u.source_dataset_id, u.source_row_key
+                u.geo_lng, u.geo_lat, u.geo_shape, u.source_dataset_id, u.source_row_key,
+                u.h3_res7, u.h3_res9
            FROM UNNEST(
                $2::text[], $3::text[], $4::text[], $5::jsonb[], $6::jsonb[],
-               $7::float8[], $8::float8[], $9::jsonb[], $10::uuid[], $11::text[]
+               $7::float8[], $8::float8[], $9::jsonb[], $10::uuid[], $11::text[],
+               $12::bigint[], $13::bigint[]
            ) AS u(
                type_name, node_key, title, properties, metrics,
-               geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key
+               geo_lng, geo_lat, geo_shape, source_dataset_id, source_row_key,
+               h3_res7, h3_res9
            )
          ON CONFLICT (tenant_id, subgraph_slug, type_name, node_key) DO UPDATE SET
              title = EXCLUDED.title, properties = EXCLUDED.properties, metrics = EXCLUDED.metrics,
              geo_lng = COALESCE(EXCLUDED.geo_lng, xb_nodes.geo_lng),
              geo_lat = COALESCE(EXCLUDED.geo_lat, xb_nodes.geo_lat),
              geo_shape = COALESCE(EXCLUDED.geo_shape, xb_nodes.geo_shape),
+             h3_res7 = COALESCE(EXCLUDED.h3_res7, xb_nodes.h3_res7),
+             h3_res9 = COALESCE(EXCLUDED.h3_res9, xb_nodes.h3_res9),
              source_dataset_id = COALESCE(EXCLUDED.source_dataset_id, xb_nodes.source_dataset_id),
              source_row_key = COALESCE(EXCLUDED.source_row_key, xb_nodes.source_row_key),
              row_version = xb_nodes.row_version + 1, updated_at = NOW()
@@ -1641,10 +1780,14 @@ async fn bulk_upsert_nodes_tx(
     .bind(&col_shapes)
     .bind(&col_ds_ids)
     .bind(&col_row_keys)
+    .bind(&col_h3_res7)
+    .bind(&col_h3_res9)
     .fetch_all(&mut **tx)
     .await
     .map_err(|err| AppError::Database(format!("bulk UNNEST xb_nodes failed: {err}")))?;
 
+    let upserted_ids: Vec<Uuid> = returned.iter().map(|r| r.get("id")).collect();
+    record_node_history_by_ids_tx(tx, tenant_id, &upserted_ids, "UPSERT", None).await?;
     emit_bulk_nodes_post_effects_tx(tx, tenant_id, &returned, &changed_keys).await
 }
 
@@ -1924,7 +2067,7 @@ async fn bulk_upsert_links_tx(
         l_vto.push(vt);
     }
 
-    let res = sqlx::query(
+    let link_rows = sqlx::query(
         "INSERT INTO xb_links (
              tenant_id, link_type, src_node_id, dst_node_id, weight, properties, valid_from, valid_to
          )
@@ -1935,7 +2078,9 @@ async fn bulk_upsert_links_tx(
            ) AS u(link_type, src_id, dst_id, weight, properties, valid_from, valid_to)
          ON CONFLICT (tenant_id, subgraph_slug, link_type, src_node_id, dst_node_id) DO UPDATE SET
              weight = EXCLUDED.weight, properties = EXCLUDED.properties,
-             valid_from = EXCLUDED.valid_from, valid_to = EXCLUDED.valid_to, updated_at = NOW()",
+             valid_from = EXCLUDED.valid_from, valid_to = EXCLUDED.valid_to,
+             row_version = xb_links.row_version + 1, updated_at = NOW()
+         RETURNING id",
     )
     .bind(tenant_id)
     .bind(&l_types)
@@ -1945,12 +2090,13 @@ async fn bulk_upsert_links_tx(
     .bind(&l_props)
     .bind(&l_vfrom)
     .bind(&l_vto)
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|err| AppError::Database(format!("bulk UNNEST xb_links failed: {err}")))?;
 
-    let affected = usize::try_from(res.rows_affected()).unwrap_or(cap);
-    Ok((affected, unresolved))
+    let link_ids: Vec<Uuid> = link_rows.iter().map(|r| r.get("id")).collect();
+    record_link_history_by_ids_tx(tx, tenant_id, &link_ids, "UPSERT").await?;
+    Ok((link_rows.len(), unresolved))
 }
 
 fn collect_endpoint_probe(
@@ -2135,4 +2281,267 @@ fn fuse_node_search_hits(
     NodeSearchResponse {
         items: ranked.into_iter().map(|(_, hit)| hit).collect(),
     }
+}
+
+pub(crate) async fn record_node_history_by_ids_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    node_ids: &[Uuid],
+    op_kind: &str,
+    actor_user_id: Option<Uuid>,
+) -> Result<(), AppError> {
+    if node_ids.is_empty() {
+        return Ok(());
+    }
+    let ts: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT CASE
+             WHEN prev.max_vf IS NULL THEN NOW()
+             ELSE GREATEST(clock_timestamp(), NOW(), prev.max_vf + INTERVAL '1 microsecond')
+         END
+         FROM (
+             SELECT MAX(valid_from) AS max_vf
+               FROM xb_node_history
+              WHERE tenant_id = $1 AND node_id = ANY($2)
+         ) prev",
+    )
+    .bind(tenant_id)
+    .bind(node_ids)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("compute xb_node_history timestamp: {err}")))?;
+
+    sqlx::query(
+        "UPDATE xb_node_history
+            SET valid_to = $3
+          WHERE tenant_id = $1 AND node_id = ANY($2) AND valid_to IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(node_ids)
+    .bind(ts)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("close open xb_node_history intervals: {err}")))?;
+
+    sqlx::query(
+        "UPDATE xb_nodes
+            SET updated_at = $3
+          WHERE tenant_id = $1 AND id = ANY($2) AND updated_at < $3",
+    )
+    .bind(tenant_id)
+    .bind(node_ids)
+    .bind(ts)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("sync xb_nodes updated_at with history: {err}")))?;
+
+    sqlx::query(
+        "INSERT INTO xb_node_history (
+             tenant_id, subgraph_slug, node_id, type_name, node_key, row_version,
+             op_kind, title, properties, metrics, field_sources, valid_from, valid_to, actor_user_id
+         )
+         SELECT tenant_id, subgraph_slug, id, type_name, node_key, row_version,
+                $3, title, properties, metrics, COALESCE(field_sources, '{}'::jsonb), $4, NULL, $5
+           FROM xb_nodes
+          WHERE tenant_id = $1 AND id = ANY($2)",
+    )
+    .bind(tenant_id)
+    .bind(node_ids)
+    .bind(op_kind)
+    .bind(ts)
+    .bind(actor_user_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("insert xb_node_history snapshot: {err}")))?;
+    Ok(())
+}
+
+pub(crate) async fn record_node_delete_history_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    node_ids: &[Uuid],
+    actor_user_id: Option<Uuid>,
+) -> Result<(), AppError> {
+    if node_ids.is_empty() {
+        return Ok(());
+    }
+    let incident_links: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM xb_links
+          WHERE tenant_id = $1 AND (src_node_id = ANY($2) OR dst_node_id = ANY($2))",
+    )
+    .bind(tenant_id)
+    .bind(node_ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| {
+        AppError::Database(format!("query incident links before delete history: {err}"))
+    })?;
+    record_link_delete_history_tx(tx, tenant_id, &incident_links).await?;
+
+    let ts: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT GREATEST(
+             clock_timestamp(),
+             NOW(),
+             COALESCE(
+                 (SELECT MAX(valid_from) + INTERVAL '1 microsecond'
+                    FROM xb_node_history
+                   WHERE tenant_id = $1 AND node_id = ANY($2)),
+                 NOW()
+             )
+         )",
+    )
+    .bind(tenant_id)
+    .bind(node_ids)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|err| {
+        AppError::Database(format!("compute delete xb_node_history timestamp: {err}"))
+    })?;
+
+    sqlx::query(
+        "UPDATE xb_node_history
+            SET valid_to = $3
+          WHERE tenant_id = $1 AND node_id = ANY($2) AND valid_to IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(node_ids)
+    .bind(ts)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("close xb_node_history before delete: {err}")))?;
+
+    sqlx::query(
+        "INSERT INTO xb_node_history (
+             tenant_id, subgraph_slug, node_id, type_name, node_key, row_version,
+             op_kind, title, properties, metrics, field_sources, valid_from, valid_to, actor_user_id
+         )
+         SELECT tenant_id, subgraph_slug, id, type_name, node_key, row_version + 1,
+                'DELETE', title, properties, metrics, COALESCE(field_sources, '{}'::jsonb), $3, NULL, $4
+           FROM xb_nodes
+          WHERE tenant_id = $1 AND id = ANY($2)",
+    )
+    .bind(tenant_id)
+    .bind(node_ids)
+    .bind(ts)
+    .bind(actor_user_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("insert DELETE xb_node_history: {err}")))?;
+    Ok(())
+}
+
+pub(crate) async fn record_link_history_by_ids_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    link_ids: &[Uuid],
+    op_kind: &str,
+) -> Result<(), AppError> {
+    if link_ids.is_empty() {
+        return Ok(());
+    }
+    let ts: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT CASE
+             WHEN prev.max_vf IS NULL THEN NOW()
+             ELSE GREATEST(clock_timestamp(), NOW(), prev.max_vf + INTERVAL '1 microsecond')
+         END
+         FROM (
+             SELECT MAX(valid_from) AS max_vf
+               FROM xb_link_history
+              WHERE tenant_id = $1 AND link_id = ANY($2)
+         ) prev",
+    )
+    .bind(tenant_id)
+    .bind(link_ids)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("compute xb_link_history timestamp: {err}")))?;
+
+    sqlx::query(
+        "UPDATE xb_link_history
+            SET valid_to = $3
+          WHERE tenant_id = $1 AND link_id = ANY($2) AND valid_to IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(link_ids)
+    .bind(ts)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("close open xb_link_history intervals: {err}")))?;
+
+    sqlx::query(
+        "INSERT INTO xb_link_history (
+             tenant_id, subgraph_slug, link_id, link_type, src_node_id, dst_node_id,
+             row_version, op_kind, weight, properties, metrics, valid_from, valid_to
+         )
+         SELECT tenant_id, subgraph_slug, id, link_type, src_node_id, dst_node_id,
+                row_version, $3, weight, properties, metrics, $4, NULL
+           FROM xb_links
+          WHERE tenant_id = $1 AND id = ANY($2)",
+    )
+    .bind(tenant_id)
+    .bind(link_ids)
+    .bind(op_kind)
+    .bind(ts)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("insert xb_link_history snapshot: {err}")))?;
+    Ok(())
+}
+
+pub(crate) async fn record_link_delete_history_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    link_ids: &[Uuid],
+) -> Result<(), AppError> {
+    if link_ids.is_empty() {
+        return Ok(());
+    }
+    let ts: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT GREATEST(
+             clock_timestamp(),
+             NOW(),
+             COALESCE(
+                 (SELECT MAX(valid_from) + INTERVAL '1 microsecond'
+                    FROM xb_link_history
+                   WHERE tenant_id = $1 AND link_id = ANY($2)),
+                 NOW()
+             )
+         )",
+    )
+    .bind(tenant_id)
+    .bind(link_ids)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|err| {
+        AppError::Database(format!("compute delete xb_link_history timestamp: {err}"))
+    })?;
+
+    sqlx::query(
+        "UPDATE xb_link_history
+            SET valid_to = $3
+          WHERE tenant_id = $1 AND link_id = ANY($2) AND valid_to IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(link_ids)
+    .bind(ts)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("close xb_link_history before delete: {err}")))?;
+
+    sqlx::query(
+        "INSERT INTO xb_link_history (
+             tenant_id, subgraph_slug, link_id, link_type, src_node_id, dst_node_id,
+             row_version, op_kind, weight, properties, metrics, valid_from, valid_to
+         )
+         SELECT tenant_id, subgraph_slug, id, link_type, src_node_id, dst_node_id,
+                row_version + 1, 'DELETE', weight, properties, metrics, $3, NULL
+           FROM xb_links
+          WHERE tenant_id = $1 AND id = ANY($2)",
+    )
+    .bind(tenant_id)
+    .bind(link_ids)
+    .bind(ts)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| AppError::Database(format!("insert DELETE xb_link_history: {err}")))?;
+    Ok(())
 }

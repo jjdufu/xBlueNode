@@ -4,23 +4,30 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::str::FromStr;
 
 use axpoint_domain::AppError;
+use axpoint_domain::algo::{PersonalizedPageRankParams, hipporag_bipartite_ppr};
 use axpoint_domain::analytics::{
-    AskCitation, AskFeedbackKind, AskIntent, AskTurnRecord, CreateMetricRequest,
-    CreateSavedQueryRequest, FewShotTurn, GroundingEvalRunRecord, GroundingEvalTrack,
-    LinkedColumnHit, LinkedMetricHit, LinkedObjects, MetricDef, MetricDimension, NewAskTurnInput,
-    NewGroundingEvalRunInput, NewQueryHistoryEntry, NewScoreModelInput, NewTransformDraftInput,
-    PromoteScoreModelResponse, QueryHistoryEntry, QueryHistoryKind, QueryHistoryListQuery,
-    QueryHistoryStatus, QueryParamSpec, SavedQuery, SavedQueryKind, SchemaRecallBundle,
-    ScoreModelListQuery, ScoreModelRecord, TransformDraft, TransformDraftStatus, TransformPreview,
-    UpdateMetricRequest, UpdateSavedQueryRequest, ds_column_embedding_id,
+    AskCitation, AskFeedbackKind, AskIntent, AskTurnRecord, CreateDataApiRequest,
+    CreateMetricRequest, CreateSavedQueryRequest, DataApiCallLog, DataApiEndpoint, FewShotTurn,
+    ForecastRunRecord, GroundingEvalRunRecord, GroundingEvalTrack, LinkedColumnHit,
+    LinkedMetricHit, LinkedObjects, MetricDef, MetricDimension, NewAskTurnInput,
+    NewDataApiCallInput, NewGroundingEvalRunInput, NewQueryHistoryEntry, NewScoreModelInput,
+    NewTransformDraftInput, PromoteScoreModelResponse, QueryHistoryEntry, QueryHistoryKind,
+    QueryHistoryListQuery, QueryHistoryStatus, QueryParamSpec, SavedQuery, SavedQueryKind,
+    SchemaRecallBundle, ScoreModelListQuery, ScoreModelRecord, TransformDraft,
+    TransformDraftStatus, TransformPreview, UpdateDataApiRequest, UpdateMetricRequest,
+    UpdateSavedQueryRequest, ds_column_embedding_id,
 };
 use axpoint_domain::axhub::{ColumnProfile, Dataset, DatasetStatus, PaginatedList, SchemaPolicy};
 use axpoint_domain::enums::{
-    DataType, DesignMaturity, JobKind, PiiCategory, RollupGrain, SourceKind, SyncMode,
+    DataType, DesignMaturity, ForecastModelKind, ForecastReconciliation, JobKind, PiiCategory,
+    RollupGrain, SourceKind, SyncMode,
 };
 use axpoint_domain::graph::normalize_name;
 use axpoint_domain::platform::NewJob;
 use axpoint_domain::ports::AnalyticsRepository;
+use axpoint_domain::{ChannelCandidate, RecallChannel};
+
+use crate::DocRecallScope;
 use chrono::{DateTime, TimeZone as _, Utc};
 use pgvector::Vector;
 use sha2::{Digest, Sha256};
@@ -635,6 +642,7 @@ fn decode_ask_turn_row(row: &sqlx::postgres::PgRow) -> Result<AskTurnRecord, App
 
 fn decode_transform_draft_row(row: &sqlx::postgres::PgRow) -> Result<TransformDraft, AppError> {
     let status = parse_transform_draft_status(&row.get::<String, _>("status"))?;
+    let sync_mode = SyncMode::from_str(&row.get::<String, _>("sync_mode"))?;
     let preview_val: serde_json::Value = row.get("preview");
     let preview: TransformPreview = serde_json::from_value(preview_val).unwrap_or_default();
 
@@ -646,10 +654,63 @@ fn decode_transform_draft_row(row: &sqlx::postgres::PgRow) -> Result<TransformDr
         sql_text: row.get("sql_text"),
         preview,
         target_dataset_name: row.get("target_dataset_name"),
+        sync_mode,
+        cursor_column: row.get("cursor_column"),
+        primary_key: row.get("primary_key"),
+        schedule_cron: row.get("schedule_cron"),
         status,
         dataset_id: row.get("dataset_id"),
         created_at: row.get("created_at"),
     })
+}
+
+fn decode_data_api_row(row: &sqlx::postgres::PgRow) -> DataApiEndpoint {
+    let params_val: serde_json::Value = row.get("params_schema");
+    let params_schema: Vec<QueryParamSpec> = serde_json::from_value(params_val).unwrap_or_default();
+    DataApiEndpoint {
+        id: row.get("id"),
+        slug: row.get("slug"),
+        name: row.get("name"),
+        description: row.get("description"),
+        sql_template: row.get("sql_template"),
+        params_schema,
+        rate_limit_rpm: row.get("rate_limit_rpm"),
+        max_rows: row.get("max_rows"),
+        enabled: row.get("enabled"),
+        call_count: row.get("call_count"),
+        last_called_at: row.get("last_called_at"),
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    }
+}
+
+fn decode_data_api_call_row(row: &sqlx::postgres::PgRow) -> DataApiCallLog {
+    DataApiCallLog {
+        id: row.get("id"),
+        api_id: row.get("api_id"),
+        caller_user_id: row.get("caller_user_id"),
+        format: row.get("format"),
+        status_code: row.get("status_code"),
+        row_count: row.get("row_count"),
+        duration_ms: row.get("duration_ms"),
+        params_json: row.get("params_json"),
+        error_code: row.get("error_code"),
+        created_at: row.get("created_at"),
+    }
+}
+
+fn is_valid_data_api_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    if bytes.len() < 2 || bytes.len() > 63 {
+        return false;
+    }
+    if bytes.first().is_none_or(|b| !b.is_ascii_lowercase()) {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
 }
 
 fn decode_dataset_row(row: &sqlx::postgres::PgRow) -> Result<Dataset, AppError> {
@@ -2907,14 +2968,26 @@ impl AnalyticsRepository for PgStore {
         })?;
 
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let sync_mode_str = match input.sync_mode {
+            SyncMode::Snapshot => "SNAPSHOT",
+            SyncMode::Append => "APPEND",
+            SyncMode::Upsert => "UPSERT",
+            SyncMode::LogCdc | SyncMode::SnapshotPkDiff => {
+                return Err(AppError::bad(
+                    "INVALID_ARGUMENT",
+                    "LOG_CDC / SNAPSHOT_PK_DIFF are not valid for DERIVED_VIEW transforms",
+                ));
+            }
+        };
         let row = sqlx::query(
             "INSERT INTO an_transform_drafts (
                  tenant_id, user_id, instruction, source_dataset_ids, sql_text,
-                 preview, target_dataset_name, status
+                 preview, target_dataset_name, sync_mode, cursor_column, primary_key, schedule_cron, status
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'DRAFT')
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'DRAFT')
              RETURNING id, user_id, instruction, source_dataset_ids, sql_text,
-                       preview, target_dataset_name, status, dataset_id, created_at",
+                       preview, target_dataset_name, sync_mode, cursor_column, primary_key,
+                       schedule_cron, status, dataset_id, created_at",
         )
         .bind(tenant_id)
         .bind(input.user_id)
@@ -2923,6 +2996,10 @@ impl AnalyticsRepository for PgStore {
         .bind(&input.sql_text)
         .bind(preview_json)
         .bind(target_name)
+        .bind(sync_mode_str)
+        .bind(&input.cursor_column)
+        .bind(&input.primary_key)
+        .bind(&input.schedule_cron)
         .fetch_one(&mut *tx)
         .await
         .map_err(|err| AppError::Database(format!("insert an_transform_drafts failed: {err}")))?;
@@ -2941,7 +3018,8 @@ impl AnalyticsRepository for PgStore {
         let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
         let maybe_row = sqlx::query(
             "SELECT id, user_id, instruction, source_dataset_ids, sql_text,
-                    preview, target_dataset_name, status, dataset_id, created_at
+                    preview, target_dataset_name, sync_mode, cursor_column, primary_key,
+                    schedule_cron, status, dataset_id, created_at
                FROM an_transform_drafts
               WHERE id = $1",
         )
@@ -2999,7 +3077,8 @@ impl AnalyticsRepository for PgStore {
                     preview = $3
               WHERE id = $1
               RETURNING id, user_id, instruction, source_dataset_ids, sql_text,
-                        preview, target_dataset_name, status, dataset_id, created_at",
+                        preview, target_dataset_name, sync_mode, cursor_column, primary_key,
+                        schedule_cron, status, dataset_id, created_at",
         )
         .bind(id)
         .bind(sql_text)
@@ -3046,7 +3125,8 @@ impl AnalyticsRepository for PgStore {
                     dataset_id = $2
               WHERE id = $1
               RETURNING id, user_id, instruction, source_dataset_ids, sql_text,
-                        preview, target_dataset_name, status, dataset_id, created_at",
+                        preview, target_dataset_name, sync_mode, cursor_column, primary_key,
+                        schedule_cron, status, dataset_id, created_at",
         )
         .bind(id)
         .bind(dataset_id)
@@ -3092,7 +3172,8 @@ impl AnalyticsRepository for PgStore {
                 SET status = 'DISCARDED'
               WHERE id = $1
               RETURNING id, user_id, instruction, source_dataset_ids, sql_text,
-                        preview, target_dataset_name, status, dataset_id, created_at",
+                        preview, target_dataset_name, sync_mode, cursor_column, primary_key,
+                        schedule_cron, status, dataset_id, created_at",
         )
         .bind(id)
         .fetch_one(&mut *tx)
@@ -3499,6 +3580,426 @@ impl AnalyticsRepository for PgStore {
             demoted_model_id,
         }))
     }
+
+    async fn list_data_apis(&self, tenant_id: &str) -> Result<Vec<DataApiEndpoint>, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let rows = sqlx::query(
+            "SELECT id, slug, name, description, sql_template, params_schema,
+                    rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                    created_by, created_at, updated_at
+               FROM an_data_apis
+              ORDER BY created_at DESC",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("list an_data_apis failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit list_data_apis tx: {err}")))?;
+        Ok(rows.iter().map(decode_data_api_row).collect())
+    }
+
+    async fn get_data_api(
+        &self,
+        tenant_id: &str,
+        id: Uuid,
+    ) -> Result<Option<DataApiEndpoint>, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let maybe = sqlx::query(
+            "SELECT id, slug, name, description, sql_template, params_schema,
+                    rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                    created_by, created_at, updated_at
+               FROM an_data_apis
+              WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("get an_data_apis failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit get_data_api tx: {err}")))?;
+        Ok(maybe.as_ref().map(decode_data_api_row))
+    }
+
+    async fn get_data_api_by_slug(
+        &self,
+        tenant_id: &str,
+        slug: &str,
+    ) -> Result<Option<DataApiEndpoint>, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let maybe = sqlx::query(
+            "SELECT id, slug, name, description, sql_template, params_schema,
+                    rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                    created_by, created_at, updated_at
+               FROM an_data_apis
+              WHERE slug = $1",
+        )
+        .bind(slug.trim())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("get an_data_apis by slug failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit get_data_api_by_slug tx: {err}")))?;
+        Ok(maybe.as_ref().map(decode_data_api_row))
+    }
+
+    async fn create_data_api(
+        &self,
+        tenant_id: &str,
+        created_by: Option<Uuid>,
+        req: CreateDataApiRequest,
+    ) -> Result<DataApiEndpoint, AppError> {
+        let slug = req.slug.trim();
+        if !is_valid_data_api_slug(slug) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                format!("data api slug '{slug}' must match ^[a-z][a-z0-9_-]{{1,62}}$"),
+            ));
+        }
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "data api name cannot be empty",
+            ));
+        }
+        if !(1..=60_000).contains(&req.rate_limit_rpm) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "rate_limit_rpm must be in 1..=60000",
+            ));
+        }
+        if !(1..=50_000).contains(&req.max_rows) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "max_rows must be in 1..=50000",
+            ));
+        }
+        let params_json = serde_json::to_value(&req.params_schema).map_err(|err| {
+            AppError::bad(
+                "INVALID_ARGUMENT",
+                format!("serialize params_schema: {err}"),
+            )
+        })?;
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let row = sqlx::query(
+            "INSERT INTO an_data_apis (
+                 tenant_id, slug, name, description, sql_template, params_schema,
+                 rate_limit_rpm, max_rows, enabled, created_by
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             RETURNING id, slug, name, description, sql_template, params_schema,
+                       rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                       created_by, created_at, updated_at",
+        )
+        .bind(tenant_id)
+        .bind(slug)
+        .bind(name)
+        .bind(req.description.trim())
+        .bind(req.sql_template.trim())
+        .bind(params_json)
+        .bind(req.rate_limit_rpm)
+        .bind(req.max_rows)
+        .bind(req.enabled)
+        .bind(created_by)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| {
+            if let sqlx::Error::Database(ref db_err) = err
+                && db_err.code().as_deref() == Some("23505")
+            {
+                return AppError::Conflict("DATA_API_SLUG_TAKEN");
+            }
+            AppError::Database(format!("insert an_data_apis failed: {err}"))
+        })?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit create_data_api tx: {err}")))?;
+        Ok(decode_data_api_row(&row))
+    }
+
+    async fn update_data_api(
+        &self,
+        tenant_id: &str,
+        id: Uuid,
+        req: UpdateDataApiRequest,
+    ) -> Result<Option<DataApiEndpoint>, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let existing_opt = sqlx::query(
+            "SELECT id, slug, name, description, sql_template, params_schema,
+                    rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                    created_by, created_at, updated_at
+               FROM an_data_apis
+              WHERE id = $1
+              FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("lock an_data_apis failed: {err}")))?;
+
+        let Some(existing_row) = existing_opt else {
+            tx.commit()
+                .await
+                .map_err(|err| AppError::Database(format!("commit noop update_data_api: {err}")))?;
+            return Ok(None);
+        };
+        let existing = decode_data_api_row(&existing_row);
+        let name = req.name.map_or(existing.name, |s| s.trim().to_owned());
+        let description = req
+            .description
+            .map_or(existing.description, |s| s.trim().to_owned());
+        let sql_template = req
+            .sql_template
+            .map_or(existing.sql_template, |s| s.trim().to_owned());
+        let params_schema = req.params_schema.unwrap_or(existing.params_schema);
+        let rate_limit_rpm = req.rate_limit_rpm.unwrap_or(existing.rate_limit_rpm);
+        let max_rows = req.max_rows.unwrap_or(existing.max_rows);
+        let enabled = req.enabled.unwrap_or(existing.enabled);
+
+        if !(1..=60_000).contains(&rate_limit_rpm) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "rate_limit_rpm must be in 1..=60000",
+            ));
+        }
+        if !(1..=50_000).contains(&max_rows) {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                "max_rows must be in 1..=50000",
+            ));
+        }
+        let params_json = serde_json::to_value(&params_schema).map_err(|err| {
+            AppError::bad(
+                "INVALID_ARGUMENT",
+                format!("serialize params_schema: {err}"),
+            )
+        })?;
+
+        let updated = sqlx::query(
+            "UPDATE an_data_apis
+                SET name = $2,
+                    description = $3,
+                    sql_template = $4,
+                    params_schema = $5,
+                    rate_limit_rpm = $6,
+                    max_rows = $7,
+                    enabled = $8,
+                    updated_at = NOW()
+              WHERE id = $1
+             RETURNING id, slug, name, description, sql_template, params_schema,
+                       rate_limit_rpm, max_rows, enabled, call_count, last_called_at,
+                       created_by, created_at, updated_at",
+        )
+        .bind(id)
+        .bind(&name)
+        .bind(&description)
+        .bind(&sql_template)
+        .bind(params_json)
+        .bind(rate_limit_rpm)
+        .bind(max_rows)
+        .bind(enabled)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("update an_data_apis failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit update_data_api tx: {err}")))?;
+        Ok(Some(decode_data_api_row(&updated)))
+    }
+
+    async fn delete_data_api(&self, tenant_id: &str, id: Uuid) -> Result<bool, AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let res = sqlx::query("DELETE FROM an_data_apis WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| AppError::Database(format!("delete an_data_apis failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit delete_data_api tx: {err}")))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn record_data_api_call(
+        &self,
+        tenant_id: &str,
+        input: NewDataApiCallInput,
+    ) -> Result<(), AppError> {
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        sqlx::query(
+            "INSERT INTO an_data_api_calls (
+                 tenant_id, api_id, caller_user_id, format, status_code,
+                 row_count, duration_ms, params_json, error_code
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(tenant_id)
+        .bind(input.api_id)
+        .bind(input.caller_user_id)
+        .bind(&input.format)
+        .bind(input.status_code)
+        .bind(input.row_count)
+        .bind(input.duration_ms)
+        .bind(input.params_json)
+        .bind(&input.error_code)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("insert an_data_api_calls failed: {err}")))?;
+
+        sqlx::query(
+            "UPDATE an_data_apis
+                SET call_count = call_count + 1,
+                    last_called_at = NOW()
+              WHERE id = $1",
+        )
+        .bind(input.api_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("increment an_data_apis call_count: {err}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit record_data_api_call tx: {err}")))?;
+        Ok(())
+    }
+
+    async fn list_data_api_calls(
+        &self,
+        tenant_id: &str,
+        api_id: Uuid,
+        limit: u32,
+    ) -> Result<Vec<DataApiCallLog>, AppError> {
+        let capped = i64::from(limit.clamp(1, 200));
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let rows = sqlx::query(
+            "SELECT id, api_id, caller_user_id, format, status_code,
+                    row_count, duration_ms, params_json, error_code, created_at
+               FROM an_data_api_calls
+              WHERE api_id = $1
+              ORDER BY created_at DESC
+              LIMIT $2",
+        )
+        .bind(api_id)
+        .bind(capped)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("list an_data_api_calls failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit list_data_api_calls tx: {err}")))?;
+        Ok(rows.iter().map(decode_data_api_call_row).collect())
+    }
+
+    async fn save_forecast_run(
+        &self,
+        tenant_id: &str,
+        record: &ForecastRunRecord,
+    ) -> Result<ForecastRunRecord, AppError> {
+        if record.model_kind == ForecastModelKind::LightgbmConformal
+            && record.embargo_steps < record.horizon_steps
+        {
+            return Err(AppError::bad(
+                "INVALID_ARGUMENT",
+                format!(
+                    "embargo_steps ({}) must be >= horizon_steps ({}) for LIGHTGBM_CONFORMAL",
+                    record.embargo_steps, record.horizon_steps
+                ),
+            ));
+        }
+
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let row = sqlx::query(
+            "INSERT INTO an_forecast_runs (
+                 id, tenant_id, dataset_name, model_kind, reconciliation,
+                 horizon_steps, embargo_steps, conformal_alpha, status,
+                 spec_json, metrics_json, output_dataset, created_by, created_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+             ON CONFLICT (id) DO UPDATE SET
+                 status = EXCLUDED.status,
+                 metrics_json = EXCLUDED.metrics_json,
+                 output_dataset = EXCLUDED.output_dataset
+             RETURNING id, dataset_name, model_kind, reconciliation,
+                       horizon_steps, embargo_steps, conformal_alpha, status,
+                       spec_json, metrics_json, output_dataset, created_by, created_at",
+        )
+        .bind(record.id)
+        .bind(tenant_id)
+        .bind(&record.dataset_name)
+        .bind(record.model_kind.as_str())
+        .bind(record.reconciliation.as_str())
+        .bind(record.horizon_steps)
+        .bind(record.embargo_steps)
+        .bind(record.conformal_alpha)
+        .bind(&record.status)
+        .bind(&record.spec_json)
+        .bind(&record.metrics_json)
+        .bind(&record.output_dataset)
+        .bind(record.created_by)
+        .bind(record.created_at)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("save an_forecast_runs failed: {err}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit save_forecast_run tx: {err}")))?;
+        decode_forecast_run_row(&row)
+    }
+
+    async fn list_forecast_runs(
+        &self,
+        tenant_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ForecastRunRecord>, AppError> {
+        let capped = i64::from(limit.clamp(1, 200));
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let rows = sqlx::query(
+            "SELECT id, dataset_name, model_kind, reconciliation,
+                    horizon_steps, embargo_steps, conformal_alpha, status,
+                    spec_json, metrics_json, output_dataset, created_by, created_at
+               FROM an_forecast_runs
+              WHERE tenant_id = $1
+              ORDER BY created_at DESC
+              LIMIT $2",
+        )
+        .bind(tenant_id)
+        .bind(capped)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("list an_forecast_runs failed: {err}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit list_forecast_runs tx: {err}")))?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for r in &rows {
+            out.push(decode_forecast_run_row(r)?);
+        }
+        Ok(out)
+    }
+}
+
+/// Request parameters for bitemporal 6-way hypergraph + `HippoRAG 2` PPR recall (`03-STEP49` §49.0).
+#[derive(Debug, Clone)]
+pub struct BitemporalRecallQuery<'a> {
+    /// Natural-language user query text.
+    pub query_text: &'a str,
+    /// Optional dense vector embedding for Channel 1.
+    pub query_embedding: Option<&'a [f32]>,
+    /// Pre-extracted query seed entity surface forms.
+    pub seed_entities: &'a [String],
+    /// Candidate cap per recall channel.
+    pub limit_per_channel: i64,
+    /// Optional document / title-prefix scope pushdown.
+    pub doc_scope: Option<&'a DocRecallScope>,
+    /// Optional historical point-in-time (`NULL` defaults to active `valid_to IS NULL` facts).
+    pub as_of: Option<DateTime<Utc>>,
 }
 
 impl PgStore {
@@ -3615,6 +4116,556 @@ impl PgStore {
         })?;
         Ok(out)
     }
+
+    /// Marks active `hg_edges` belonging to prior documents with the same normalized `doc_title`
+    /// as superseded (`valid_to = new_doc.created_at`, `invalidated_by = new_doc_id`).
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] if updating `hg_edges` fails.
+    pub async fn close_superseded_hg_edges_for_doc(
+        &self,
+        tenant_id: &str,
+        new_doc_id: Uuid,
+        doc_title: &str,
+    ) -> Result<u64, AppError> {
+        let trimmed_title = doc_title.trim();
+        if trimmed_title.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let res = sqlx::query(
+            "WITH new_doc AS (
+                 SELECT id, created_at
+                   FROM hg_docs
+                  WHERE tenant_id = $1 AND id = $2
+             ),
+             old_docs AS (
+                 SELECT d.id
+                   FROM hg_docs d, new_doc nd
+                  WHERE d.tenant_id = $1
+                    AND d.id <> nd.id
+                    AND lower(btrim(d.title)) = lower(btrim($3))
+                    AND d.created_at <= nd.created_at
+             )
+             UPDATE hg_edges ed
+                SET valid_to = COALESCE((SELECT created_at FROM new_doc LIMIT 1), NOW()),
+                    invalidated_by = $2,
+                    updated_at = NOW()
+              WHERE ed.tenant_id = $1
+                AND ed.valid_to IS NULL
+                AND (
+                    (ed.src_type = 'DOC' AND ed.src_id IN (SELECT id FROM old_docs))
+                    OR (ed.src_type = 'PARA' AND ed.src_id IN (
+                        SELECT p.id FROM hg_paras p WHERE p.tenant_id = $1 AND p.doc_id IN (SELECT id FROM old_docs)
+                    ))
+                    OR (ed.dst_type = 'PARA' AND ed.dst_id IN (
+                        SELECT p.id FROM hg_paras p WHERE p.tenant_id = $1 AND p.doc_id IN (SELECT id FROM old_docs)
+                    ))
+                )",
+        )
+        .bind(tenant_id)
+        .bind(new_doc_id)
+        .bind(trimmed_title)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("close superseded hg_edges failed: {err}")))?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit close_superseded_hg_edges tx failed: {err}"))
+        })?;
+        Ok(res.rows_affected())
+    }
+
+    /// Explicitly supersedes `edge_ids` at `NOW()` recording `invalidated_by`.
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] if updating `hg_edges` fails.
+    pub async fn supersede_hg_edges(
+        &self,
+        tenant_id: &str,
+        invalidated_by: Uuid,
+        edge_ids: &[Uuid],
+    ) -> Result<u64, AppError> {
+        if edge_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let res = sqlx::query(
+            "UPDATE hg_edges
+                SET valid_to = NOW(),
+                    invalidated_by = $2,
+                    updated_at = NOW()
+              WHERE tenant_id = $1
+                AND id = ANY($3)
+                AND valid_to IS NULL",
+        )
+        .bind(tenant_id)
+        .bind(invalidated_by)
+        .bind(edge_ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("supersede hg_edges failed: {err}")))?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit supersede_hg_edges tx failed: {err}"))
+        })?;
+        Ok(res.rows_affected())
+    }
+
+    /// Executes 6-way bitemporal document recall (`Vector`, `Bm25`, `EntityLink`, `MultiHop`,
+    /// `HippoRAG 2 PprMultihop`, and `Context`) honoring `valid_to IS NULL` by default or
+    /// `as_of` point-in-time historical edge snapshots (`03-STEP49` §49.0).
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] or [`AppError::BadRequest`] if any recall channel or PPR fails.
+    pub async fn recall_bitemporal_with_scope(
+        &self,
+        tenant_id: &str,
+        req: BitemporalRecallQuery<'_>,
+    ) -> Result<Vec<ChannelCandidate>, AppError> {
+        let cap = req.limit_per_channel.clamp(1, 50);
+        let mut effective_seeds = req.seed_entities.to_vec();
+        if effective_seeds.is_empty() && !req.query_text.trim().is_empty() {
+            effective_seeds = self
+                .match_bitemporal_seed_entities(tenant_id, req.query_text)
+                .await?;
+        }
+
+        let vec_res = match req.query_embedding {
+            Some(v) => {
+                self.recall_vector_scoped(tenant_id, v.to_vec(), v.len(), cap, req.doc_scope)
+                    .await
+            }
+            None => Ok(Vec::new()),
+        };
+        let bm25_res = self
+            .recall_bm25_scoped(tenant_id, req.query_text, cap, req.doc_scope)
+            .await;
+        let ent_res = self
+            .recall_entity_link_bitemporal_scoped(
+                tenant_id,
+                &effective_seeds,
+                cap,
+                req.doc_scope,
+                req.as_of,
+            )
+            .await;
+        let hop_res = self
+            .recall_multi_hop_bitemporal_scoped(
+                tenant_id,
+                &effective_seeds,
+                cap,
+                req.doc_scope,
+                req.as_of,
+            )
+            .await;
+        let ppr_res = self
+            .recall_ppr_multihop_bitemporal_scoped(
+                tenant_id,
+                &effective_seeds,
+                cap,
+                req.doc_scope,
+                req.as_of,
+            )
+            .await;
+
+        let mut all = Vec::new();
+        all.extend(
+            self.filter_paras_bitemporal(tenant_id, vec_res?, req.as_of)
+                .await?,
+        );
+        all.extend(
+            self.filter_paras_bitemporal(tenant_id, bm25_res?, req.as_of)
+                .await?,
+        );
+        all.extend(ent_res?);
+        all.extend(hop_res?);
+        all.extend(ppr_res?);
+
+        let seed_paras: Vec<Uuid> = {
+            let mut seen = BTreeSet::new();
+            all.iter()
+                .filter(|c| seen.insert(c.para_id))
+                .take(4)
+                .map(|c| c.para_id)
+                .collect()
+        };
+        if !seed_paras.is_empty() {
+            let ctx_hits = self
+                .recall_context_bitemporal_scoped(
+                    tenant_id,
+                    &seed_paras,
+                    cap.min(6),
+                    req.doc_scope,
+                    req.as_of,
+                )
+                .await?;
+            all.extend(ctx_hits);
+        }
+
+        Ok(all)
+    }
+
+    async fn match_bitemporal_seed_entities(
+        &self,
+        tenant_id: &str,
+        query_text: &str,
+    ) -> Result<Vec<String>, AppError> {
+        let trimmed = query_text.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name
+               FROM hg_entities
+              WHERE tenant_id = $1
+                AND char_length(name) >= 2
+                AND strpos(lower($2), lower(name)) > 0
+              ORDER BY occur_count DESC, char_length(name) DESC
+              LIMIT 16",
+        )
+        .bind(tenant_id)
+        .bind(trimmed)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("match bitemporal seed entities: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit match_bitemporal_seed_entities tx: {err}"))
+        })?;
+        Ok(names)
+    }
+
+    async fn filter_paras_bitemporal(
+        &self,
+        tenant_id: &str,
+        candidates: Vec<ChannelCandidate>,
+        as_of: Option<DateTime<Utc>>,
+    ) -> Result<Vec<ChannelCandidate>, AppError> {
+        if candidates.is_empty() {
+            return Ok(candidates);
+        }
+        let para_ids: Vec<Uuid> = candidates.iter().map(|c| c.para_id).collect();
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let allowed_ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT p.id
+               FROM hg_paras p
+              WHERE p.tenant_id = $1
+                AND p.id = ANY($2)
+                AND (
+                    NOT EXISTS (
+                        SELECT 1 FROM hg_edges ce
+                         WHERE ce.tenant_id = $1 AND ce.dst_id = p.id AND ce.rel_type = 'CONTAINS'
+                    )
+                    OR EXISTS (
+                        SELECT 1 FROM hg_edges ce
+                         WHERE ce.tenant_id = $1
+                           AND ce.dst_id = p.id
+                           AND ce.rel_type = 'CONTAINS'
+                           AND (
+                               ($3::timestamptz IS NULL AND ce.valid_to IS NULL)
+                               OR ($3::timestamptz IS NOT NULL AND ce.valid_from <= $3 AND (ce.valid_to IS NULL OR ce.valid_to > $3))
+                           )
+                    )
+                )",
+        )
+        .bind(tenant_id)
+        .bind(&para_ids)
+        .bind(as_of)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("filter_paras_bitemporal failed: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit filter_paras_bitemporal: {err}")))?;
+
+        let allowed_set: BTreeSet<Uuid> = allowed_ids.into_iter().collect();
+        Ok(candidates
+            .into_iter()
+            .filter(|c| allowed_set.contains(&c.para_id))
+            .collect())
+    }
+
+    async fn recall_entity_link_bitemporal_scoped(
+        &self,
+        tenant_id: &str,
+        seed_entities: &[String],
+        limit: i64,
+        doc_scope: Option<&DocRecallScope>,
+        as_of: Option<DateTime<Utc>>,
+    ) -> Result<Vec<ChannelCandidate>, AppError> {
+        if seed_entities.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let (doc_ids_opt, title_like_opt) = unpack_doc_scope_for_repo(doc_scope);
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (p.id) p.id AS para_id, p.doc_id, d.title AS doc_title, p.content,
+                    ent.name AS matched_entity, ent.occur_count
+               FROM hg_entities ent
+               JOIN hg_edges ed
+                 ON ed.dst_id = ent.id
+                AND ed.rel_type = 'MENTIONS'
+                AND (
+                    ($6::timestamptz IS NULL AND ed.valid_to IS NULL)
+                    OR ($6::timestamptz IS NOT NULL AND ed.valid_from <= $6 AND (ed.valid_to IS NULL OR ed.valid_to > $6))
+                )
+               JOIN hg_paras p ON p.id = ed.src_id
+               JOIN hg_docs d ON d.id = p.doc_id
+              WHERE ent.tenant_id = $1
+                AND ent.name = ANY($2)
+                AND ($4::uuid[] IS NULL OR d.id = ANY($4))
+                AND ($5::text IS NULL OR d.title LIKE $5 ESCAPE '\\')
+              ORDER BY p.id, ent.occur_count DESC
+              LIMIT $3",
+        )
+        .bind(tenant_id)
+        .bind(seed_entities)
+        .bind(limit)
+        .bind(doc_ids_opt)
+        .bind(title_like_opt.as_deref())
+        .bind(as_of)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("bitemporal entity_link recall failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!(
+                "commit bitemporal entity_link recall tx failed: {err}"
+            ))
+        })?;
+        Ok(decode_recall_rows(&rows, RecallChannel::EntityLink, |r| {
+            let name: String = r.try_get("matched_entity").unwrap_or_default();
+            Some(format!("seed_entity={name}"))
+        }))
+    }
+
+    async fn recall_multi_hop_bitemporal_scoped(
+        &self,
+        tenant_id: &str,
+        seed_entities: &[String],
+        limit: i64,
+        doc_scope: Option<&DocRecallScope>,
+        as_of: Option<DateTime<Utc>>,
+    ) -> Result<Vec<ChannelCandidate>, AppError> {
+        if seed_entities.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let (doc_ids_opt, title_like_opt) = unpack_doc_scope_for_repo(doc_scope);
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (p.id) p.id AS para_id, p.doc_id, d.title AS doc_title, p.content,
+                    e1.name AS src_name, rel.fact, e2.name AS dst_name
+               FROM hg_entities e1
+               JOIN hg_edges rel
+                 ON (rel.src_id = e1.id OR rel.dst_id = e1.id)
+                AND rel.rel_type = 'RELATES'
+                AND (
+                    ($6::timestamptz IS NULL AND rel.valid_to IS NULL)
+                    OR ($6::timestamptz IS NOT NULL AND rel.valid_from <= $6 AND (rel.valid_to IS NULL OR rel.valid_to > $6))
+                )
+               JOIN hg_entities e2 ON e2.id = CASE WHEN rel.src_id = e1.id THEN rel.dst_id ELSE rel.src_id END
+               JOIN hg_edges m
+                 ON m.dst_id = e2.id
+                AND m.rel_type = 'MENTIONS'
+                AND (
+                    ($6::timestamptz IS NULL AND m.valid_to IS NULL)
+                    OR ($6::timestamptz IS NOT NULL AND m.valid_from <= $6 AND (m.valid_to IS NULL OR m.valid_to > $6))
+                )
+               JOIN hg_paras p ON p.id = m.src_id
+               JOIN hg_docs d ON d.id = p.doc_id
+              WHERE e1.tenant_id = $1
+                AND e1.name = ANY($2)
+                AND ($4::uuid[] IS NULL OR d.id = ANY($4))
+                AND ($5::text IS NULL OR d.title LIKE $5 ESCAPE '\\')
+              ORDER BY p.id, rel.weight DESC
+              LIMIT $3",
+        )
+        .bind(tenant_id)
+        .bind(seed_entities)
+        .bind(limit)
+        .bind(doc_ids_opt)
+        .bind(title_like_opt.as_deref())
+        .bind(as_of)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("bitemporal multi_hop recall failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!(
+                "commit bitemporal multi_hop recall tx failed: {err}"
+            ))
+        })?;
+        Ok(decode_recall_rows(&rows, RecallChannel::MultiHop, |r| {
+            let s: String = r.try_get("src_name").unwrap_or_default();
+            let o: String = r.try_get("dst_name").unwrap_or_default();
+            let f: String = r.try_get("fact").unwrap_or_default();
+            Some(format!("{s} -> {o}: {f}"))
+        }))
+    }
+
+    async fn recall_context_bitemporal_scoped(
+        &self,
+        tenant_id: &str,
+        seed_para_ids: &[Uuid],
+        limit: i64,
+        doc_scope: Option<&DocRecallScope>,
+        as_of: Option<DateTime<Utc>>,
+    ) -> Result<Vec<ChannelCandidate>, AppError> {
+        if seed_para_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let (doc_ids_opt, title_like_opt) = unpack_doc_scope_for_repo(doc_scope);
+        let rows = sqlx::query(
+            "SELECT DISTINCT p.id AS para_id, p.doc_id, d.title AS doc_title, p.content
+               FROM hg_edges ed
+               JOIN hg_paras p ON (p.id = ed.dst_id OR p.id = ed.src_id)
+               JOIN hg_docs d ON d.id = p.doc_id
+              WHERE ed.tenant_id = $1
+                AND ed.rel_type = 'NEXT_PARA'
+                AND (
+                    ($6::timestamptz IS NULL AND ed.valid_to IS NULL)
+                    OR ($6::timestamptz IS NOT NULL AND ed.valid_from <= $6 AND (ed.valid_to IS NULL OR ed.valid_to > $6))
+                )
+                AND (ed.src_id = ANY($2) OR ed.dst_id = ANY($2))
+                AND NOT (p.id = ANY($2))
+                AND ($4::uuid[] IS NULL OR d.id = ANY($4))
+                AND ($5::text IS NULL OR d.title LIKE $5 ESCAPE '\\')
+              LIMIT $3",
+        )
+        .bind(tenant_id)
+        .bind(seed_para_ids)
+        .bind(limit)
+        .bind(doc_ids_opt)
+        .bind(title_like_opt.as_deref())
+        .bind(as_of)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("bitemporal context recall failed: {err}")))?;
+        tx.commit().await.map_err(|err| {
+            AppError::Database(format!("commit bitemporal context recall tx failed: {err}"))
+        })?;
+        Ok(decode_recall_rows(&rows, RecallChannel::Context, |_| {
+            Some(String::from("adjacent_para_context"))
+        }))
+    }
+
+    /// Channel 6: `HippoRAG 2` Personalized `PageRank` multi-hop recall over bitemporal
+    /// `hg_entities <-> hg_paras` bipartite + `RELATES` neighborhood (`03-STEP49` §49.0).
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] or [`AppError::BadRequest`] if querying or PPR computation fails.
+    pub async fn recall_ppr_multihop_bitemporal_scoped(
+        &self,
+        tenant_id: &str,
+        seed_entities: &[String],
+        limit: i64,
+        doc_scope: Option<&DocRecallScope>,
+        as_of: Option<DateTime<Utc>>,
+    ) -> Result<Vec<ChannelCandidate>, AppError> {
+        if seed_entities.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = begin_tenant_tx(self.pool(), tenant_id).await?;
+        let seed_rows = sqlx::query(
+            "SELECT id, occur_count
+               FROM hg_entities
+              WHERE tenant_id = $1
+                AND name = ANY($2)
+              ORDER BY occur_count DESC, id ASC
+              LIMIT 32",
+        )
+        .bind(tenant_id)
+        .bind(seed_entities)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("load PPR seed entities failed: {err}")))?;
+        if seed_rows.is_empty() {
+            tx.commit().await.map_err(|err| {
+                AppError::Database(format!("commit empty PPR recall tx failed: {err}"))
+            })?;
+            return Ok(Vec::new());
+        }
+
+        let mut seed_weights = std::collections::BTreeMap::new();
+        let mut frontier = BTreeSet::new();
+        for r in &seed_rows {
+            let id: Uuid = r.get("id");
+            let occ: i32 = r.try_get("occur_count").unwrap_or(1).max(1);
+            seed_weights.insert(id, 1.0 / f64::from(occ).sqrt());
+            frontier.insert(id);
+        }
+
+        let rel_rows = sqlx::query(
+            "SELECT src_id, dst_id, weight
+               FROM hg_edges
+              WHERE tenant_id = $1
+                AND rel_type = 'RELATES'
+                AND src_type = 'ENTITY'
+                AND dst_type = 'ENTITY'
+                AND (
+                    ($2::timestamptz IS NULL AND valid_to IS NULL)
+                    OR ($2::timestamptz IS NOT NULL AND valid_from <= $2 AND (valid_to IS NULL OR valid_to > $2))
+                )
+              ORDER BY weight DESC, id ASC
+              LIMIT 2000",
+        )
+        .bind(tenant_id)
+        .bind(as_of)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("load PPR RELATES edges failed: {err}")))?;
+
+        let mut all_relates = Vec::with_capacity(rel_rows.len());
+        for r in &rel_rows {
+            all_relates.push((
+                r.get::<Uuid, _>("src_id"),
+                r.get::<Uuid, _>("dst_id"),
+                r.get::<f64, _>("weight"),
+            ));
+        }
+        let (frontier_vec, entity_relations) = expand_ppr_entity_frontier(frontier, all_relates);
+
+        let (doc_ids_opt, title_like_opt) = unpack_doc_scope_for_repo(doc_scope);
+        let mention_rows = sqlx::query(
+            "SELECT p.id AS para_id, p.doc_id, d.title AS doc_title, p.content,
+                    ed.dst_id AS entity_id, ed.weight
+               FROM hg_edges ed
+               JOIN hg_paras p ON p.id = ed.src_id
+               JOIN hg_docs d ON d.id = p.doc_id
+              WHERE ed.tenant_id = $1
+                AND ed.rel_type = 'MENTIONS'
+                AND ed.src_type = 'PARA'
+                AND ed.dst_type = 'ENTITY'
+                AND ed.dst_id = ANY($2)
+                AND (
+                    ($5::timestamptz IS NULL AND ed.valid_to IS NULL)
+                    OR ($5::timestamptz IS NOT NULL AND ed.valid_from <= $5 AND (ed.valid_to IS NULL OR ed.valid_to > $5))
+                )
+                AND ($3::uuid[] IS NULL OR d.id = ANY($3))
+                AND ($4::text IS NULL OR d.title LIKE $4 ESCAPE '\\')
+              LIMIT 2000",
+        )
+        .bind(tenant_id)
+        .bind(&frontier_vec)
+        .bind(doc_ids_opt)
+        .bind(title_like_opt.as_deref())
+        .bind(as_of)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| AppError::Database(format!("load PPR MENTIONS edges failed: {err}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Database(format!("commit PPR recall tx failed: {err}")))?;
+
+        build_ppr_candidates_from_mentions(
+            &frontier_vec,
+            &mention_rows,
+            &entity_relations,
+            seed_weights,
+            limit,
+        )
+    }
 }
 
 fn score_and_sort_schema_bundle(
@@ -3686,6 +4737,7 @@ async fn append_para_related_nodes_tx(
           WHERE ed.src_type = 'PARA'
             AND ed.dst_type = 'ENTITY'
             AND ed.rel_type = 'MENTIONS'
+            AND ed.valid_to IS NULL
             AND ed.src_id = ANY($1)
           ORDER BY n.title ASC",
     )
@@ -3839,6 +4891,156 @@ fn decode_score_model_row(row: &sqlx::postgres::PgRow) -> Result<ScoreModelRecor
         created_at: row.get("created_at"),
         promoted_at: row.get("promoted_at"),
     })
+}
+
+fn decode_forecast_run_row(row: &sqlx::postgres::PgRow) -> Result<ForecastRunRecord, AppError> {
+    let model_raw: String = row.get("model_kind");
+    let model_kind = ForecastModelKind::from_str(&model_raw).map_err(|_| {
+        AppError::Database(format!(
+            "unknown ForecastModelKind in an_forecast_runs: {model_raw}"
+        ))
+    })?;
+    let recon_raw: String = row.get("reconciliation");
+    let reconciliation = ForecastReconciliation::from_str(&recon_raw).map_err(|_| {
+        AppError::Database(format!(
+            "unknown ForecastReconciliation in an_forecast_runs: {recon_raw}"
+        ))
+    })?;
+    Ok(ForecastRunRecord {
+        id: row.get("id"),
+        dataset_name: row.get("dataset_name"),
+        model_kind,
+        reconciliation,
+        horizon_steps: row.get("horizon_steps"),
+        embargo_steps: row.get("embargo_steps"),
+        conformal_alpha: row.get("conformal_alpha"),
+        status: row.get("status"),
+        spec_json: row.get("spec_json"),
+        metrics_json: row.get("metrics_json"),
+        output_dataset: row.get("output_dataset"),
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+    })
+}
+
+fn unpack_doc_scope_for_repo(scope: Option<&DocRecallScope>) -> (Option<&[Uuid]>, Option<String>) {
+    let Some(s) = scope else {
+        return (None, None);
+    };
+    let doc_ids = (!s.doc_ids.is_empty()).then_some(s.doc_ids.as_slice());
+    let title_like = s.doc_title_prefix.as_deref().and_then(|raw| {
+        let t = raw.trim();
+        if t.is_empty() {
+            None
+        } else {
+            let escaped = t
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            Some(format!("{escaped}%"))
+        }
+    });
+    (doc_ids, title_like)
+}
+
+fn decode_recall_rows<F>(
+    rows: &[sqlx::postgres::PgRow],
+    channel: RecallChannel,
+    evidence_fn: F,
+) -> Vec<ChannelCandidate>
+where
+    F: Fn(&sqlx::postgres::PgRow) -> Option<String>,
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for (idx, r) in rows.iter().enumerate() {
+        out.push(ChannelCandidate {
+            para_id: r.get("para_id"),
+            doc_id: r.get("doc_id"),
+            doc_title: r.get("doc_title"),
+            content: r.get("content"),
+            channel,
+            rank: u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX),
+            trace: evidence_fn(r),
+        });
+    }
+    out
+}
+
+fn expand_ppr_entity_frontier(
+    mut frontier: BTreeSet<Uuid>,
+    all_relates: Vec<(Uuid, Uuid, f64)>,
+) -> (Vec<Uuid>, Vec<(Uuid, Uuid, f64)>) {
+    for _ in 0..3 {
+        let mut next_frontier = frontier.clone();
+        for &(u, v, _) in &all_relates {
+            if frontier.contains(&u) || frontier.contains(&v) {
+                next_frontier.insert(u);
+                next_frontier.insert(v);
+            }
+        }
+        if next_frontier.len() == frontier.len() || next_frontier.len() > 1024 {
+            frontier = next_frontier;
+            break;
+        }
+        frontier = next_frontier;
+    }
+    let frontier_vec: Vec<Uuid> = frontier.iter().copied().collect();
+    let entity_relations = all_relates
+        .into_iter()
+        .filter(|&(u, v, _)| frontier.contains(&u) && frontier.contains(&v))
+        .collect();
+    (frontier_vec, entity_relations)
+}
+
+fn build_ppr_candidates_from_mentions(
+    entity_ids: &[Uuid],
+    mention_rows: &[sqlx::postgres::PgRow],
+    entity_relations: &[(Uuid, Uuid, f64)],
+    seed_weights: std::collections::BTreeMap<Uuid, f64>,
+    limit: i64,
+) -> Result<Vec<ChannelCandidate>, AppError> {
+    if mention_rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut para_meta: HashMap<Uuid, (Uuid, String, String)> = HashMap::new();
+    let mut mentions = Vec::with_capacity(mention_rows.len());
+    for r in mention_rows {
+        let para_id: Uuid = r.get("para_id");
+        let doc_id: Uuid = r.get("doc_id");
+        let doc_title: String = r.get("doc_title");
+        let content: String = r.get("content");
+        let entity_id: Uuid = r.get("entity_id");
+        let weight: f64 = r.try_get("weight").unwrap_or(1.0);
+        para_meta
+            .entry(para_id)
+            .or_insert((doc_id, doc_title, content));
+        mentions.push((para_id, entity_id, weight));
+    }
+    let para_ids: Vec<Uuid> = para_meta.keys().copied().collect();
+    let params = PersonalizedPageRankParams {
+        seed_weights,
+        ..PersonalizedPageRankParams::default()
+    };
+    let ranked =
+        hipporag_bipartite_ppr(entity_ids, &para_ids, &mentions, entity_relations, &params)?;
+    let cap = usize::try_from(limit.max(1)).unwrap_or(12);
+    let mut out = Vec::new();
+    for (idx, item) in ranked.into_iter().take(cap).enumerate() {
+        let Some((doc_id, doc_title, content)) = para_meta.remove(&item.node_id) else {
+            continue;
+        };
+        let score = item.score.unwrap_or(0.0);
+        out.push(ChannelCandidate {
+            para_id: item.node_id,
+            doc_id,
+            doc_title,
+            content,
+            channel: RecallChannel::PprMultihop,
+            rank: u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX),
+            trace: Some(format!("ppr_score={score:.6}")),
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

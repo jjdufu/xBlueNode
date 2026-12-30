@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { axflowApi } from "@/lib/api/axflow";
 import { ApiError } from "@/lib/api/client";
+import { isEnterSubmit } from "@/lib/keyboard";
 import {
   chatWithAgent,
   deleteConversation,
@@ -116,6 +117,13 @@ export function ChatWorkbench({
 
   const abortRef = useRef<AbortController | null>(null);
   const nextLocalMsgIdRef = useRef<number>(-1);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
 
   const conversationsQuery = useQuery({
     queryKey: ["axagent", "conversations", effectiveAgent?.id ?? "none"],
@@ -645,10 +653,10 @@ export function ChatWorkbench({
                       {canRun && (
                         <button
                           type="button"
-                          title={tx("删除会话", "Delete")}
+                          aria-label={tx("删除会话", "Delete")}
                           data-testid={`delete-conv-btn-${conv.id}`}
                           onClick={() => void handleDeleteConversation(conv.id)}
-                          className="opacity-60 hover:opacity-100 p-1 rounded-md hover:bg-hover-bg text-muted-foreground hover:text-foreground cursor-pointer"
+                          className="opacity-60 hover:opacity-100 focus-visible:opacity-100 p-1 rounded-md hover:bg-hover-bg text-muted-foreground hover:text-foreground cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -843,7 +851,7 @@ export function ChatWorkbench({
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (isEnterSubmit(e)) {
                   e.preventDefault();
                   void handleSendMessage();
                 }

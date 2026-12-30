@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   AlertTriangle,
@@ -50,8 +50,24 @@ export function NodeDrawer({
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
+  const detailsReqIdRef = useRef(0);
+  const detailsAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      detailsAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadNodeDetails = useCallback(async (ctx: SelectedNodeContext) => {
+    detailsAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailsAbortRef.current = controller;
+    const reqId = ++detailsReqIdRef.current;
+
     setLoading(true);
     setBusyMsg(null);
     try {
@@ -63,11 +79,25 @@ export function NodeDrawer({
 
       if (isUuid) {
         loaded = await xblueApi.getNode(ctx.nodeId).catch(() => null);
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          reqId !== detailsReqIdRef.current
+        ) {
+          return;
+        }
       }
       if (!loaded && ctx.typeName && ctx.nodeKey) {
         const domainObj = await xblueApi
           .getDomainObject(ctx.typeName, ctx.nodeKey)
           .catch(() => null);
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          reqId !== detailsReqIdRef.current
+        ) {
+          return;
+        }
         if (domainObj && domainObj.id) {
           loaded = {
             id: domainObj.id,
@@ -88,6 +118,13 @@ export function NodeDrawer({
             k: 1,
           })
           .catch(() => ({ items: [] }));
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          reqId !== detailsReqIdRef.current
+        ) {
+          return;
+        }
         loaded = searchRes.items[0] ?? null;
       }
 
@@ -122,19 +159,35 @@ export function NodeDrawer({
             .listAlerts({ node_id: loaded.id, limit: 10 })
             .catch(() => ({ items: [], next_cursor: null })),
         ]);
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          reqId !== detailsReqIdRef.current
+        ) {
+          return;
+        }
         setDocs(Array.isArray(docRes?.items) ? docRes.items : []);
         setAlerts(Array.isArray(alertRes?.items) ? alertRes.items : []);
       }
     } finally {
-      setLoading(false);
+      if (
+        mountedRef.current &&
+        !controller.signal.aborted &&
+        reqId === detailsReqIdRef.current
+      ) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     if (!selected) {
+      detailsAbortRef.current?.abort();
+      detailsReqIdRef.current += 1;
       setNode(null);
       setDocs([]);
       setAlerts([]);
+      setLoading(false);
       return;
     }
     void loadNodeDetails(selected);

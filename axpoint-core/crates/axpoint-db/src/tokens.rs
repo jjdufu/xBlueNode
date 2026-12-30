@@ -325,3 +325,109 @@ impl CredentialStore for PgStore {
         Ok(())
     }
 }
+
+/// Input parameters for storing a single-use MCP OAuth 2.0 `S256` PKCE authorization code (`04-STEP44` §44.1).
+#[derive(Debug, Clone)]
+pub struct NewMcpOauthCodeInput {
+    /// Hex SHA-256 digest of the one-time authorization code.
+    pub code_hash: String,
+    /// Authenticated user UUID authorizing the MCP client.
+    pub user_id: Uuid,
+    /// OAuth 2.0 `client_id`.
+    pub client_id: String,
+    /// Exact OAuth 2.0 `redirect_uri`.
+    pub redirect_uri: String,
+    /// `S256` `BASE64URL_NOPAD(SHA256(code_verifier))` challenge string.
+    pub code_challenge: String,
+    /// Granted OAuth scopes (defaults to `["MCP_CALL"]`).
+    pub scopes: Vec<String>,
+    /// Expiration timestamp (`NOW() + 10m`).
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Atomically consumed MCP OAuth 2.0 PKCE authorization code returned by `ax_consume_mcp_oauth_code`.
+#[derive(Debug, Clone)]
+pub struct ConsumedMcpOauthCode {
+    /// Issuing tenant identifier.
+    pub tenant_id: String,
+    /// Authorizing user UUID.
+    pub user_id: Uuid,
+    /// Bound OAuth `client_id`.
+    pub client_id: String,
+    /// Bound OAuth `redirect_uri`.
+    pub redirect_uri: String,
+    /// Stored `S256` `code_challenge`.
+    pub code_challenge: String,
+    /// Stored OAuth scopes.
+    pub scopes: Vec<String>,
+}
+
+impl PgStore {
+    /// Persists a single-use MCP OAuth 2.0 PKCE authorization code in `sec_mcp_oauth_codes`.
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] if inserting into `sec_mcp_oauth_codes` fails.
+    pub async fn store_mcp_oauth_code(
+        &self,
+        tenant_id: &str,
+        input: NewMcpOauthCodeInput,
+    ) -> Result<(), AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let scopes = if input.scopes.is_empty() {
+            vec![String::from("MCP_CALL")]
+        } else {
+            input.scopes
+        };
+        sqlx::query(
+            "INSERT INTO sec_mcp_oauth_codes (
+                code_hash, tenant_id, user_id, client_id, redirect_uri, code_challenge, scopes, expires_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(&input.code_hash)
+        .bind(tenant_id)
+        .bind(input.user_id)
+        .bind(&input.client_id)
+        .bind(&input.redirect_uri)
+        .bind(&input.code_challenge)
+        .bind(&scopes)
+        .bind(input.expires_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::Database(format!("insert sec_mcp_oauth_codes failed: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(format!("commit store_mcp_oauth_code tx: {e}")))?;
+        Ok(())
+    }
+
+    /// Atomically consumes an unexpired, unconsumed MCP OAuth 2.0 PKCE code via `ax_consume_mcp_oauth_code`.
+    ///
+    /// # Errors
+    /// Returns [`AppError::Database`] if executing `ax_consume_mcp_oauth_code` fails.
+    pub async fn consume_mcp_oauth_code(
+        &self,
+        code_hash: &str,
+    ) -> Result<Option<ConsumedMcpOauthCode>, AppError> {
+        let row_opt = sqlx::query(
+            "SELECT tenant_id, user_id, client_id, redirect_uri, code_challenge, scopes
+               FROM ax_consume_mcp_oauth_code($1)",
+        )
+        .bind(code_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| AppError::Database(format!("ax_consume_mcp_oauth_code failed: {e}")))?;
+
+        let Some(row) = row_opt else {
+            return Ok(None);
+        };
+        Ok(Some(ConsumedMcpOauthCode {
+            tenant_id: row.get("tenant_id"),
+            user_id: row.get("user_id"),
+            client_id: row.get("client_id"),
+            redirect_uri: row.get("redirect_uri"),
+            code_challenge: row.get("code_challenge"),
+            scopes: row.get("scopes"),
+        }))
+    }
+}

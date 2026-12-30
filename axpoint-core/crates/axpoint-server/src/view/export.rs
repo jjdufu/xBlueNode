@@ -76,6 +76,19 @@ pub struct ExportBuildDeps<'a, S: ?Sized> {
     pub data_root: &'a Path,
 }
 
+fn is_non_retryable_export_error(err: &AppError) -> bool {
+    matches!(
+        err,
+        AppError::BadRequest { .. }
+            | AppError::NotFound(_)
+            | AppError::Forbidden(_)
+            | AppError::Unsupported(_)
+            | AppError::PayloadTooLarge(_)
+            | AppError::Unprocessable { .. }
+            | AppError::UnprocessableDetails { .. }
+    )
+}
+
 /// Background `ax_jobs` handler for `JobKind::Export` (`10-STEP11-12` §12.5.1).
 pub struct ExportJobHandler<S, P> {
     /// Persistence store.
@@ -127,16 +140,28 @@ where
             match self.execute_export_job(&job.tenant_id, export_id).await {
                 Ok(val) => Ok(val),
                 Err(err) => {
-                    let msg = err.client_message();
-                    if let Err(db_err) = self
-                        .store
-                        .fail_export_job(&job.tenant_id, export_id, &msg)
-                        .await
-                    {
+                    let terminal =
+                        is_non_retryable_export_error(&err) || job.attempt >= job.max_attempts;
+                    if terminal {
+                        let msg = err.client_message();
+                        if let Err(db_err) = self
+                            .store
+                            .fail_export_job(&job.tenant_id, export_id, &msg)
+                            .await
+                        {
+                            tracing::warn!(
+                                %export_id,
+                                error = %db_err,
+                                "failed to mark xv_export_jobs FAILED"
+                            );
+                        }
+                    } else {
                         tracing::warn!(
                             %export_id,
-                            error = %db_err,
-                            "failed to mark xv_export_jobs FAILED"
+                            attempt = job.attempt,
+                            max_attempts = job.max_attempts,
+                            error = %err,
+                            "export job failed with transient error; leaving status runnable for retry"
                         );
                     }
                     Err(err)
@@ -2591,7 +2616,7 @@ mod chart_builder {
             lo + 100.0
         };
         let ramp = if is_dark {
-            json!(["#18181b", "#3b82f6"])
+            json!(["#141a25", "#3b82f6"])
         } else {
             json!(["#eff6ff", "#2563eb"])
         };
@@ -3583,5 +3608,39 @@ mod tests {
         let header = build_content_disposition("供应概览.xlsx");
         assert!(header.starts_with("attachment; filename=\"____.xlsx\"; filename*=UTF-8''"));
         assert!(header.contains("%E4%BE%9B%E5%BA%94%E6%A6%82%E8%A7%88.xlsx"));
+    }
+
+    #[test]
+    fn export_retry_classifies_terminal_vs_transient_errors() {
+        assert!(is_non_retryable_export_error(&AppError::bad(
+            "INVALID_ARGUMENT",
+            "bad"
+        )));
+        assert!(is_non_retryable_export_error(&AppError::NotFound(
+            "EXPORT_NOT_FOUND"
+        )));
+        assert!(is_non_retryable_export_error(&AppError::Forbidden(
+            "PERMISSION_DENIED"
+        )));
+        assert!(is_non_retryable_export_error(&AppError::Unsupported(
+            "UNSUPPORTED_FORMAT"
+        )));
+        assert!(is_non_retryable_export_error(&AppError::PayloadTooLarge(
+            "PAYLOAD_TOO_LARGE"
+        )));
+        assert!(is_non_retryable_export_error(&AppError::unprocessable(
+            "INVALID_TEMPLATE",
+            "bad template"
+        )));
+
+        assert!(!is_non_retryable_export_error(&AppError::Upstream(
+            String::from("sidecar 503")
+        )));
+        assert!(!is_non_retryable_export_error(&AppError::Timeout(
+            "SIDECAR_TIMEOUT"
+        )));
+        assert!(!is_non_retryable_export_error(&AppError::Database(
+            String::from("connection reset")
+        )));
     }
 }

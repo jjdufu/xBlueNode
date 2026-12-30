@@ -1095,6 +1095,7 @@ export function buildEChartsOption(
     const defaultNumericIdx = findFirstNumericColIdx(data, new Set([xIdx]));
     const pureMarkLine = buildPureMarkLine();
 
+    const compactCategoryAxis = categories.length <= 10;
     const categoryAxisDef: Record<string, unknown> = {
       type: "category",
       data: categories,
@@ -1102,9 +1103,10 @@ export function buildEChartsOption(
       axisLabel: {
         color: tokens.subtext,
         fontFamily,
-        fontSize: 11,
-        ...(!isHorizontalBar ? { width: 96, overflow: "truncate" } : {}),
-        hideOverlap: true,
+        fontSize: isHorizontalBar && categories.length >= 8 ? 10 : 11,
+        ...(!isHorizontalBar ? { width: 72, overflow: "truncate" } : {}),
+        ...(compactCategoryAxis ? { interval: 0 } : {}),
+        hideOverlap: !compactCategoryAxis,
       },
       axisLine: { lineStyle: { color: tokens.axisLine } },
     };

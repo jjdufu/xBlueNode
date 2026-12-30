@@ -28,7 +28,9 @@ pub use cassette::{
 };
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Client, StatusCode};
-pub use router::{LlmRouter, ProviderSecretResolver, RoutedTurnOutcome, RouterTurnRequest};
+pub use router::{
+    LlmRouter, ProviderSecretResolver, RerankPassageScore, RoutedTurnOutcome, RouterTurnRequest,
+};
 pub use schema_draft::{
     GeneratedSchemaDraft, MAX_SCHEMA_DRAFT_ATTEMPTS, SCHEMA_DRAFT_SYSTEM_PROMPT, SchemaDraftInput,
     build_schema_draft_user_prompt, generate_schema_draft, parse_schema_doc_lenient,
@@ -667,7 +669,7 @@ impl AiGateway {
         if egress_session.is_empty() {
             return Ok(raw_content);
         }
-        let tenant_key = router::resolve_tenant_mask_key(&self.default_tenant);
+        let tenant_key = router::resolve_tenant_mask_key(&self.default_tenant)?;
         Ok(axpoint_security::pii_local::restore_from_egress(
             &raw_content,
             &egress_session,

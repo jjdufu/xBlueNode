@@ -4,6 +4,7 @@
 pub mod action;
 pub mod ai_gen;
 pub mod cache;
+pub mod copilot;
 pub mod data;
 pub mod deps;
 pub mod events;

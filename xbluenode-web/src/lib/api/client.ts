@@ -175,8 +175,11 @@ async function fetchWithSingleFlightRefresh(
   return resp;
 }
 
-/** Sends an authenticated HTTP request and parses the JSON response. */
-export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+/** Sends an authenticated HTTP request and returns the raw ok Response. */
+export async function requestResponse(
+  url: string,
+  init?: RequestInit
+): Promise<Response> {
   const resp = await fetchWithSingleFlightRefresh(url, init);
   if (!resp.ok) {
     const apiErr = await buildApiError(resp);
@@ -185,6 +188,12 @@ export async function requestJson<T>(url: string, init?: RequestInit): Promise<T
     }
     throw apiErr;
   }
+  return resp;
+}
+
+/** Sends an authenticated HTTP request and parses the JSON response. */
+export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await requestResponse(url, init);
   const text = await resp.text();
   if (text.trim().length === 0) {
     return {} as T;
@@ -210,13 +219,6 @@ export async function requestMultipart<T>(
 
 /** Sends an authenticated HTTP request and returns the raw response Blob. */
 export async function requestBlob(url: string, init?: RequestInit): Promise<Blob> {
-  const resp = await fetchWithSingleFlightRefresh(url, init);
-  if (!resp.ok) {
-    const apiErr = await buildApiError(resp);
-    if (resp.status === 401 && extractPathname(url) !== "/api/auth/login") {
-      handleUnauthorizedRedirect();
-    }
-    throw apiErr;
-  }
+  const resp = await requestResponse(url, init);
   return resp.blob();
 }

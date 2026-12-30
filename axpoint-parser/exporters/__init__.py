@@ -83,19 +83,19 @@ def export_document(
 
     try:
         if fmt == "XLSX":
-            res = xlsx.export(doc, out_path, data_root=data_root)
+            res = xlsx.export(doc, out_path, tenant_id=req.tenant_id, data_root=data_root)
         elif fmt == "CSV":
-            res = csv_.export(doc, out_path, data_root=data_root)
+            res = csv_.export(doc, out_path, tenant_id=req.tenant_id, data_root=data_root)
         elif fmt == "PDF":
-            res = pdf.export(doc, out_path, data_root=data_root)
+            res = pdf.export(doc, out_path, tenant_id=req.tenant_id, data_root=data_root)
         elif fmt == "DOCX":
-            res = docx_.export(doc, out_path, data_root=data_root)
+            res = docx_.export(doc, out_path, tenant_id=req.tenant_id, data_root=data_root)
         elif fmt == "PPTX":
-            res = pptx_.export(doc, out_path, data_root=data_root)
+            res = pptx_.export(doc, out_path, tenant_id=req.tenant_id, data_root=data_root)
         else:
-            res = markdown.export(doc, out_path, data_root=data_root)
+            res = markdown.export(doc, out_path, tenant_id=req.tenant_id, data_root=data_root)
     finally:
-        cleanup_document_parquet_files(doc, data_root=data_root)
+        cleanup_document_parquet_files(doc, tenant_id=req.tenant_id, data_root=data_root)
 
     return SidecarExportResponse(
         file_path=str(res.file_path),

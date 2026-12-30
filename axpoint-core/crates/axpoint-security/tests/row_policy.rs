@@ -9,12 +9,14 @@ use axpoint_domain::axhub::ColumnMeta;
 use axpoint_domain::enums::{DataType, MaskRule, Permission, PiiCategory, Sensitivity};
 use axpoint_domain::guard::{
     ColumnPolicyRecord, GrantRecord, GrantResourceKind, GrantStatus, GranteeKind,
-    GuardPrincipalProfile, PolicyTargetKind, RowPolicyRecord, SubjectSelector, UserAccountStatus,
+    GuardPrincipalProfile, PolicyContext, PolicyTargetKind, RowPolicyRecord, SubjectSelector,
+    UserAccountStatus,
 };
 use axpoint_security::row_policy::{
-    DatasetPolicyInput, NodeTypePolicyInput, compile_predicate, compile_predicate_with_ttl,
-    resolve_dataset_policy, resolve_node_type_policy, validate_predicate_syntax,
-    validate_predicate_syntax_for_target, validate_ttl_config,
+    DatasetPolicyInput, EdgeTypePolicyInput, NodeTypePolicyInput, compile_predicate,
+    compile_predicate_with_ttl, insert_edge_policy, is_edge_policy_key, lookup_edge_policy,
+    resolve_dataset_policy, resolve_edge_type_policy, resolve_node_type_policy,
+    validate_predicate_syntax, validate_predicate_syntax_for_target, validate_ttl_config,
 };
 use chrono::{Duration, Utc};
 use serde::Deserialize;
@@ -83,7 +85,7 @@ fn golden_row_policy_cases_json_passes_100_percent() -> Result<(), AppError> {
     for vc in &fixture.valid_cases {
         let allowed = match vc.target_kind {
             PolicyTargetKind::Dataset => &ds_cols,
-            PolicyTargetKind::NodeType => &node_props,
+            PolicyTargetKind::NodeType | PolicyTargetKind::EdgeType => &node_props,
         };
         if vc.target_kind == PolicyTargetKind::Dataset {
             validate_predicate_syntax(&vc.predicate, Some(allowed))?;
@@ -108,7 +110,7 @@ fn golden_row_policy_cases_json_passes_100_percent() -> Result<(), AppError> {
     for ic in &fixture.invalid_cases {
         let allowed = match ic.target_kind {
             PolicyTargetKind::Dataset => &ds_cols,
-            PolicyTargetKind::NodeType => &node_props,
+            PolicyTargetKind::NodeType | PolicyTargetKind::EdgeType => &node_props,
         };
         let res = compile_predicate(&ic.predicate, ic.target_kind, Some(allowed), &profile);
         assert!(
@@ -366,11 +368,9 @@ fn step27_state_predicates_roles_double_eq_and_ttl_compile_dual_dialect() -> Res
             .duckdb_sql
             .contains("'INCIDENT_CMD' IN ('ANALYST', 'INCIDENT_CMD')")
     );
-    assert!(
-        compiled
-            .duckdb_sql
-            .contains("\"updated_at\" >= (CURRENT_TIMESTAMP - INTERVAL '72 hours')")
-    );
+    assert!(compiled.duckdb_sql.contains(
+        "epoch(TRY_CAST(\"updated_at\" AS TIMESTAMPTZ)) >= (epoch(CURRENT_TIMESTAMP) - 259200)"
+    ));
 
     assert!(
         compiled
@@ -450,5 +450,110 @@ fn step27_safe_pg_casts_for_custom_property_ttl() -> Result<(), AppError> {
         )
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn step42_edge_type_state_row_policy_ttl_and_column_mask_exemption() -> Result<(), AppError> {
+    let mut emergency_profile = make_south_analyst();
+    emergency_profile.dept_id = String::from("emergency_ops");
+    emergency_profile.roles = vec![String::from("ANALYST"), String::from("DISPATCH_LEAD")];
+    let lineage = vec![String::from("emergency_ops")];
+
+    let edge_row_policy = RowPolicyRecord {
+        id: Uuid::new_v4(),
+        tenant_id: String::from("default"),
+        name: String::from("high_load_feeder_open"),
+        target_kind: PolicyTargetKind::EdgeType,
+        target_ref: String::from("FEEDER_LINE"),
+        applies_to: SubjectSelector {
+            roles: Vec::new(),
+            depts: vec![String::from("emergency_ops")],
+            users: Vec::new(),
+        },
+        predicate: String::from(
+            "properties.owner_dept == {{user.dept}} OR (metrics.flow_load > 0.9 AND edge.weight >= 0.5)",
+        ),
+        enabled: true,
+        policy_mode: axpoint_domain::enums::RowPolicyMode::StateDriven,
+        ttl_timestamp_field: Some(String::from("edge.updated_at")),
+        ttl_max_age_hours: Some(12),
+        created_at: Utc::now(),
+    };
+    let edge_col_policy = ColumnPolicyRecord {
+        id: Uuid::new_v4(),
+        tenant_id: String::from("default"),
+        target_kind: PolicyTargetKind::EdgeType,
+        target_ref: String::from("FEEDER_LINE"),
+        column_name: String::from("dispatch_phone"),
+        mask_rule: MaskRule::MaskPhone,
+        exempt: SubjectSelector {
+            roles: vec![String::from("DISPATCH_LEAD")],
+            depts: Vec::new(),
+            users: Vec::new(),
+        },
+    };
+    let props = vec![
+        (String::from("owner_dept"), PiiCategory::None),
+        (String::from("flow_load"), PiiCategory::None),
+        (String::from("dispatch_phone"), PiiCategory::Phone),
+        (String::from("secret_token"), PiiCategory::Secret),
+    ];
+
+    let (masked_spec, exempt_matched) = resolve_edge_type_policy(&EdgeTypePolicyInput {
+        profile: &emergency_profile,
+        dept_lineage: &lineage,
+        edge_type_name: "FEEDER_LINE",
+        properties: &props,
+        row_policies: std::slice::from_ref(&edge_row_policy),
+        default_deny: true,
+        column_policies: std::slice::from_ref(&edge_col_policy),
+        active_grants: &[],
+        reveal_pii: false,
+    })?;
+    assert!(exempt_matched);
+    assert_eq!(
+        masked_spec.property_masks.get("dispatch_phone"),
+        Some(&MaskRule::MaskPhone)
+    );
+    assert_eq!(
+        masked_spec.property_masks.get("secret_token"),
+        Some(&MaskRule::Redact)
+    );
+    let duck_sql = masked_spec.duckdb_row_filter.as_deref().unwrap_or_default();
+    let pg_sql = masked_spec.pg_row_filter.as_deref().unwrap_or_default();
+    assert!(
+        duck_sql.contains("TRY_CAST(json_extract_string(metrics, '$.flow_load') AS DOUBLE) > 0.9")
+    );
+    assert!(duck_sql.contains("\"weight\" >= 0.5"));
+    assert!(duck_sql.contains(
+        "epoch(TRY_CAST(\"updated_at\" AS TIMESTAMPTZ)) >= (epoch(CURRENT_TIMESTAMP) - 43200)"
+    ));
+    assert!(pg_sql.contains("THEN (metrics->>'flow_load')::double precision END) > 0.9"));
+    assert!(pg_sql.contains("weight >= 0.5"));
+    assert!(pg_sql.contains("updated_at >= (NOW() - INTERVAL '12 hours')"));
+
+    let (revealed_spec, rev_exempt) = resolve_edge_type_policy(&EdgeTypePolicyInput {
+        profile: &emergency_profile,
+        dept_lineage: &lineage,
+        edge_type_name: "FEEDER_LINE",
+        properties: &props,
+        row_policies: std::slice::from_ref(&edge_row_policy),
+        default_deny: true,
+        column_policies: std::slice::from_ref(&edge_col_policy),
+        active_grants: &[],
+        reveal_pii: true,
+    })?;
+    assert!(rev_exempt);
+    assert!(!revealed_spec.property_masks.contains_key("dispatch_phone"));
+    assert_eq!(
+        revealed_spec.property_masks.get("secret_token"),
+        Some(&MaskRule::Redact)
+    );
+
+    let mut ctx = PolicyContext::default();
+    insert_edge_policy(&mut ctx, "FEEDER_LINE", masked_spec.clone());
+    assert!(ctx.node_types.keys().all(|k| is_edge_policy_key(k)));
+    assert_eq!(lookup_edge_policy(&ctx, "feeder_line"), Some(&masked_spec));
     Ok(())
 }

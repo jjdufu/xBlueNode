@@ -23,12 +23,13 @@ use axpoint_domain::view::{
     AiDraftDashboardRequest, AiGenerateDashboardRequest, ApplyZonePresetRequest, AssetRecord,
     CanvasConfig, CreateAssetParams, CreateDashboardRequest, CreateWidgetRecordParams,
     CreateWidgetRequest, DashboardDetail, DashboardPreflightReport, DashboardRecord,
-    FloorPlacementRecord, InvokeWidgetActionRequest, InvokeWidgetActionResponse,
-    PinChartToDashboardRequest, PinChartToDashboardResponse, PutFloorPlacementsRequest,
-    PutScene3dBindingsRequest, SaveChartRequest, SavedChartRecord, Scene3dBindingRecord,
-    UpdateDashboardRequest, UpdateLayoutRequest, UpdateSavedChartRequest, UpdateWidgetRecordParams,
-    UpdateWidgetRequest, ViewEvent, WidgetActionType, WidgetDataRequest, WidgetDataResponse,
-    WidgetDataSource, WidgetPreviewRequest, WidgetRecord,
+    DashboardSnapshotRecord, FloorPlacementRecord, InvokeWidgetActionRequest,
+    InvokeWidgetActionResponse, PinChartToDashboardRequest, PinChartToDashboardResponse,
+    PutFloorPlacementsRequest, PutScene3dBindingsRequest, SaveChartRequest, SavedChartRecord,
+    Scene3dBindingRecord, UpdateDashboardRequest, UpdateLayoutRequest, UpdateSavedChartRequest,
+    UpdateWidgetRecordParams, UpdateWidgetRequest, ViewCopilotRequest, ViewCopilotResponse,
+    ViewEvent, WidgetActionType, WidgetDataRequest, WidgetDataResponse, WidgetDataSource,
+    WidgetPreviewRequest, WidgetRecord,
 };
 use axpoint_security::AuthPrincipal;
 use axpoint_server::view::action::invoke_widget_action;
@@ -36,6 +37,7 @@ use axpoint_server::view::ai_gen::{
     generate_ai_dashboard, generate_studio_ai_dashboard_draft, validate_dashboard_slug,
     validate_widget_position,
 };
+use axpoint_server::view::copilot::run_view_copilot_patch;
 use axpoint_server::view::data::{WidgetExecEnv, execute_widget_data, execute_widget_preview};
 use axpoint_server::view::deps::compute_widget_deps;
 use axpoint_server::view::export::{
@@ -127,6 +129,18 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/xblueview/dashboards/{id}/widgets",
             post(create_widget_handler),
+        )
+        .route(
+            "/xblueview/dashboards/{id}/copilot",
+            post(dashboard_copilot_handler),
+        )
+        .route(
+            "/xblueview/dashboards/{id}/snapshots",
+            get(list_dashboard_snapshots_handler),
+        )
+        .route(
+            "/xblueview/dashboards/{id}/snapshots/{snap_id}/restore",
+            post(restore_dashboard_snapshot_handler),
         )
         .route(
             "/xblueview/dashboards/{id}/stream",
@@ -3452,6 +3466,107 @@ async fn pin_saved_chart_handler(
         .invalidate_dashboards(&principal.tenant_id, &[res.dashboard_id])
         .await;
     Ok((StatusCode::CREATED, Json(res)))
+}
+
+#[derive(Debug, Serialize)]
+struct DashboardSnapshotsEnvelope {
+    items: Vec<DashboardSnapshotRecord>,
+}
+
+async fn dashboard_copilot_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    principal: AuthPrincipal,
+    ApiPath(dashboard_id): ApiPath<Uuid>,
+    ApiJson(req): ApiJson<ViewCopilotRequest>,
+) -> Result<Json<ViewCopilotResponse>, HttpError> {
+    principal.require(Permission::ViewEdit)?;
+    let resp = run_view_copilot_patch(
+        &state.store,
+        &state.view.llm_router,
+        &principal,
+        dashboard_id,
+        &req,
+    )
+    .await?;
+
+    state
+        .view
+        .cache
+        .invalidate_dashboards(&principal.tenant_id, &[dashboard_id])
+        .await;
+
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: actor_uuid(&principal),
+        username: principal.username.clone(),
+        action: AuditAction::ViewCopilotPatch,
+        resource_ref: format!("dashboard:{dashboard_id}"),
+        status_code: 200,
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
+        trace_id: current_trace_id(),
+        detail_json: serde_json::json!({
+            "snapshot_id": resp.snapshot_id,
+            "ops_count": resp.applied_ops.len(),
+        }),
+        created_at: Utc::now(),
+    });
+    if let Err(err) = state.audit.flush().await {
+        tracing::warn!(error = %err, "view copilot audit flush failed");
+    }
+    Ok(Json(resp))
+}
+
+async fn list_dashboard_snapshots_handler(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    ApiPath(dashboard_id): ApiPath<Uuid>,
+) -> Result<Json<DashboardSnapshotsEnvelope>, HttpError> {
+    principal.require(Permission::DataRead)?;
+    let items = state
+        .store
+        .list_dashboard_snapshots(&principal.tenant_id, dashboard_id)
+        .await?;
+    Ok(Json(DashboardSnapshotsEnvelope { items }))
+}
+
+async fn restore_dashboard_snapshot_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    principal: AuthPrincipal,
+    ApiPath((dashboard_id, snap_id)): ApiPath<(Uuid, Uuid)>,
+) -> Result<Json<DashboardDetail>, HttpError> {
+    principal.require(Permission::ViewEdit)?;
+    let restored = state
+        .store
+        .restore_dashboard_snapshot(&principal.tenant_id, dashboard_id, snap_id)
+        .await?;
+
+    state
+        .view
+        .cache
+        .invalidate_dashboards(&principal.tenant_id, &[dashboard_id])
+        .await;
+
+    state.audit.record(AuditRecord {
+        tenant_id: principal.tenant_id.clone(),
+        user_id: actor_uuid(&principal),
+        username: principal.username.clone(),
+        action: AuditAction::ViewCopilotPatch,
+        resource_ref: format!("dashboard:{dashboard_id}:restore:{snap_id}"),
+        status_code: 200,
+        client_ip: crate::routes::auth::extract_client_ip(&headers),
+        trace_id: current_trace_id(),
+        detail_json: serde_json::json!({
+            "restored_snapshot_id": snap_id,
+            "widgets_count": restored.widgets.len(),
+        }),
+        created_at: Utc::now(),
+    });
+    if let Err(err) = state.audit.flush().await {
+        tracing::warn!(error = %err, "view snapshot restore audit flush failed");
+    }
+    Ok(Json(restored))
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ import { xblueApi, type SubgraphInfo } from "@/lib/api/xblue";
 import { listEndpoints, type EndpointSpec } from "@/lib/api/axagent";
 import type { ChatQueryScope } from "@/lib/api/analytics";
 import { Badge, Button, Input, Tabs } from "@/components/ui/primitives";
+import { isEnterSubmit } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
 import { hasActiveChatScope } from "./logic";
 
@@ -261,7 +262,7 @@ export const QueryScopeBar = forwardRef<
           );
           return true;
         }
-        if (e.key === "Enter" && !e.shiftKey && isMentionActive) {
+        if (isEnterSubmit(e) && isMentionActive) {
           if (activeCandidates.length > 0) {
             e.preventDefault();
             const chosen =

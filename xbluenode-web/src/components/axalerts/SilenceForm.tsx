@@ -420,7 +420,7 @@ export function SilenceForm({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 2xl:grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[10px] text-muted-foreground mb-0.5">
                     {tx("开始时间", "Start Time")}

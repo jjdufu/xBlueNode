@@ -22,6 +22,7 @@ fn parse_target_kind(raw: &str) -> Result<PolicyTargetKind, AppError> {
     match raw {
         "DATASET" => Ok(PolicyTargetKind::Dataset),
         "NODE_TYPE" => Ok(PolicyTargetKind::NodeType),
+        "EDGE_TYPE" => Ok(PolicyTargetKind::EdgeType),
         other => Err(AppError::Database(format!(
             "unexpected target_kind: {other}"
         ))),
@@ -530,92 +531,67 @@ pub(crate) async fn resolve_resource_ref_tx(
     resource_ref: &str,
 ) -> Result<Option<ResourceRef>, AppError> {
     let trimmed = resource_ref.trim();
-    let row_opt = match kind {
-        GrantResourceKind::Dataset => {
-            if let Ok(ds_id) = Uuid::parse_str(trimmed) {
-                sqlx::query(
-                    "SELECT id::text AS res_id, owner_dept, sensitivity
+    let row_opt =
+        match kind {
+            GrantResourceKind::Dataset => {
+                if let Ok(ds_id) = Uuid::parse_str(trimmed) {
+                    sqlx::query(
+                        "SELECT id::text AS res_id, owner_dept, sensitivity
                        FROM ds_datasets
                       WHERE id = $1",
-                )
-                .bind(ds_id)
-                .fetch_optional(&mut **tx)
-                .await
-            } else {
-                sqlx::query(
-                    "SELECT id::text AS res_id, owner_dept, sensitivity
+                    )
+                    .bind(ds_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                } else {
+                    sqlx::query(
+                        "SELECT id::text AS res_id, owner_dept, sensitivity
                        FROM ds_datasets
                       WHERE name = $1",
-                )
-                .bind(trimmed)
-                .fetch_optional(&mut **tx)
-                .await
+                    )
+                    .bind(trimmed)
+                    .fetch_optional(&mut **tx)
+                    .await
+                }
             }
-        }
-        GrantResourceKind::NodeType => {
-            sqlx::query(
-                "SELECT name AS res_id, owner_dept, sensitivity
+            GrantResourceKind::NodeType => {
+                sqlx::query(
+                    "SELECT name AS res_id, owner_dept, sensitivity
                    FROM xb_node_types
                   WHERE subgraph_slug = 'main' AND name = $1",
+                )
+                .bind(trimmed)
+                .fetch_optional(&mut **tx)
+                .await
+            }
+            GrantResourceKind::EdgeType => sqlx::query(
+                "SELECT e.name AS res_id, s.owner_dept AS owner_dept, s.sensitivity AS sensitivity
+                   FROM xb_edge_types e
+                   JOIN xb_subgraphs s ON s.tenant_id = e.tenant_id AND s.slug = e.subgraph_slug
+                  WHERE e.subgraph_slug = 'main' AND e.name = $1
+                  LIMIT 1",
             )
             .bind(trimmed)
             .fetch_optional(&mut **tx)
-            .await
-        }
-        GrantResourceKind::Subgraph => {
-            sqlx::query(
-                "SELECT slug AS res_id, owner_dept, sensitivity
+            .await,
+            GrantResourceKind::Subgraph => {
+                sqlx::query(
+                    "SELECT slug AS res_id, owner_dept, sensitivity
                    FROM xb_subgraphs
                   WHERE slug = $1",
-            )
-            .bind(trimmed)
-            .fetch_optional(&mut **tx)
-            .await
-        }
-        GrantResourceKind::Dashboard => {
-            if let Ok(dash_id) = Uuid::parse_str(trimmed) {
-                sqlx::query(
-                    "SELECT id::text AS res_id, owner_dept, sensitivity
-                       FROM xv_dashboards
-                      WHERE id = $1",
-                )
-                .bind(dash_id)
-                .fetch_optional(&mut **tx)
-                .await
-            } else {
-                sqlx::query(
-                    "SELECT id::text AS res_id, owner_dept, sensitivity
-                       FROM xv_dashboards
-                      WHERE slug = $1",
                 )
                 .bind(trimmed)
                 .fetch_optional(&mut **tx)
                 .await
             }
-        }
-        GrantResourceKind::Agent => {
-            if let Ok(agent_id) = Uuid::parse_str(trimmed) {
-                sqlx::query(
-                    "SELECT id::text AS res_id, owner_dept, sensitivity
-                       FROM ax_agents
-                      WHERE id = $1",
-                )
-                .bind(agent_id)
-                .fetch_optional(&mut **tx)
-                .await
-            } else {
-                sqlx::query(
-                    "SELECT id::text AS res_id, owner_dept, sensitivity
-                       FROM ax_agents
-                      WHERE name = $1",
-                )
-                .bind(trimmed)
-                .fetch_optional(&mut **tx)
-                .await
+            GrantResourceKind::Dashboard => {
+                fetch_id_or_key_resource(tx, "xv_dashboards", "slug", trimmed).await
+            }
+            GrantResourceKind::Agent => {
+                fetch_id_or_key_resource(tx, "ax_agents", "name", trimmed).await
             }
         }
-    }
-    .map_err(|err| AppError::Database(format!("resolve_resource_ref query failed: {err}")))?;
+        .map_err(|err| AppError::Database(format!("resolve_resource_ref query failed: {err}")))?;
 
     let Some(row) = row_opt else {
         return Ok(None);
@@ -627,6 +603,31 @@ pub(crate) async fn resolve_resource_ref_tx(
         owner_dept: row.get("owner_dept"),
         sensitivity: parse_sensitivity(&raw_sens)?,
     }))
+}
+
+async fn fetch_id_or_key_resource(
+    tx: &mut Transaction<'_, Postgres>,
+    table_name: &'static str,
+    alt_col: &'static str,
+    trimmed: &str,
+) -> Result<Option<PgRow>, sqlx::Error> {
+    if let Ok(item_id) = Uuid::parse_str(trimmed) {
+        let q = format!(
+            "SELECT id::text AS res_id, owner_dept, sensitivity FROM {table_name} WHERE id = $1"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .bind(item_id)
+            .fetch_optional(&mut **tx)
+            .await
+    } else {
+        let q = format!(
+            "SELECT id::text AS res_id, owner_dept, sensitivity FROM {table_name} WHERE {alt_col} = $1"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .bind(trimmed)
+            .fetch_optional(&mut **tx)
+            .await
+    }
 }
 
 pub(super) async fn resolve_resource_ref_impl(

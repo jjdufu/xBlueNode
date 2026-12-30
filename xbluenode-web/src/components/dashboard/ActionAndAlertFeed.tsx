@@ -131,17 +131,14 @@ export function ActionAndAlertFeed({
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <Badge variant="warning">{tx("待批", "Pending")}</Badge>
-                    <span
-                      title={appr.title}
-                      className="text-xs font-medium text-foreground truncate"
-                    >
+                    <span className="text-xs font-medium text-foreground truncate">
                       {appr.title}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono-tech text-muted-foreground min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono-tech tabular-nums text-muted-foreground min-w-0">
                     <span>{tEnum(appr.source_kind)}</span>
                     {appr.source_ref && (
-                      <span title={appr.source_ref} className="truncate min-w-0">
+                      <span className="truncate min-w-0">
                         {appr.source_ref}
                       </span>
                     )}
@@ -209,10 +206,7 @@ export function ActionAndAlertFeed({
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                       <StatusBadge status={sim.status} />
-                      <span
-                        title={sim.name}
-                        className="text-xs font-medium text-foreground truncate"
-                      >
+                      <span className="text-xs font-medium text-foreground truncate">
                         {sim.name}
                       </span>
                       {sim.deadline_status && (
@@ -225,12 +219,9 @@ export function ActionAndAlertFeed({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono-tech text-muted-foreground min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono-tech tabular-nums text-muted-foreground min-w-0">
                       <span className="shrink-0">{sim.subgraph_slug}</span>
-                      <span
-                        title={sim.sandbox_name}
-                        className="truncate min-w-0 flex-1 max-w-[340px]"
-                      >
+                      <span className="truncate min-w-0 flex-1 max-w-[340px]">
                         {sim.sandbox_name}
                       </span>
                       <span className="shrink-0">

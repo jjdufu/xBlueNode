@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { isEnterSubmit } from "@/lib/keyboard";
 import { usePrincipal } from "@/lib/permissions";
 import type { Dataset } from "@/lib/api/axhub";
 import type { CopilotActionMode } from "@/lib/api/enums";
@@ -532,7 +533,7 @@ export function StudioCopilotPanel({
           disabled={!canEdit || running}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            if (isEnterSubmit(e, { requireMod: true })) {
               e.preventDefault();
               void handleSend();
             }

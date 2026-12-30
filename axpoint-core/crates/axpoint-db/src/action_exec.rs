@@ -11,8 +11,9 @@ use axpoint_domain::studio::{
     ActionParamSpec, ActionSpec, CertifySubgraphRequest, EdgeTypeSpec, InvokeObjectActionRequest,
     InvokeObjectActionResponse, IssueSeverity, LinkDirection, MutationStepSpec, NodeTypeSpec,
     ParsedMutationTarget, PropertyKind, PropertySpec, RuntimeCertReport, SchemaDoc,
-    build_action_input_json_schema, count_high_fanout_edges, evaluate_cert_tier_and_score,
-    parse_mutation_target, scan_dead_knowledge_with_external, validate_with_metrics,
+    StateMachineSpec, build_action_input_json_schema, count_high_fanout_edges,
+    evaluate_cert_tier_and_score, parse_mutation_target, scan_dead_knowledge_with_external,
+    validate_with_metrics,
 };
 use axpoint_domain::topology::BlueNode;
 use chrono::Utc;
@@ -115,6 +116,7 @@ pub async fn invoke_object_action_impl(
     }
 
     evaluate_action_precondition(action, &node, &param_env)?;
+    let pre_state = validate_pre_state_machine(nt, action_name, &node)?;
 
     if action.require_approval && !req.dry_run {
         let resp = create_action_approval_tx(
@@ -131,12 +133,23 @@ pub async fn invoke_object_action_impl(
         return Ok(resp);
     }
 
+    let meta = ActionCommitMeta {
+        target_ref: &target_ref,
+        idem_key,
+        dry_run: req.dry_run,
+        actor_user_id,
+        type_name,
+        node_key,
+        action_name,
+        trigger_flow_slug: action.trigger_flow_slug.as_deref(),
+        pre_state: pre_state.as_deref(),
+    };
     let resp = execute_action_mutations_and_commit_tx(
         tx,
         tenant_id,
         (&doc, nt, action),
         (node, param_env, norm_inputs),
-        (&target_ref, idem_key, req.dry_run),
+        &meta,
     )
     .await?;
     Ok(resp)
@@ -450,18 +463,120 @@ async fn create_action_approval_tx(
     })
 }
 
+struct ActionCommitMeta<'a> {
+    target_ref: &'a str,
+    idem_key: &'a str,
+    dry_run: bool,
+    actor_user_id: Option<Uuid>,
+    type_name: &'a str,
+    node_key: &'a str,
+    action_name: &'a str,
+    trigger_flow_slug: Option<&'a str>,
+    pre_state: Option<&'a str>,
+}
+
+fn read_node_lifecycle_state(
+    props: &serde_json::Map<String, serde_json::Value>,
+    sm: &StateMachineSpec,
+) -> String {
+    props
+        .get(&sm.state_property)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| sm.initial_state.clone(), String::from)
+}
+
+fn validate_pre_state_machine(
+    nt: &NodeTypeSpec,
+    action_name: &str,
+    node: &BlueNode,
+) -> Result<Option<String>, AppError> {
+    let Some(ref sm) = nt.state_machine else {
+        return Ok(None);
+    };
+    let pre_state = read_node_lifecycle_state(&node.properties, sm);
+    let matched: Vec<_> = sm
+        .transitions
+        .iter()
+        .filter(|t| t.via_action == action_name)
+        .collect();
+    if !matched.is_empty()
+        && !matched
+            .iter()
+            .any(|t| t.from_states.iter().any(|s| s == &pre_state))
+    {
+        return Err(AppError::unprocessable(
+            "INVALID_STATE_TRANSITION",
+            format!(
+                "action '{action_name}' cannot transition '{}' from state '{pre_state}'",
+                sm.state_property
+            ),
+        ));
+    }
+    Ok(Some(pre_state))
+}
+
+fn validate_post_state_machine(
+    nt: &NodeTypeSpec,
+    action_name: &str,
+    pre_state: Option<&str>,
+    props: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), AppError> {
+    let (Some(sm), Some(pre)) = (&nt.state_machine, pre_state) else {
+        return Ok(());
+    };
+    let post_state = read_node_lifecycle_state(props, sm);
+    if !sm.states.is_empty() && !sm.states.iter().any(|s| s == &post_state) {
+        return Err(AppError::unprocessable(
+            "INVALID_STATE_TRANSITION",
+            format!(
+                "state '{post_state}' is not in declared states for '{}.{}'",
+                nt.name, sm.state_property
+            ),
+        ));
+    }
+    let matched: Vec<_> = sm
+        .transitions
+        .iter()
+        .filter(|t| t.via_action == action_name)
+        .collect();
+    if !matched.is_empty() {
+        if !matched
+            .iter()
+            .any(|t| t.from_states.iter().any(|s| s == pre) && t.to_state == post_state)
+        {
+            return Err(AppError::unprocessable(
+                "INVALID_STATE_TRANSITION",
+                format!(
+                    "action '{action_name}' transitioned '{}' from '{pre}' to '{post_state}', violating StateMachineSpec",
+                    sm.state_property
+                ),
+            ));
+        }
+    } else if post_state != pre {
+        return Err(AppError::unprocessable(
+            "INVALID_STATE_TRANSITION",
+            format!(
+                "action '{action_name}' is not bound to a StateTransitionSpec on '{}' ('{pre}' -> '{post_state}')",
+                sm.state_property
+            ),
+        ));
+    }
+    Ok(())
+}
+
 async fn execute_action_mutations_and_commit_tx(
     mut tx: Transaction<'_, Postgres>,
     tenant_id: &str,
     schema_ctx: (&SchemaDoc, &NodeTypeSpec, &ActionSpec),
     mut exec_state: (BlueNode, BTreeMap<String, ExprValue>, serde_json::Value),
-    log_meta: (&str, &str, bool),
+    meta: &ActionCommitMeta<'_>,
 ) -> Result<InvokeObjectActionResponse, AppError> {
     let (doc, nt, action) = schema_ctx;
     let (ref mut self_node, ref param_env, ref norm_inputs) = exec_state;
-    let (_, _, dry_run) = log_meta;
 
-    if dry_run {
+    if meta.dry_run {
         sqlx::query("SAVEPOINT action_dry_run")
             .execute(&mut *tx)
             .await
@@ -526,6 +641,8 @@ async fn execute_action_mutations_and_commit_tx(
         }
     }
 
+    validate_post_state_machine(nt, &action.name, meta.pre_state, &self_node.properties)?;
+
     let prop_stats = propagate_subgraph_4path_tx(&mut tx, tenant_id, "main", doc).await?;
     let updated_node = fetch_node_optional_tx(
         &mut tx,
@@ -540,11 +657,41 @@ async fn execute_action_mutations_and_commit_tx(
         tenant_id,
         self_node.id,
         updated_node,
-        (&mutated_nodes, mutated_links.len(), &prop_stats),
+        (&mutated_nodes, &mutated_links, &prop_stats),
         norm_inputs,
-        log_meta,
+        meta,
     )
     .await
+}
+
+async fn rollback_dry_run_action_tx(
+    mut tx: Transaction<'_, Postgres>,
+    updated_node: Option<BlueNode>,
+    mutated_nodes_cnt: usize,
+    mutated_links_cnt: usize,
+    recomputed_metrics: usize,
+) -> Result<InvokeObjectActionResponse, AppError> {
+    sqlx::query("ROLLBACK TO SAVEPOINT action_dry_run")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::Database(format!("rollback SAVEPOINT action_dry_run: {e}")))?;
+    sqlx::query("RELEASE SAVEPOINT action_dry_run")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::Database(format!("release SAVEPOINT action_dry_run: {e}")))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::Database(format!("commit dry_run action tx: {e}")))?;
+    Ok(InvokeObjectActionResponse {
+        status: String::from("DRY_RUN"),
+        node: updated_node,
+        mutated_nodes: mutated_nodes_cnt,
+        mutated_links: mutated_links_cnt,
+        recomputed_metrics,
+        action_log_id: None,
+        approval_id: None,
+        idempotency_replay: false,
+    })
 }
 
 async fn finalize_action_tx(
@@ -554,58 +701,59 @@ async fn finalize_action_tx(
     updated_node: Option<BlueNode>,
     counts: (
         &BTreeSet<Uuid>,
-        usize,
+        &BTreeSet<Uuid>,
         &crate::aggregate_exec::FourPathExecStats,
     ),
     norm_inputs: &serde_json::Value,
-    log_meta: (&str, &str, bool),
+    meta: &ActionCommitMeta<'_>,
 ) -> Result<InvokeObjectActionResponse, AppError> {
-    let (mutated_nodes, mutated_links_cnt, prop_stats) = counts;
-    let (target_ref, idem_key, dry_run) = log_meta;
-
-    if dry_run {
-        sqlx::query("ROLLBACK TO SAVEPOINT action_dry_run")
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| AppError::Database(format!("rollback SAVEPOINT action_dry_run: {e}")))?;
-        sqlx::query("RELEASE SAVEPOINT action_dry_run")
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| AppError::Database(format!("release SAVEPOINT action_dry_run: {e}")))?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::Database(format!("commit dry_run action tx: {e}")))?;
-        return Ok(InvokeObjectActionResponse {
-            status: String::from("DRY_RUN"),
-            node: updated_node,
-            mutated_nodes: mutated_nodes.len(),
-            mutated_links: mutated_links_cnt,
-            recomputed_metrics: prop_stats.recomputed_metrics,
-            action_log_id: None,
-            approval_id: None,
-            idempotency_replay: false,
-        });
+    let (mutated_nodes, mutated_links, prop_stats) = counts;
+    if meta.dry_run {
+        return rollback_dry_run_action_tx(
+            tx,
+            updated_node,
+            mutated_nodes.len(),
+            mutated_links.len(),
+            prop_stats.recomputed_metrics,
+        )
+        .await;
     }
 
+    let trigger_slug = meta
+        .trigger_flow_slug
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let sync_status = if trigger_slug.is_some() {
+        "PENDING_EXT_SYNC"
+    } else {
+        "NOT_APPLICABLE"
+    };
+
     let log_payload = serde_json::json!({
+        "subgraph_slug": "main",
+        "type_name": meta.type_name,
+        "node_key": meta.node_key,
+        "action_name": meta.action_name,
+        "trigger_flow_slug": trigger_slug,
         "inputs": norm_inputs,
         "node": &updated_node,
         "mutated_nodes": mutated_nodes.len(),
-        "mutated_links": mutated_links_cnt,
+        "mutated_links": mutated_links.len(),
         "recomputed_metrics": prop_stats.recomputed_metrics,
     });
     let log_id: i64 = sqlx::query_scalar(
         "INSERT INTO ax_action_log (
-             tenant_id, node_id, source_kind, action_kind, target, payload, status, idempotency_key
+             tenant_id, node_id, source_kind, action_kind, target, payload, status, idempotency_key, sync_status
          )
-         VALUES ($1, $2, 'OBJECT_ACTION', 'OBJECT_ACTION', $3, $4, 'DONE', $5)
+         VALUES ($1, $2, 'OBJECT_ACTION', 'OBJECT_ACTION', $3, $4, 'DONE', $5, $6)
          RETURNING id",
     )
     .bind(tenant_id)
     .bind(self_node_id.to_string())
-    .bind(target_ref)
+    .bind(meta.target_ref)
     .bind(log_payload)
-    .bind(idem_key)
+    .bind(meta.idem_key)
+    .bind(sync_status)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| AppError::Database(format!("insert ax_action_log failed: {e}")))?;
@@ -613,17 +761,27 @@ async fn finalize_action_tx(
     let mut notify_ids = mutated_nodes.clone();
     notify_ids.extend(prop_stats.changed_nodes.iter().copied());
     let notify_vec: Vec<Uuid> = notify_ids.into_iter().collect();
-    for chunk in notify_vec.chunks(1_000) {
-        insert_outbox_tx(
-            &mut tx,
-            tenant_id,
-            &NewOutboxEvent {
-                topic: OutboxTopic::NodeMetricsChanged,
-                payload: serde_json::json!({ "node_ids": chunk, "origin": "OBJECT_ACTION" }),
-            },
-        )
-        .await?;
-    }
+    let link_vec: Vec<Uuid> = mutated_links.iter().copied().collect();
+    crate::nodes::record_node_history_by_ids_tx(
+        &mut tx,
+        tenant_id,
+        &notify_vec,
+        "ACTION",
+        meta.actor_user_id,
+    )
+    .await?;
+    crate::nodes::record_link_history_by_ids_tx(&mut tx, tenant_id, &link_vec, "ACTION").await?;
+
+    emit_action_outbox_events_tx(
+        &mut tx,
+        tenant_id,
+        log_id,
+        trigger_slug,
+        norm_inputs,
+        &notify_vec,
+        meta,
+    )
+    .await?;
 
     tx.commit()
         .await
@@ -633,12 +791,55 @@ async fn finalize_action_tx(
         status: String::from("APPLIED"),
         node: updated_node,
         mutated_nodes: mutated_nodes.len(),
-        mutated_links: mutated_links_cnt,
+        mutated_links: mutated_links.len(),
         recomputed_metrics: prop_stats.recomputed_metrics,
         action_log_id: Some(log_id),
         approval_id: None,
         idempotency_replay: false,
     })
+}
+
+async fn emit_action_outbox_events_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    log_id: i64,
+    trigger_slug: Option<&str>,
+    norm_inputs: &serde_json::Value,
+    notify_vec: &[Uuid],
+    meta: &ActionCommitMeta<'_>,
+) -> Result<(), AppError> {
+    if let Some(slug) = trigger_slug {
+        let _ev_id = insert_outbox_tx(
+            tx,
+            tenant_id,
+            &NewOutboxEvent {
+                topic: OutboxTopic::ObjectActionTriggered,
+                payload: serde_json::json!({
+                    "action_log_id": log_id,
+                    "subgraph_slug": "main",
+                    "type_name": meta.type_name,
+                    "node_key": meta.node_key,
+                    "action_name": meta.action_name,
+                    "trigger_flow_slug": slug,
+                    "inputs": norm_inputs,
+                }),
+            },
+        )
+        .await?;
+    }
+
+    for chunk in notify_vec.chunks(1_000) {
+        let _ev_id = insert_outbox_tx(
+            tx,
+            tenant_id,
+            &NewOutboxEvent {
+                topic: OutboxTopic::NodeMetricsChanged,
+                payload: serde_json::json!({ "node_ids": chunk, "origin": "OBJECT_ACTION" }),
+            },
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 fn ensure_writable_node_field<'a>(

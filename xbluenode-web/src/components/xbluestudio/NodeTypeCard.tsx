@@ -266,10 +266,7 @@ export function StudioCanvasNodeCard({ data }: NodeProps<StudioFlowNode>) {
             >
               {renderNodeIcon(spec.icon)}
             </span>
-            <div
-              className="truncate text-xs font-semibold leading-tight"
-              title={spec.display_name || spec.name}
-            >
+            <div className="truncate text-xs font-semibold leading-tight">
               {spec.display_name || spec.name}
             </div>
           </div>
@@ -289,10 +286,7 @@ export function StudioCanvasNodeCard({ data }: NodeProps<StudioFlowNode>) {
         </div>
 
         <div className="flex items-center justify-between gap-1.5 min-w-0">
-          <div
-            className="truncate font-mono-tech text-[11px] text-muted-foreground min-w-0"
-            title={spec.name}
-          >
+          <div className="truncate font-mono-tech text-[11px] text-muted-foreground min-w-0">
             {spec.name}
           </div>
           <Badge
@@ -402,10 +396,7 @@ export function StudioCanvasNodeCard({ data }: NodeProps<StudioFlowNode>) {
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0" />
                   )}
                 </span>
-                <span
-                  className="font-sans text-muted-foreground shrink-0"
-                  title={`${prop.kind ?? "ATTRIBUTE"} · ${prop.data_type}`}
-                >
+                <span className="font-sans text-muted-foreground shrink-0">
                   {formatFieldTypeCompact(prop.kind, prop.data_type, isZh)}
                 </span>
               </div>
@@ -512,6 +503,7 @@ export interface NodeTypeCardProps {
   onConfirmNode?: (nodeName: string) => void;
   onOpenLineage?: (nodeName: string) => void;
   onOpenAppPackaging?: (nodeName: string) => void;
+  onOpenStateMachine?: () => void;
 }
 
 /** Sidebar basic metadata inspector for a selected `NodeTypeSpec`. */
@@ -523,6 +515,7 @@ export function NodeTypeCard({
   onConfirmNode,
   onOpenLineage,
   onOpenAppPackaging,
+  onOpenStateMachine,
 }: NodeTypeCardProps) {
   const { isZh, tx, tEnum } = useI18n();
   const { can } = usePrincipal();
@@ -561,6 +554,14 @@ export function NodeTypeCard({
           {nodeType.semantic_layer_tier && (
             <Badge variant="xblue">{tEnum(nodeType.semantic_layer_tier)}</Badge>
           )}
+          {nodeType.state_machine && (
+            <Badge variant="outline" data-testid="inspector-node-fsm-badge">
+              {tx(
+                `状态机 ${nodeType.state_machine.states.length} 态`,
+                `FSM ${nodeType.state_machine.states.length}`
+              )}
+            </Badge>
+          )}
           {isProposed && (
             <Badge variant="warning" data-testid="inspector-node-proposed-badge">
               {tx("待确认", "Proposed")}
@@ -580,6 +581,18 @@ export function NodeTypeCard({
             >
               <Check className="h-3 w-3" />
               {tx("确认", "Confirm")}
+            </Button>
+          )}
+          {onOpenStateMachine && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="inspector-open-state-machine-btn"
+              onClick={onOpenStateMachine}
+              className="h-6 px-2"
+            >
+              {tx("状态机", "States")}
             </Button>
           )}
           {onOpenLineage && nodeType.name.trim().length > 0 && (
@@ -701,7 +714,7 @@ export function NodeTypeCard({
           <label className="block font-medium mb-1">
             {tx("色条标识", "Accent Color")}
           </label>
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 shrink-0">
               {COLOR_SWATCHES.map((hex) => (
                 <button
@@ -724,7 +737,7 @@ export function NodeTypeCard({
               value={nodeType.color}
               disabled={!canEdit}
               onChange={(e) => onChange({ ...nodeType, color: e.target.value })}
-              className="h-8 w-28 min-w-[104px] shrink-0 px-2.5 text-xs font-mono-tech"
+              className="h-8 w-24 min-w-[84px] shrink-0 px-2 text-xs font-mono-tech"
               placeholder="#2563eb"
             />
           </div>
@@ -775,14 +788,14 @@ export function NodeTypeCard({
           {tx("领域说明", "Description")}
         </label>
         <Textarea
-          rows={2}
+          rows={3}
           value={nodeType.description}
           disabled={!canEdit}
           onChange={(e) =>
             onChange({ ...nodeType, description: e.target.value })
           }
           placeholder={tx("区域履约仓储中心", "Regional fulfillment hub")}
-          className="text-xs"
+          className="text-xs resize-y overflow-y-auto"
         />
       </div>
 

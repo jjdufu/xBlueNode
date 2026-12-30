@@ -143,7 +143,7 @@ pub fn filter_noise_recall_candidates(
         .filter(|c| {
             matches!(
                 c.channel,
-                RecallChannel::EntityLink | RecallChannel::MultiHop
+                RecallChannel::EntityLink | RecallChannel::MultiHop | RecallChannel::PprMultihop
             )
         })
         .map(|c| c.para_id)
@@ -156,9 +156,10 @@ pub fn filter_noise_recall_candidates(
                 return true;
             }
             match cand.channel {
-                RecallChannel::EntityLink | RecallChannel::MultiHop | RecallChannel::Context => {
-                    true
-                }
+                RecallChannel::EntityLink
+                | RecallChannel::MultiHop
+                | RecallChannel::PprMultihop
+                | RecallChannel::Context => true,
                 RecallChannel::Vector => {
                     parse_trace_cosine_sim(cand.trace.as_deref()) >= MIN_DOC_VECTOR_COSINE_SIM
                 }
@@ -1505,6 +1506,7 @@ fn build_eval_schema_mappings() -> Vec<MappingSpec> {
             }],
             on_source_delete: OnSourceDelete::Keep,
             mode: MappingMode::Full,
+            ..Default::default()
         },
         MappingSpec {
             name: String::from("wh_map"),
@@ -1527,6 +1529,7 @@ fn build_eval_schema_mappings() -> Vec<MappingSpec> {
             }],
             on_source_delete: OnSourceDelete::Keep,
             mode: MappingMode::Full,
+            ..Default::default()
         },
         MappingSpec {
             name: String::from("sup_map"),
@@ -1542,6 +1545,7 @@ fn build_eval_schema_mappings() -> Vec<MappingSpec> {
             links: Vec::new(),
             on_source_delete: OnSourceDelete::Keep,
             mode: MappingMode::Full,
+            ..Default::default()
         },
     ]
 }

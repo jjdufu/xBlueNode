@@ -4,7 +4,7 @@ import { useI18n } from "@/i18n";
 import { axflowApi } from "@/lib/api/axflow";
 import type { WidgetDataResponse, WidgetRecord } from "@/lib/api/xblueview";
 import { usePrincipal } from "@/lib/permissions";
-import { Button, StatusBadge } from "@/components/ui/primitives";
+import { AlertBanner, Button, StatusBadge } from "@/components/ui/primitives";
 import { buildColumnIndexMap, getCell } from "../utils";
 
 export interface AlertListWidgetProps {
@@ -66,9 +66,9 @@ export function AlertListWidget({
       data-testid={`widget-alerts-${widget.id}`}
     >
       {errorMsg && (
-        <div className="rounded border border-foreground/30 bg-muted px-2 py-1 text-[11px]">
+        <AlertBanner variant="error" className="px-2 py-1 text-[11px]">
           {errorMsg}
-        </div>
+        </AlertBanner>
       )}
       {data.rows.map((row, idx) => {
         const id = String(getCell(row, colMap, "id", 0) ?? idx);
@@ -99,10 +99,18 @@ export function AlertListWidget({
         return (
           <div
             key={`${id}-${idx}`}
-            className="rounded border border-border px-2 py-1.5 flex items-center justify-between gap-2 bg-background hover:bg-hover-bg shrink-0"
+            className="rounded-md px-2 py-1.5 flex items-center justify-between gap-2 bg-muted/35 hover:bg-hover-bg shrink-0 transition-colors"
           >
             <div
-              className={`min-w-0 flex-1 ${
+              role={nodeId && onSelectNode ? "button" : undefined}
+              tabIndex={nodeId && onSelectNode ? 0 : undefined}
+              onKeyDown={(e) => {
+                if ((e.key === "Enter" || e.key === " ") && nodeId && onSelectNode) {
+                  e.preventDefault();
+                  onSelectNode(nodeId, title);
+                }
+              }}
+              className={`min-w-0 flex-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 ${
                 nodeId && onSelectNode ? "cursor-pointer" : ""
               }`}
               onClick={() => {
@@ -115,17 +123,17 @@ export function AlertListWidget({
                 <AlertTriangle
                   className={`h-3.5 w-3.5 shrink-0 ${
                     severity === "CRITICAL"
-                      ? "text-red-500"
-                      : "text-amber-500"
+                      ? "text-[var(--status-err-fg)]"
+                      : "text-[var(--status-warn-fg)]"
                   }`}
                 />
-                <span className="font-medium truncate" title={title}>
+                <span className="font-medium truncate">
                   {title}
                 </span>
                 <StatusBadge status={severity} />
                 <StatusBadge status={status} />
                 {seenStr && seenStr !== "-" && (
-                  <span className="hidden sm:inline text-[10px] font-mono-tech text-muted-foreground shrink-0 ml-auto">
+                  <span className="hidden sm:inline text-[10px] font-mono-tech tabular-nums text-muted-foreground shrink-0 ml-auto">
                     {seenStr.slice(5, 16)}
                   </span>
                 )}
