@@ -368,9 +368,9 @@ export function StudioSubgraphBar({
               type="button"
               variant="ghost"
               size="sm"
-              title={tx(`删除子图 ${activeSubgraph}`, `Delete ${activeSubgraph}`)}
+              aria-label={tx(`删除子图 ${activeSubgraph}`, `Delete ${activeSubgraph}`)}
               onClick={() => void onDeleteSubgraph(activeSubgraph)}
-              className="text-muted-foreground hover:text-red-500 hover:bg-red-500/10"
+              className="text-muted-foreground hover:text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>

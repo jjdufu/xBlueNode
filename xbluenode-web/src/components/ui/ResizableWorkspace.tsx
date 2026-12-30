@@ -138,6 +138,23 @@ export function ResizableWorkspace({
   const panelRefs = useRef<Record<string, PanelImperativeHandle | null>>({});
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [containerExtent, setContainerExtent] = useState(0);
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia("(max-width: 1023px)").matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const onChange = (ev: MediaQueryListEvent) => setIsCompactViewport(ev.matches);
+    setIsCompactViewport(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -319,6 +336,38 @@ export function ResizableWorkspace({
     },
     [defaultPercentLayout, handlePersist, panes]
   );
+
+  if (direction === "horizontal" && isCompactViewport && panes.length > 1) {
+    return (
+      <div
+        ref={containerRef}
+        data-testid={testId ?? `resizable-workspace-${shortId}`}
+        data-pane-ids={paneIdsKey}
+        data-compact-stack="true"
+        className={cn(
+          "h-full w-full min-h-0 min-w-0 flex flex-col gap-2 overflow-y-auto overflow-x-hidden",
+          className
+        )}
+      >
+        {panes.map((pane) => {
+          const isPrimaryCanvas = !pane.collapsible && pane.defaultSize >= 40;
+          return (
+            <div
+              key={pane.id}
+              data-testid={`resizable-pane-${shortId}-${pane.id}`}
+              className={cn(
+                "w-full min-w-0 flex flex-col overflow-hidden shrink-0 @container",
+                isPrimaryCanvas ? "min-h-[380px] flex-1" : "max-h-[48vh]",
+                pane.className
+              )}
+            >
+              {pane.children}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
 
   return (
     <div ref={containerRef} className={cn("h-full w-full min-h-0 min-w-0", className)}>

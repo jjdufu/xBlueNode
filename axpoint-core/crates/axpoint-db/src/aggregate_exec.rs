@@ -140,6 +140,59 @@ pub async fn enqueue_graph_aggregate_impl(
     Ok(job_id)
 }
 
+/// RAII guard for a session-level `pg_advisory_lock(hashtext($1))` connection.
+///
+/// Only explicit [`HashedAdvisoryLockGuard::unlock`] returns the underlying `PoolConnection`
+/// back to `PgPool`; any early `?` return, unlock failure, or Tokio task cancellation drops
+/// `conn.detach()`, closing the physical PostgreSQL session instead of returning a locked session.
+struct HashedAdvisoryLockGuard {
+    conn: Option<sqlx::pool::PoolConnection<Postgres>>,
+    lock_name: String,
+}
+
+impl HashedAdvisoryLockGuard {
+    async fn acquire(pool: &sqlx::PgPool, lock_name: String) -> Result<Self, AppError> {
+        let mut conn = pool.acquire().await.map_err(|err| {
+            AppError::Database(format!("acquire advisory lock connection: {err}"))
+        })?;
+        sqlx::query("SELECT pg_advisory_lock(hashtext($1))")
+            .bind(&lock_name)
+            .execute(&mut *conn)
+            .await
+            .map_err(|err| AppError::Database(format!("acquire pg_advisory_lock failed: {err}")))?;
+        Ok(Self {
+            conn: Some(conn),
+            lock_name,
+        })
+    }
+
+    async fn unlock(mut self) -> Result<(), AppError> {
+        let Some(mut conn) = self.conn.take() else {
+            return Ok(());
+        };
+        if let Err(err) = sqlx::query("SELECT pg_advisory_unlock(hashtext($1))")
+            .bind(&self.lock_name)
+            .execute(&mut *conn)
+            .await
+        {
+            drop(conn.detach());
+            return Err(AppError::Database(format!(
+                "release pg_advisory_lock '{}' failed: {err}",
+                self.lock_name
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for HashedAdvisoryLockGuard {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            drop(conn.detach());
+        }
+    }
+}
+
 /// Executes `GRAPH_AGGREGATE` under session-level `pg_advisory_lock(hashtext('xb_agg:' || tenant))` (`06-STEP05-06` §06.3.2).
 ///
 /// # Errors
@@ -149,25 +202,12 @@ pub async fn execute_graph_aggregate_impl(
     tenant_id: &str,
     payload: &GraphAggregateJobPayload,
 ) -> Result<serde_json::Value, AppError> {
-    let mut lock_conn =
-        store.pool().acquire().await.map_err(|err| {
-            AppError::Database(format!("acquire advisory lock connection: {err}"))
-        })?;
-
     let lock_name = format!("xb_agg:{tenant_id}");
-    sqlx::query("SELECT pg_advisory_lock(hashtext($1))")
-        .bind(&lock_name)
-        .execute(&mut *lock_conn)
-        .await
-        .map_err(|err| AppError::Database(format!("acquire pg_advisory_lock failed: {err}")))?;
+    let lock_guard = HashedAdvisoryLockGuard::acquire(store.pool(), lock_name.clone()).await?;
 
     let exec_result = run_graph_aggregate_locked(store, tenant_id, payload).await;
 
-    if let Err(unlock_err) = sqlx::query("SELECT pg_advisory_unlock(hashtext($1))")
-        .bind(&lock_name)
-        .execute(&mut *lock_conn)
-        .await
-    {
+    if let Err(unlock_err) = lock_guard.unlock().await {
         tracing::warn!(
             tenant_id = tenant_id,
             lock_name = %lock_name,

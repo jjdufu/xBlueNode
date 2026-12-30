@@ -51,6 +51,7 @@ import {
   type MergePreview,
   type MergeSubgraphRequest,
   type NodeTypeSpec,
+  type PublishedSchemaResponse,
   type SchemaDoc,
   type SchemaDraft,
   type SchemaVersionSummary,
@@ -62,6 +63,7 @@ import {
   type ValidationIssue,
 } from "@/lib/api/xblue";
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
@@ -69,6 +71,8 @@ import {
   Input,
   Modal,
   PageHeader,
+  Popover,
+  SegmentedControl,
   Select,
   StatText,
   Switch,
@@ -134,8 +138,9 @@ export function XBlueStudioPage() {
   const isLegacyExplorerRedirect =
     tabParam === "explorer" || tabParam === "graph";
   const { can } = usePrincipal();
-  const canEdit = can("STUDIO_EDIT");
-  const canPublish = can("STUDIO_PUBLISH");
+  const [schemaLoadError, setSchemaLoadError] = useState<string | null>(null);
+  const canEdit = can("STUDIO_EDIT") && schemaLoadError === null;
+  const canPublish = can("STUDIO_PUBLISH") && schemaLoadError === null;
 
   const [subgraphs, setSubgraphs] = useState<SubgraphInfo[]>([]);
   const [activeSubgraph, setActiveSubgraph] = useState<string>(
@@ -253,28 +258,6 @@ export function XBlueStudioPage() {
   const [knowledgeCandidatesOpen, setKnowledgeCandidatesOpen] =
     useState<boolean>(false);
   const [headerMenu, setHeaderMenu] = useState<"ai" | "delivery" | null>(null);
-  const headerMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!headerMenu) return;
-    const onPointer = (e: MouseEvent) => {
-      if (
-        headerMenuRef.current &&
-        !headerMenuRef.current.contains(e.target as Node)
-      ) {
-        setHeaderMenu(null);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setHeaderMenu(null);
-    };
-    document.addEventListener("mousedown", onPointer);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onPointer);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [headerMenu]);
 
   const [mergeDialogOpen, setMergeDialogOpen] = useState<boolean>(false);
   const [mergePreview, setMergePreview] = useState<MergePreview | null>(null);
@@ -449,33 +432,37 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
   const loadSubgraphWorkspace = useCallback(
     async (slug: string, preferredDraftId?: string | null) => {
       skipNextValidationRef.current = true;
+      setSchemaLoadError(null);
       const sgQuery =
         slug && slug !== "main" ? `?subgraph=${encodeURIComponent(slug)}` : "";
       const [
-        sgList,
-        pubSchema,
+        sgListRes,
+        pubSchemaRes,
         rawPubSchema,
         verList,
-        draftList,
+        draftListRes,
         rawDraftsRes,
         mapList,
         nodeSnap,
         mainSchemaOpt,
         consumptionRes,
       ] = await Promise.all([
-        xblueApi.listSubgraphs().catch(() => [] as SubgraphInfo[]),
-        xblueApi.getPublishedSchema(slug).catch(() => ({
-          subgraph_slug: slug,
-          version: 1,
-          node_types: [],
-          edge_types: [],
-          mappings: [],
-        })),
+        xblueApi
+          .listSubgraphs()
+          .then((ok) => ({ ok: true as const, value: ok }))
+          .catch((err: unknown) => ({ ok: false as const, err })),
+        xblueApi
+          .getPublishedSchema(slug)
+          .then((ok) => ({ ok: true as const, value: ok }))
+          .catch((err: unknown) => ({ ok: false as const, err })),
         requestJson<unknown>(`/api/xblue/schema${sgQuery}`).catch(() => null),
         xblueApi
           .listSchemaVersions(slug)
           .catch(() => [] as SchemaVersionSummary[]),
-        xblueApi.listDrafts(slug).catch(() => [] as SchemaDraft[]),
+        xblueApi
+          .listDrafts(slug)
+          .then((ok) => ({ ok: true as const, value: ok }))
+          .catch((err: unknown) => ({ ok: false as const, err })),
         requestJson<unknown>(`/api/xblue/drafts${sgQuery}`).catch(() => null),
         xblueApi.listMappings(slug).catch(() => [] as MappingRecord[]),
         xblueApi.listNodes({ subgraph: slug }).catch(() => ({
@@ -489,6 +476,55 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
           : xblueApi.getPublishedSchema("main").catch(() => null),
         xblueApi.getSubgraphConsumption(slug).catch(() => null),
       ]);
+
+      let primaryLoadErr: string | null = null;
+      const fallbackPubSchema: PublishedSchemaResponse = {
+        subgraph_slug: slug,
+        version: 1,
+        node_types: [],
+        edge_types: [],
+        mappings: [],
+      };
+      let pubSchema = fallbackPubSchema;
+      if (pubSchemaRes.ok) {
+        pubSchema = pubSchemaRes.value;
+      } else if (
+        !(pubSchemaRes.err instanceof ApiError && pubSchemaRes.err.status === 404)
+      ) {
+        primaryLoadErr =
+          pubSchemaRes.err instanceof Error
+            ? pubSchemaRes.err.message
+            : String(pubSchemaRes.err);
+      }
+
+      if (!primaryLoadErr && !draftListRes.ok) {
+        if (
+          !(
+            draftListRes.err instanceof ApiError &&
+            draftListRes.err.status === 404
+          )
+        ) {
+          primaryLoadErr =
+            draftListRes.err instanceof Error
+              ? draftListRes.err.message
+              : String(draftListRes.err);
+        }
+      }
+
+      if (!primaryLoadErr && !sgListRes.ok) {
+        primaryLoadErr =
+          sgListRes.err instanceof Error
+            ? sgListRes.err.message
+            : String(sgListRes.err);
+      }
+
+      const sgList = sgListRes.ok ? sgListRes.value : ([] as SubgraphInfo[]);
+      const draftList = draftListRes.ok
+        ? draftListRes.value
+        : ([] as SchemaDraft[]);
+      if (primaryLoadErr) {
+        setSchemaLoadError(primaryLoadErr);
+      }
 
       setSubgraphs(sgList);
       setVersions(verList);
@@ -2082,60 +2118,64 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
           </div>
         }
         actions={
-          <div ref={headerMenuRef} className="flex items-center flex-wrap gap-2">
+          <div className="flex items-center flex-wrap gap-2">
                 {canEdit && (
-                  <div className="relative">
-                    <Button
-                      variant="outline"
-                      onClick={() =>
-                        setHeaderMenu((m) => (m === "ai" ? null : "ai"))
-                      }
+                  <Popover
+                    open={headerMenu === "ai"}
+                    onOpenChange={(open) => setHeaderMenu(open ? "ai" : null)}
+                    align="right"
+                    contentClassName="w-44 p-1 space-y-0.5"
+                    trigger={
+                      <Button
+                        variant="outline"
+                        aria-expanded={headerMenu === "ai"}
+                        onClick={() =>
+                          setHeaderMenu((m) => (m === "ai" ? null : "ai"))
+                        }
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-xblue" />
+                        {tx("AI 建模", "AI Assist")}
+                        <ChevronDown className="h-3 w-3 opacity-70" />
+                      </Button>
+                    }
+                  >
+                    <button
+                      type="button"
+                      data-testid="open-floating-copilot-btn"
+                      onClick={() => {
+                        setHeaderMenu(null);
+                        setFloatingCopilotOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
                     >
                       <Sparkles className="h-3.5 w-3.5 text-xblue" />
-                      {tx("AI 建模", "AI Assist")}
-                      <ChevronDown className="h-3 w-3 opacity-70" />
-                    </Button>
-                    {headerMenu === "ai" && (
-                      <div className="absolute right-0 top-full mt-1.5 z-40 w-44 rounded-lg border border-border bg-card shadow-lg p-1 space-y-0.5">
-                        <button
-                          type="button"
-                          data-testid="open-floating-copilot-btn"
-                          onClick={() => {
-                            setHeaderMenu(null);
-                            setFloatingCopilotOpen(true);
-                          }}
-                          className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                        >
-                          <Sparkles className="h-3.5 w-3.5 text-xblue" />
-                          <span>{tx("AI 诊断与改写", "AI Diagnostics")}</span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="open-ai-wizard-btn"
-                          onClick={() => {
-                            setHeaderMenu(null);
-                            setAiWizardOpen(true);
-                          }}
-                          className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                        >
-                          <Sparkles className="h-3.5 w-3.5 text-xblue" />
-                          <span>{tx("AI 草案生成", "AI Draft")}</span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="knowledge-candidates-btn"
-                          onClick={() => {
-                            setHeaderMenu(null);
-                            setKnowledgeCandidatesOpen(true);
-                          }}
-                          className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                        >
-                          <BookOpenCheck className="h-3.5 w-3.5 text-xblue" />
-                          <span>{tx("知识建点候选", "KG Candidates")}</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                      <span>{tx("AI 诊断与改写", "AI Diagnostics")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-ai-wizard-btn"
+                      onClick={() => {
+                        setHeaderMenu(null);
+                        setAiWizardOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-xblue" />
+                      <span>{tx("AI 草案生成", "AI Draft")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="knowledge-candidates-btn"
+                      onClick={() => {
+                        setHeaderMenu(null);
+                        setKnowledgeCandidatesOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                    >
+                      <BookOpenCheck className="h-3.5 w-3.5 text-xblue" />
+                      <span>{tx("知识建点候选", "KG Candidates")}</span>
+                    </button>
+                  </Popover>
                 )}
 
                 <Button
@@ -2168,83 +2208,87 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
                   {tx("客户端 SDK", "SDK")}
                 </Button>
 
-                <div className="relative">
-                  <Button
-                    variant="outline"
-                    onClick={() =>
-                      setHeaderMenu((m) => (m === "delivery" ? null : "delivery"))
-                    }
+                <Popover
+                  open={headerMenu === "delivery"}
+                  onOpenChange={(open) => setHeaderMenu(open ? "delivery" : null)}
+                  align="right"
+                  contentClassName="w-48 p-1 space-y-0.5"
+                  trigger={
+                    <Button
+                      variant="outline"
+                      aria-expanded={headerMenu === "delivery"}
+                      onClick={() =>
+                        setHeaderMenu((m) => (m === "delivery" ? null : "delivery"))
+                      }
+                    >
+                      <BookOpen className="h-3.5 w-3.5 text-xblue" />
+                      {tx("治理与交付", "Governance")}
+                      <ChevronDown className="h-3 w-3 opacity-70" />
+                    </Button>
+                  }
+                >
+                  <button
+                    type="button"
+                    data-testid="open-spec-doc-btn"
+                    onClick={() => {
+                      setHeaderMenu(null);
+                      setSpecOverviewOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
                   >
                     <BookOpen className="h-3.5 w-3.5 text-xblue" />
-                    {tx("治理与交付", "Governance")}
-                    <ChevronDown className="h-3 w-3 opacity-70" />
-                  </Button>
-                  {headerMenu === "delivery" && (
-                    <div className="absolute right-0 top-full mt-1.5 z-40 w-48 rounded-lg border border-border bg-card shadow-lg p-1 space-y-0.5">
-                      <button
-                        type="button"
-                        data-testid="open-spec-doc-btn"
-                        onClick={() => {
-                          setHeaderMenu(null);
-                          setSpecOverviewOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                      >
-                        <BookOpen className="h-3.5 w-3.5 text-xblue" />
-                        <span>{tx("模型规格书", "Spec Doc")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="open-competency-suite-btn"
-                        onClick={() => {
-                          setHeaderMenu(null);
-                          setCompetencyModalOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                      >
-                        <ListChecks className="h-3.5 w-3.5 text-xblue" />
-                        <span>{tx("能力验收", "Competency QA")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="open-version-panel-btn"
-                        onClick={() => {
-                          setHeaderMenu(null);
-                          setVersionPanelOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                      >
-                        <History className="h-3.5 w-3.5" />
-                        <span>{tx("版本历史", "Versions")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="open-domain-drawer-btn"
-                        onClick={() => {
-                          setHeaderMenu(null);
-                          setDomainDrawerOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                      >
-                        <Code2 className="h-3.5 w-3.5 text-xblue" />
-                        <span>{tx("领域接口", "Domain API")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="studio-package-app-btn"
-                        onClick={() => {
-                          setHeaderMenu(null);
-                          setAppDrawerFilterNode(null);
-                          setAppDrawerOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
-                      >
-                        <Blocks className="h-3.5 w-3.5 text-xblue" />
-                        <span>{tx("应用包装", "Package App")}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
+                    <span>{tx("模型规格书", "Spec Doc")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-competency-suite-btn"
+                    onClick={() => {
+                      setHeaderMenu(null);
+                      setCompetencyModalOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                  >
+                    <ListChecks className="h-3.5 w-3.5 text-xblue" />
+                    <span>{tx("能力验收", "Competency QA")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-version-panel-btn"
+                    onClick={() => {
+                      setHeaderMenu(null);
+                      setVersionPanelOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    <span>{tx("版本历史", "Versions")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-domain-drawer-btn"
+                    onClick={() => {
+                      setHeaderMenu(null);
+                      setDomainDrawerOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                  >
+                    <Code2 className="h-3.5 w-3.5 text-xblue" />
+                    <span>{tx("领域接口", "Domain API")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="studio-package-app-btn"
+                    onClick={() => {
+                      setHeaderMenu(null);
+                      setAppDrawerFilterNode(null);
+                      setAppDrawerOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-hover-bg cursor-pointer text-left"
+                  >
+                    <Blocks className="h-3.5 w-3.5 text-xblue" />
+                    <span>{tx("应用包装", "Package App")}</span>
+                  </button>
+                </Popover>
 
                 {lineageNodeName !== null && (
                   <Button
@@ -2348,43 +2392,71 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
         />
       )}
 
-      {/* 409 VERSION_CONFLICT Alert */}
-      {conflictBanner && (
-        <div
-          data-testid="version-conflict-banner"
-          className="shrink-0 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-        >
-          <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>{conflictBanner}</span>
-          </div>
-          <div className="flex items-center gap-2">
+      {/* Schema Load Error Banner */}
+      {schemaLoadError && (
+        <AlertBanner
+          variant="error"
+          data-testid="studio-load-error-banner"
+          className="shrink-0"
+          action={
             <Button
               variant="outline"
-              size="sm"
-              onClick={() => setVersionPanelOpen(true)}
-            >
-              <GitCompare className="h-3.5 w-3.5" />
-              {tx("查看差异", "View Diff")}
-            </Button>
-            <Button
               size="sm"
               onClick={() => void loadSubgraphWorkspace(activeSubgraph)}
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              {tx("重载最新", "Reload Latest")}
+              {tx("重试", "Retry")}
             </Button>
+          }
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{schemaLoadError}</span>
           </div>
-        </div>
+        </AlertBanner>
+      )}
+
+      {/* 409 VERSION_CONFLICT Alert */}
+      {conflictBanner && (
+        <AlertBanner
+          variant="warning"
+          data-testid="version-conflict-banner"
+          className="shrink-0"
+          action={
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setVersionPanelOpen(true)}
+              >
+                <GitCompare className="h-3.5 w-3.5" />
+                {tx("查看差异", "View Diff")}
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => void loadSubgraphWorkspace(activeSubgraph)}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {tx("重载最新", "Reload Latest")}
+              </Button>
+            </div>
+          }
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{conflictBanner}</span>
+          </div>
+        </AlertBanner>
       )}
 
       {/* 409 SCHEMA_BREAKING_CHANGE Alert */}
       {breakingBanner && (
         <div
+          role="alert"
           data-testid="breaking-change-banner"
-          className="shrink-0 rounded-md border border-red-500/50 bg-red-500/10 px-3 py-2 space-y-2 text-xs"
+          className="shrink-0 rounded-md border border-[var(--status-err-border)] bg-[var(--status-err-bg)] px-3 py-2 space-y-2 text-xs"
         >
-          <div className="flex items-center gap-2 text-red-700 dark:text-red-300 font-medium">
+          <div className="flex items-center gap-2 text-[var(--status-err-fg)] font-medium">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>{breakingBanner}</span>
           </div>
@@ -2503,9 +2575,16 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
                 className="fixed right-4 top-14 bottom-4 z-45 w-[320px] max-w-[calc(100vw-2rem)] p-3 flex flex-col gap-2.5 overflow-hidden backdrop-blur-md bg-card/92 shadow-2xl rounded-xl border border-border"
               >
                 <div
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setFsInspectorCollapsed(true);
+                    }
+                  }}
                   onClick={() => setFsInspectorCollapsed(true)}
-                  title={tx("收起属性浮窗", "Collapse panel")}
-                  className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-border cursor-pointer select-none hover:opacity-80"
+                  className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-border cursor-pointer select-none hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 rounded"
                 >
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
                     <ChevronsRight className="h-3.5 w-3.5 text-muted-foreground" />
@@ -2541,60 +2620,73 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
         >
         <div
           data-testid="studio-bottom-dock-header"
+          role="button"
+          tabIndex={0}
+          aria-expanded={!dockCollapsed}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setDockCollapsed((v) => !v);
+            }
+          }}
           onClick={() => setDockCollapsed((v) => !v)}
-          title={
-            dockCollapsed
-              ? tx("展开底部面板", "Expand bottom dock")
-              : tx("收起底部面板", "Collapse bottom dock")
-          }
-          className="flex items-center justify-between gap-2 bg-muted/25 hover:bg-hover-bg transition-colors px-3 py-1 cursor-pointer select-none"
+          className="flex flex-wrap items-center justify-between gap-2 bg-muted/25 hover:bg-hover-bg transition-colors px-3 py-1 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-xblue/45"
         >
-          <div className="flex flex-wrap items-center gap-2" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={dockTab === "issues" && !dockCollapsed}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (dockTab === "issues") {
-                  setDockCollapsed((v) => !v);
+          <div
+            className="flex flex-wrap items-center gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <SegmentedControl<DockTab>
+              value={dockTab}
+              onChange={(next) => {
+                if (next === dockTab && !dockCollapsed) {
+                  setDockCollapsed(true);
                 } else {
-                  setDockTab("issues");
+                  setDockTab(next);
                   setDockCollapsed(false);
                 }
               }}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer",
-                dockTab === "issues" && !dockCollapsed
-                  ? "bg-xblue-soft text-xblue"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <ShieldAlert className="h-3.5 w-3.5 text-xblue" />
-              <span>{tx("校验诊断", "Diagnostics")}</span>
-              <Badge
-                variant="success"
-                data-testid="dock-pass-count-badge"
-                className="tabular-nums"
-              >
-                <CheckCircle2 className="h-3 w-3 mr-0.5" />
-                {tx(`${passCount} 项通过`, `${passCount} Passed`)}
-              </Badge>
-              {issues.length > 0 && (
-                <Badge variant={errorCount > 0 ? "danger" : "warning"}>
-                  {issues.length}
-                </Badge>
-              )}
-              {unconfirmedCount > 0 && (
-                <Badge
-                  variant="warning"
-                  data-testid="dock-proposal-count-badge"
-                  className="tabular-nums"
-                >
-                  {tx(`${unconfirmedCount} 待确认`, `${unconfirmedCount} Proposed`)}
-                </Badge>
-              )}
-            </button>
+              className="h-7"
+              items={[
+                {
+                  key: "issues",
+                  icon: <ShieldAlert className="h-3.5 w-3.5 text-xblue" />,
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>{tx("校验诊断", "Diagnostics")}</span>
+                      <Badge
+                        variant="success"
+                        data-testid="dock-pass-count-badge"
+                        className="tabular-nums"
+                      >
+                        <CheckCircle2 className="h-3 w-3 mr-0.5" />
+                        {tx(`${passCount} 项通过`, `${passCount} Passed`)}
+                      </Badge>
+                      {issues.length > 0 && (
+                        <Badge variant={errorCount > 0 ? "danger" : "warning"}>
+                          {issues.length}
+                        </Badge>
+                      )}
+                      {unconfirmedCount > 0 && (
+                        <Badge
+                          variant="warning"
+                          data-testid="dock-proposal-count-badge"
+                          className="tabular-nums"
+                        >
+                          {tx(`${unconfirmedCount} 待确认`, `${unconfirmedCount} Proposed`)}
+                        </Badge>
+                      )}
+                    </span>
+                  ),
+                },
+                {
+                  key: "nodes",
+                  icon: <Database className="h-3.5 w-3.5 text-xblue" />,
+                  label: tx("运行时节点快照", "Runtime Snapshots"),
+                  count: runtimeNodes.length,
+                },
+              ]}
+            />
 
             {unconfirmedCount > 0 && canEdit && dockCollapsed && (
               <Button
@@ -2607,41 +2699,12 @@ function serializeSchemaDocV6ForWire(doc: SchemaDoc): SchemaDoc {
                   e.stopPropagation();
                   void handleConfirmAllProposals();
                 }}
-                className="h-6 px-2 text-[11px] border-amber-500/50 text-amber-700 dark:text-amber-300"
+                className="h-6 px-2 text-[11px] border-[var(--status-warn-border)] text-[var(--status-warn-fg)]"
               >
                 <CheckCheck className="h-3 w-3" />
                 {tx("全部确认", "Confirm All")}
               </Button>
             )}
-
-            <span className="text-border">|</span>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={dockTab === "nodes" && !dockCollapsed}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (dockTab === "nodes") {
-                  setDockCollapsed((v) => !v);
-                } else {
-                  setDockTab("nodes");
-                  setDockCollapsed(false);
-                }
-              }}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer",
-                dockTab === "nodes" && !dockCollapsed
-                  ? "bg-xblue-soft text-xblue"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <Database className="h-3.5 w-3.5 text-xblue" />
-              <span>{tx("运行时节点快照", "Runtime Snapshots")}</span>
-              <span className="font-mono-tech text-[11px] text-foreground font-semibold tabular-nums">
-                {runtimeNodes.length}
-              </span>
-            </button>
           </div>
 
           <span className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium text-muted-foreground">

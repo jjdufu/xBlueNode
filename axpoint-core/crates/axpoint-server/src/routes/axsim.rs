@@ -913,8 +913,16 @@ async fn create_scenario_handler(
         let store = state.store.clone();
         let tenant_id = principal.tenant_id.clone();
         let hash = overlay_hash;
+        let scenario_id = job.scenario_id;
         drop(tokio::spawn(async move {
-            let _res = execute_and_persist_scenario(&store, &tenant_id, &hash, job).await;
+            if let Err(err) = execute_and_persist_scenario(&store, &tenant_id, &hash, job).await {
+                tracing::error!(
+                    tenant_id = %tenant_id,
+                    %scenario_id,
+                    error = %err,
+                    "heavy async simulation scenario execution failed"
+                );
+            }
         }));
         return Ok(Json(created));
     }
@@ -932,33 +940,45 @@ async fn execute_and_persist_scenario(
     job: ScenarioSolveJob,
 ) -> Result<ScenarioRecord, AppError> {
     let scenario_id = job.scenario_id;
-    store
-        .mark_scenario_running(tenant_id, scenario_id, overlay_hash)
-        .await?;
+    let run_res: Result<ScenarioRecord, AppError> = async {
+        store
+            .mark_scenario_running(tenant_id, scenario_id, overlay_hash)
+            .await?;
 
-    let solve_outcome = tokio::task::spawn_blocking(move || {
-        axpoint_domain::sim::uncertainty::solve_with_events(
-            &job.graph,
-            &job.actions,
-            &job.params,
-            &job.scheduled_events,
-            &job.goal_constraints,
-        )
-    })
-    .await
-    .map_err(|err| AppError::Database(format!("sim solver join failed: {err}")))?;
+        let result = tokio::task::spawn_blocking(move || {
+            axpoint_domain::sim::uncertainty::solve_with_events(
+                &job.graph,
+                &job.actions,
+                &job.params,
+                &job.scheduled_events,
+                &job.goal_constraints,
+            )
+        })
+        .await
+        .map_err(|err| AppError::Database(format!("sim solver join failed: {err}")))??;
 
-    match solve_outcome {
-        Ok(result) => {
-            store
-                .save_scenario_success(tenant_id, scenario_id, overlay_hash, &result)
-                .await
-        }
+        store
+            .save_scenario_success(tenant_id, scenario_id, overlay_hash, &result)
+            .await
+    }
+    .await;
+
+    match run_res {
+        Ok(record) => Ok(record),
         Err(err) => {
             let msg = err.to_string();
-            store
+            if let Err(save_err) = store
                 .save_scenario_failure(tenant_id, scenario_id, &msg)
-                .await?;
+                .await
+            {
+                tracing::error!(
+                    tenant_id = %tenant_id,
+                    %scenario_id,
+                    error = %save_err,
+                    original_error = %msg,
+                    "failed to persist scenario failure status"
+                );
+            }
             Err(err)
         }
     }

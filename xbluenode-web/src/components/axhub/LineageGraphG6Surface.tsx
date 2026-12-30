@@ -18,6 +18,7 @@ import {
   type NodeData,
 } from "@/components/graph/g6Engine";
 import { cn } from "@/lib/utils";
+import { getChartSurfaceTokens } from "@/lib/chartTheme";
 import { computeLineageClosure } from "./lineageClosure";
 
 export interface LineageAssetNodeModel {
@@ -149,9 +150,9 @@ export function LineageGraphG6Surface({
           endArrow: true,
           labelText: shortenViaLabel(e.viaLabel),
           labelFontSize: 9.5,
-          labelFill: isDark ? "#a1a1aa" : "#64748b",
+          labelFill: getChartSurfaceTokens(isDark).subtext,
           labelBackground: true,
-          labelBackgroundFill: isDark ? "#18181b" : "#ffffff",
+          labelBackgroundFill: getChartSurfaceTokens(isDark).tooltipBg,
           labelBackgroundOpacity: 0.9,
           labelBackgroundRadius: 3,
           labelPadding: [1, 4],

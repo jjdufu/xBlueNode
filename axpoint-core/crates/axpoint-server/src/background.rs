@@ -13,7 +13,6 @@ use axpoint_domain::platform::{
 };
 use axpoint_domain::ports::{JobQueuePort as _, OutboxPort as _};
 use chrono::Utc;
-use sqlx::Row as _;
 use sqlx::postgres::PgListener;
 use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
@@ -687,11 +686,11 @@ fn register_domain_job_handlers(
     registry.register(JobKind::Backup, Arc::new(BackupJobHandler));
 }
 
-/// Spawns `JobWorker` tasks (`AXPOINT_WORKERS`, default `4`), `OutboxDispatcher`, and singleton schedulers.
+/// Spawns `JobWorker` tasks (`AXPOINT_WORKERS`, default `4`), `OutboxDispatcher`, listeners, and singleton schedulers.
 pub(crate) fn spawn_background_workers(
     state: &crate::state::AppState,
     shutdown_rx: &tokio::sync::watch::Receiver<bool>,
-) {
+) -> Vec<tokio::task::JoinHandle<()>> {
     let store = state.store.clone();
     let store_arc = Arc::new(store.clone());
     let flow_engine = build_flow_engine(state);
@@ -716,15 +715,16 @@ pub(crate) fn spawn_background_workers(
         .unwrap_or(4);
     let registry = build_job_registry(state, &flow_engine, &rule_evaluator);
 
+    let mut handles = Vec::with_capacity(worker_count.saturating_add(12));
     let instance_id = Uuid::new_v4().simple().to_string();
     for idx in 0..worker_count {
         let worker_id = format!("core-{instance_id}-w{idx}");
         let worker_store = store.clone();
         let worker_reg = Arc::clone(&registry);
         let worker_shutdown = shutdown_rx.clone();
-        tokio::spawn(async move {
+        handles.push(tokio::spawn(async move {
             run_job_worker(worker_id, worker_store, worker_reg, worker_shutdown).await;
-        });
+        }));
     }
 
     let outbox_worker_id = format!("core-{instance_id}-outbox");
@@ -732,13 +732,19 @@ pub(crate) fn spawn_background_workers(
     let subscribers =
         build_outbox_subscribers(state, &store, &store_arc, flow_engine, &notify_dispatcher);
     let outbox_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    handles.push(tokio::spawn(async move {
         run_outbox_dispatcher(outbox_worker_id, outbox_store, subscribers, outbox_shutdown).await;
-    });
+    }));
 
-    spawn_pg_listeners(state, shutdown_rx);
-    spawn_singleton_schedulers(store, store_arc, notify_dispatcher, shutdown_rx);
-    let _im_handle = Arc::clone(&state.axagent.im_supervisor).spawn(shutdown_rx.clone());
+    handles.extend(spawn_pg_listeners(state, shutdown_rx));
+    handles.extend(spawn_singleton_schedulers(
+        store,
+        store_arc,
+        notify_dispatcher,
+        shutdown_rx,
+    ));
+    handles.push(Arc::clone(&state.axagent.im_supervisor).spawn(shutdown_rx.clone()));
+    handles
 }
 
 fn build_outbox_subscribers(
@@ -792,12 +798,12 @@ fn build_outbox_subscribers(
 fn spawn_pg_listeners(
     state: &crate::state::AppState,
     shutdown_rx: &tokio::sync::watch::Receiver<bool>,
-) {
+) -> Vec<tokio::task::JoinHandle<()>> {
     let view_pool = state.store.pool().clone();
     let view_bus = Arc::clone(&state.view.event_bus);
     let view_cache = Arc::clone(&state.view.cache);
     let view_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    let view_handle = tokio::spawn(async move {
         axpoint_server::view::events::run_view_event_listener_with_cache(
             view_pool,
             view_bus,
@@ -812,7 +818,7 @@ fn spawn_pg_listeners(
     let policy_auth = Arc::clone(&state.authenticator);
     let policy_cache = Arc::clone(&state.view.cache);
     let policy_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    let policy_handle = tokio::spawn(async move {
         run_policy_changed_listener(
             policy_pool,
             policy_cedar,
@@ -822,6 +828,8 @@ fn spawn_pg_listeners(
         )
         .await;
     });
+
+    vec![view_handle, policy_handle]
 }
 
 fn spawn_singleton_schedulers(
@@ -829,58 +837,61 @@ fn spawn_singleton_schedulers(
     store_arc: Arc<PgStore>,
     notify_dispatcher: Arc<ServerNotifyDispatcher>,
     shutdown_rx: &tokio::sync::watch::Receiver<bool>,
-) {
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut handles = Vec::with_capacity(8);
     let cron_store = store.clone();
     let cron_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    handles.push(tokio::spawn(async move {
         crate::workers::run_cron_scheduler(cron_store, cron_shutdown).await;
-    });
+    }));
 
     let stream_holder = format!("stream-{}", Uuid::new_v4().simple());
     let stream_store = store.clone();
     let stream_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    handles.push(tokio::spawn(async move {
         crate::workers::run_continuous_stream_coordinator(
             stream_holder,
             stream_store,
             stream_shutdown,
         )
         .await;
-    });
+    }));
 
     let flow_cron_store = Arc::clone(&store_arc);
     let flow_cron_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    handles.push(tokio::spawn(async move {
         run_flow_cron_scheduler(flow_cron_store, flow_cron_shutdown).await;
-    });
+    }));
 
     let absence_store = Arc::clone(&store_arc);
     let absence_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    handles.push(tokio::spawn(async move {
         run_absence_rule_scheduler(absence_store, absence_shutdown).await;
-    });
+    }));
 
     let retry_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    handles.push(tokio::spawn(async move {
         run_notify_retry_scheduler(store_arc, notify_dispatcher, retry_shutdown).await;
-    });
+    }));
 
     let rollup_store = store.clone();
     let rollup_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    handles.push(tokio::spawn(async move {
         crate::workers::run_rollup_scheduler(rollup_store, rollup_shutdown).await;
-    });
+    }));
 
     let part_store = store.clone();
     let part_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    handles.push(tokio::spawn(async move {
         crate::workers::run_partition_worker(part_store, part_shutdown).await;
-    });
+    }));
 
     let ret_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    handles.push(tokio::spawn(async move {
         run_retention_scheduler(store, ret_shutdown).await;
-    });
+    }));
+
+    handles
 }
 
 async fn run_flow_cron_scheduler(
@@ -1233,29 +1244,15 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<(), AppError>>,
 {
-    let mut conn = pool
-        .acquire()
-        .await
-        .map_err(|err| AppError::Database(format!("acquire advisory lock conn failed: {err}")))?;
-
-    let row = sqlx::query("SELECT pg_try_advisory_lock(hashtext($1)) AS locked")
-        .bind(lock_key)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|err| AppError::Database(format!("pg_try_advisory_lock failed: {err}")))?;
-
-    let locked: bool = row.get("locked");
-    if !locked {
+    let Some(lock_guard) =
+        crate::workers::AdvisoryLockGuard::try_acquire_hashed(pool, lock_key).await?
+    else {
         return Ok(false);
-    }
+    };
 
     let result = task().await;
 
-    if let Err(err) = sqlx::query("SELECT pg_advisory_unlock(hashtext($1))")
-        .bind(lock_key)
-        .execute(&mut *conn)
-        .await
-    {
+    if let Err(err) = lock_guard.unlock().await {
         tracing::warn!(lock_key = %lock_key, error = %err, "pg_advisory_unlock failed");
     }
 

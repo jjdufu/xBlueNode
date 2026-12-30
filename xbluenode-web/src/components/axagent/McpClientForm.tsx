@@ -387,7 +387,6 @@ export function McpClientForm({
                 type="checkbox"
                 checked={allowPrivateNetwork}
                 onChange={(e) => setAllowPrivateNetwork(e.target.checked)}
-                className="accent-[#2563eb]"
               />
               <span>{tx("允许私网地址", "Allow Private Network")}</span>
             </label>
@@ -465,6 +464,7 @@ export function McpClientForm({
                         type="button"
                         variant="ghost"
                         size="sm"
+                        aria-label={tx("删除 MCP 客户端", "Delete MCP client")}
                         onClick={() => void handleDelete(client.id)}
                       >
                         <Trash2 className="h-3.5 w-3.5" />

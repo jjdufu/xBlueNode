@@ -237,7 +237,7 @@ export function AiDraftWizard({
                         className={cn(
                           "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
                           checked
-                            ? "border-xblue bg-xblue text-white"
+                            ? "border-primary bg-primary text-primary-foreground"
                             : "border-input bg-background"
                         )}
                       >
@@ -333,7 +333,7 @@ export function AiDraftWizard({
                       className={cn(
                         "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
                         checked
-                          ? "border-xblue bg-xblue text-white"
+                          ? "border-primary bg-primary text-primary-foreground"
                           : "border-input bg-background"
                       )}
                     >

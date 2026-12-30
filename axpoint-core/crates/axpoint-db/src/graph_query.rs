@@ -1560,6 +1560,18 @@ fn run_unweighted_shortest_path_in_graph(
     ))
 }
 
+fn apply_governed_link_masks_with_key(
+    links: &mut [LinkRecord],
+    policy: &PolicyContext,
+    tenant_key: &[u8; 32],
+) {
+    for link in links {
+        if let Some(spec) = lookup_edge_policy(policy, &link.link_type) {
+            mask_json_properties(&mut link.properties, &spec.property_masks, tenant_key);
+        }
+    }
+}
+
 fn apply_governed_link_masks(
     tenant_id: &str,
     links: &mut [LinkRecord],
@@ -1573,11 +1585,7 @@ fn apply_governed_link_masks(
         return Ok(());
     }
     let tenant_key = MaskKeyRing::from_env()?.tenant_key(tenant_id);
-    for link in links {
-        if let Some(spec) = lookup_edge_policy(policy, &link.link_type) {
-            mask_json_properties(&mut link.properties, &spec.property_masks, &tenant_key);
-        }
-    }
+    apply_governed_link_masks_with_key(links, policy, &tenant_key);
     Ok(())
 }
 
@@ -1591,8 +1599,17 @@ fn apply_governed_node_and_link_masks(
         .node_types
         .iter()
         .any(|(k, spec)| !is_edge_policy_key(k) && !spec.property_masks.is_empty());
-    if any_node_mask && !nodes.is_empty() {
-        let tenant_key = MaskKeyRing::from_env()?.tenant_key(tenant_id);
+    let any_edge_mask = policy
+        .node_types
+        .iter()
+        .any(|(k, spec)| is_edge_policy_key(k) && !spec.property_masks.is_empty());
+    let mask_nodes = any_node_mask && !nodes.is_empty();
+    let mask_links = any_edge_mask && !links.is_empty();
+    if !mask_nodes && !mask_links {
+        return Ok(());
+    }
+    let tenant_key = MaskKeyRing::from_env()?.tenant_key(tenant_id);
+    if mask_nodes {
         for node in nodes {
             if let Some(spec) = policy.node_types.get(&node.type_name).or_else(|| {
                 policy
@@ -1607,7 +1624,10 @@ fn apply_governed_node_and_link_masks(
             }
         }
     }
-    apply_governed_link_masks(tenant_id, links, policy)
+    if mask_links {
+        apply_governed_link_masks_with_key(links, policy, &tenant_key);
+    }
+    Ok(())
 }
 
 fn select_pattern_links_within_node_limit(

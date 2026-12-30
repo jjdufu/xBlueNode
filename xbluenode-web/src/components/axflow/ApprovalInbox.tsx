@@ -103,7 +103,7 @@ export function ApprovalInbox({
             className="h-7 px-2"
             data-testid="refresh-approvals-btn"
             onClick={() => void onRefresh()}
-            title={tx("刷新审批", "Refresh")}
+            aria-label={tx("刷新审批", "Refresh")}
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </Button>

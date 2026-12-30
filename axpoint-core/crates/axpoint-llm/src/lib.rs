@@ -669,7 +669,7 @@ impl AiGateway {
         if egress_session.is_empty() {
             return Ok(raw_content);
         }
-        let tenant_key = router::resolve_tenant_mask_key(&self.default_tenant);
+        let tenant_key = router::resolve_tenant_mask_key(&self.default_tenant)?;
         Ok(axpoint_security::pii_local::restore_from_egress(
             &raw_content,
             &egress_session,

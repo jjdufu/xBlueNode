@@ -25,12 +25,12 @@ use axpoint_security::AuthPrincipal;
 use axpoint_server::ops::backup::BackupAuditContext;
 use axpoint_server::ops::demo::ShowcaseLoadContext;
 use axpoint_server::ops::pack_archive::{
-    PackExportError, PackImportRequest, export_subgraph_pack, import_subgraph_pack,
+    PackExportError, PackImportRequest, export_subgraph_pack_with_keys, import_subgraph_pack,
 };
 use axpoint_server::ops::packs::PackStateAuditContext;
 use axpoint_server::ops::registry::{
     SubscribedCapabilityQueryRequest, SubscribedCapabilityQueryResponse, execute_subscribed_query,
-    publish_shared_listing, subscribe_and_maybe_clone,
+    publish_shared_listing_with_keys, subscribe_and_maybe_clone,
 };
 use axpoint_server::ops::sdk_codegen::{
     TypedSdkCodeResponse, TypedSdkLanguage, generate_typed_sdk,
@@ -814,16 +814,21 @@ async fn export_pack_archive_handler(
             .map_err(|err| HttpError(AppError::bad("INVALID_ARGUMENT", err.to_string())))?
     };
 
-    let exported =
-        match export_subgraph_pack(&state.store, &principal.tenant_id, principal.user_id, &req)
-            .await
-        {
-            Ok(res) => res,
-            Err(PackExportError::SecretLeakGuardTripped(msg)) => {
-                return Ok(secret_leak_guard_http_response(&msg));
-            }
-            Err(PackExportError::Domain(err)) => return Err(HttpError(err)),
-        };
+    let exported = match export_subgraph_pack_with_keys(
+        &state.store,
+        &principal.tenant_id,
+        principal.user_id,
+        &req,
+        &state.mask_keys,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(PackExportError::SecretLeakGuardTripped(msg)) => {
+            return Ok(secret_leak_guard_http_response(&msg));
+        }
+        Err(PackExportError::Domain(err)) => return Err(HttpError(err)),
+    };
 
     emit_axops_audit(
         &state,
@@ -903,14 +908,21 @@ async fn publish_registry_listing_handler(
     principal: AuthPrincipal,
     ApiJson(req): ApiJson<CreateSharedListingRequest>,
 ) -> Result<Response, HttpError> {
-    let created =
-        match publish_shared_listing(&state.store, &state.data_root, &principal, req).await {
-            Ok(rec) => rec,
-            Err(PackExportError::SecretLeakGuardTripped(msg)) => {
-                return Ok(secret_leak_guard_http_response(&msg));
-            }
-            Err(PackExportError::Domain(err)) => return Err(HttpError(err)),
-        };
+    let created = match publish_shared_listing_with_keys(
+        &state.store,
+        &state.data_root,
+        &state.mask_keys,
+        &principal,
+        req,
+    )
+    .await
+    {
+        Ok(rec) => rec,
+        Err(PackExportError::SecretLeakGuardTripped(msg)) => {
+            return Ok(secret_leak_guard_http_response(&msg));
+        }
+        Err(PackExportError::Domain(err)) => return Err(HttpError(err)),
+    };
 
     emit_axops_audit(
         &state,

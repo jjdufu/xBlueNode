@@ -25,6 +25,7 @@ import {
   translateV7SimFlowEnum,
 } from "@/i18n/v7SimFlow";
 import { usePrincipal } from "@/lib/permissions";
+import { getChartPalette, getChartSurfaceTokens } from "@/lib/chartTheme";
 import { useTheme } from "@/lib/theme";
 
 export interface SensitivityTornadoPanelProps {
@@ -180,11 +181,15 @@ export function SensitivityTornadoPanel({
       return;
     }
 
-    const fgColor = isDark ? "#fafafa" : "#09090b";
-    const mutedColor = isDark ? "#a1a1aa" : "#71717a";
-    const gridBorder = isDark ? "#27272a" : "#e4e4e7";
-    const cardBg = isDark ? "#18181b" : "#ffffff";
-    const bluePrimary = isDark ? "#3b82f6" : "#2563eb";
+    const surface = getChartSurfaceTokens(isDark);
+    const palette = getChartPalette(isDark);
+    const fgColor = surface.text;
+    const mutedColor = surface.subtext;
+    const gridBorder = surface.axisLine;
+    const splitBorder = surface.splitLine;
+    const cardBg = surface.tooltipBg;
+    const tooltipBorder = surface.tooltipBorder;
+    const bluePrimary = palette[0] ?? (isDark ? "#3b82f6" : "#2563eb");
     const slateFirst = isDark ? "#94a3b8" : "#475569";
 
     const ordered = [...topRankings].reverse();
@@ -219,7 +224,7 @@ export function SensitivityTornadoPanel({
         trigger: "axis",
         axisPointer: { type: "shadow" },
         backgroundColor: cardBg,
-        borderColor: gridBorder,
+        borderColor: tooltipBorder,
         textStyle: { color: fgColor, fontSize: 11 },
         formatter: (params: unknown) => {
           const list = Array.isArray(params) ? params : [];
@@ -254,7 +259,7 @@ export function SensitivityTornadoPanel({
         min: -axisBound,
         max: axisBound,
         axisLine: { lineStyle: { color: gridBorder } },
-        splitLine: { lineStyle: { color: gridBorder, type: "dashed" } },
+        splitLine: { lineStyle: { color: splitBorder, type: "dashed" } },
         axisLabel: {
           color: mutedColor,
           fontSize: 10,

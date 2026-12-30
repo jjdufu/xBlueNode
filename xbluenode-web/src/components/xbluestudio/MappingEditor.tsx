@@ -818,8 +818,9 @@ export function MappingEditor({
                   {canEdit && (
                     <button
                       type="button"
+                      aria-label={tx("删除连线规则", "Delete link rule")}
                       onClick={() => removeLinkRule(lIdx)}
-                      className="rounded-md p-1 text-muted-foreground hover:text-red-600 cursor-pointer shrink-0"
+                      className="rounded-md p-1 text-muted-foreground hover:text-[var(--status-err-fg)] cursor-pointer shrink-0"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

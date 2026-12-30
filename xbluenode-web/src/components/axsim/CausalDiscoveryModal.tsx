@@ -410,8 +410,7 @@ export function CausalDiscoveryModal({
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleVarCol(col.column_name)}
-                          className="accent-[#2563eb]"
-                        />
+                                                  />
                         <span>{col.column_name}</span>
                       </label>
                     );
@@ -556,8 +555,7 @@ export function CausalDiscoveryModal({
                           }
                         }}
                         aria-label={tx("全选关系边", "Select all edges")}
-                        className="accent-[#2563eb]"
-                      />
+                                              />
                     </th>
                     <th className="px-2.5 py-1.5 font-medium">
                       {tx("源指标 → 目标指标", "Source → Target")}
@@ -587,8 +585,7 @@ export function CausalDiscoveryModal({
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleEdgeKey(key)}
-                            className="accent-[#2563eb]"
-                          />
+                                                      />
                         </td>
                         <td className="px-2.5 py-1.5 font-mono-tech font-medium">
                           <span>{edge.src_metric}</span>

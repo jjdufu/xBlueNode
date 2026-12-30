@@ -605,23 +605,19 @@ where
         let Some((conv_id, approved_call_id)) = extract_agent_approval_target(&approval) else {
             return Ok(None);
         };
-        let Some(conv) = self.store.get_conversation(tenant_id, conv_id).await? else {
+        let Some(conv) = self
+            .store
+            .claim_waiting_approval_conversation(tenant_id, conv_id)
+            .await?
+        else {
             return Ok(None);
         };
-        if conv.status != ConversationStatus::WaitingApproval {
-            return Ok(None);
-        }
 
         let principal = self
             .rehydrate_approval_principal(tenant_id, &approval, conv.channel)
             .await?;
         let (agent_name, spec) = self
             .load_spec_for_version(tenant_id, conv.agent_id, conv.agent_version)
-            .await?;
-
-        let _ = self
-            .store
-            .update_conversation_status(tenant_id, conv.id, ConversationStatus::Active)
             .await?;
 
         let loop_ctx = LoopContext {

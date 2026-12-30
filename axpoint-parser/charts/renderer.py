@@ -186,14 +186,14 @@ class _ChartWorker:
                     try:
                         parsed = orjson.loads(raw_line)
                     except orjson.JSONDecodeError as exc:
-                        self._spawn()
+                        self.kill()
                         raise SidecarError(
                             502,
                             "UPSTREAM_PARSER",
                             f"malformed JSON from chart worker: {exc}",
                         ) from exc
                     if not isinstance(parsed, dict):
-                        self._spawn()
+                        self.kill()
                         raise SidecarError(
                             502, "UPSTREAM_PARSER", "invalid response object from chart worker"
                         )
@@ -201,24 +201,24 @@ class _ChartWorker:
 
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    self._spawn()
+                    self.kill()
                     raise SidecarError(504, "UPSTREAM_TIMEOUT", "chart render timed out")
 
                 events = sel.select(timeout=remaining)
                 if not events:
-                    self._spawn()
+                    self.kill()
                     raise SidecarError(504, "UPSTREAM_TIMEOUT", "chart render timed out")
 
                 try:
                     chunk = os.read(stdout_fd, 65_536)
                 except OSError as exc:
-                    self._spawn()
+                    self.kill()
                     raise SidecarError(
                         502, "UPSTREAM_PARSER", f"failed reading chart worker output: {exc}"
                     ) from exc
 
                 if not chunk:
-                    self._spawn()
+                    self.kill()
                     raise SidecarError(
                         502, "UPSTREAM_PARSER", "chart worker exited unexpectedly"
                     )
@@ -292,8 +292,10 @@ class ChartRendererPool:
         except queue.Empty as exc:
             raise SidecarError(504, "UPSTREAM_TIMEOUT", "chart render timed out") from exc
 
+        req_id = uuid.uuid4().hex
+        healthy = False
+        resp: dict[str, Any] = {}
         try:
-            req_id = uuid.uuid4().hex
             resp = worker.request(
                 {
                     "id": req_id,
@@ -305,17 +307,24 @@ class ChartRendererPool:
                 },
                 deadline=deadline,
             )
+            if resp.get("id") != req_id:
+                raise SidecarError(502, "UPSTREAM_PARSER", "chart worker response ID mismatch")
+            healthy = True
         finally:
+            dispose_worker = False
             with self._lock:
-                if self._closed:
-                    worker.kill()
+                if self._closed or not healthy:
+                    dispose_worker = True
+                    if worker in self._workers:
+                        self._workers.remove(worker)
+                    if not self._closed and len(self._workers) < self._num_workers:
+                        replacement = _ChartWorker(self._cmd, self._cwd)
+                        self._workers.append(replacement)
+                        self._idle.put(replacement)
                 else:
                     self._idle.put(worker)
-
-        if resp.get("id") != req_id:
-            # Desynchronized stream: recycle worker on next borrow and fail safely.
-            worker.kill()
-            raise SidecarError(502, "UPSTREAM_PARSER", "chart worker response ID mismatch")
+            if dispose_worker:
+                worker.kill()
 
         if not resp.get("ok"):
             code = str(resp.get("code") or "UPSTREAM_PARSER")

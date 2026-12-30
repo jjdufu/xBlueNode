@@ -6,6 +6,7 @@ import {
   useRef,
 } from "react";
 import { cn } from "@/lib/utils";
+import { getChartSurfaceTokens } from "@/lib/chartTheme";
 import type {
   AxSimAction,
   ImpactRow,
@@ -153,13 +154,13 @@ export const ImpactGraphG6Surface = forwardRef<
         members: [...hc.memberIds],
         padding: 22,
         corner: "smooth",
-        fill: isDark ? "rgba(239, 68, 68, 0.13)" : "rgba(239, 68, 68, 0.08)",
-        stroke: "#ef4444",
+        fill: isDark ? "rgba(255, 122, 69, 0.16)" : "rgba(239, 68, 68, 0.08)",
+        stroke: isDark ? "#ff7a45" : "#dc2626",
         lineWidth: 1.5,
         lineDash: [6, 4],
         labelText: `${riskHullLabel} (≥15%)`,
         labelFontSize: 10,
-        labelFill: isDark ? "#fca5a5" : "#dc2626",
+        labelFill: isDark ? "#ff9e75" : "#dc2626",
       })),
     [hullClusters, isDark, riskHullLabel]
   );
@@ -243,6 +244,7 @@ export const ImpactGraphG6Surface = forwardRef<
     });
 
     const edgeStyleMap = new Map(edgeStylesRef.current.map((e) => [e.id, e.style]));
+    const surface = getChartSurfaceTokens(isDark);
     const baseStroke = isDark ? "#71717a" : "#94a3b8";
 
     const g6Edges: EdgeData[] = links.map((lk) => {
@@ -262,9 +264,9 @@ export const ImpactGraphG6Surface = forwardRef<
           endArrow: true,
           labelText: lk.link_type,
           labelFontSize: 10,
-          labelFill: isDark ? "#a1a1aa" : "#64748b",
+          labelFill: surface.subtext,
           labelBackground: true,
-          labelBackgroundFill: isDark ? "#18181b" : "#ffffff",
+          labelBackgroundFill: surface.tooltipBg,
           labelBackgroundRadius: 3,
         },
       };

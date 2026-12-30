@@ -3,12 +3,14 @@ from __future__ import annotations
 import base64
 import os
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import clickhouse_connect
+import orjson
 import pyarrow as pa
 
 from connectors.base import (
@@ -326,6 +328,7 @@ class DorisConnector(SqlAlchemyFamilyConnector):
             desc = flight.FlightDescriptor.for_command(sql.encode("utf-8"))
             info = client.get_flight_info(desc, opts)
             if not info.endpoints:
+                client.close()
                 return None
 
             def _gen() -> Iterator[pa.RecordBatch]:
@@ -427,12 +430,34 @@ class HiveConnector(BaseConnector):
             raise SidecarError(400, "INVALID_ARGUMENT", "Hive config missing 'host'")
         check_outbound_host(host, port, allow_private_network=allow_private_network)
         self._krb_tmp_dir: tempfile.TemporaryDirectory[str] | None = None
-        self._prev_krb5cc: str | None = None
+        self._krb_cc_path: Path | None = None
 
-    def _prepare_kerberos_keytab(self) -> None:
+    def _build_connect_kwargs(self) -> dict[str, Any]:
+        auth = str(self.config.get("auth") or "NONE").upper()
+        kwargs: dict[str, Any] = {
+            "host": str(self.config["host"]),
+            "port": int(self.config.get("port") or 10000),
+            "database": str(self.config.get("database") or "default"),
+            "auth": auth,
+        }
+        if self.config.get("username"):
+            kwargs["username"] = str(self.config["username"])
+        if auth == "LDAP" and self.secrets.get("password"):
+            kwargs["password"] = str(self.secrets["password"])
+        if auth == "KERBEROS" and self.config.get("kerberos_service_name"):
+            kwargs["kerberos_service_name"] = str(self.config["kerberos_service_name"])
+        return kwargs
+
+    def _uses_kerberos_keytab(self) -> bool:
+        auth = str(self.config.get("auth") or "NONE").upper()
+        return auth == "KERBEROS" and bool(self.secrets.get("keytab_b64"))
+
+    def _prepare_kerberos_keytab(self) -> Path | None:
+        if self._krb_cc_path is not None:
+            return self._krb_cc_path
         keytab_b64 = self.secrets.get("keytab_b64")
         if not keytab_b64:
-            return
+            return None
         principal = str(
             self.config.get("kerberos_principal") or self.config.get("username") or ""
         ).strip()
@@ -470,8 +495,55 @@ class HiveConnector(BaseConnector):
                 f"kinit failed (rc={proc.returncode}): {proc.stderr.strip()[:200]}",
             )
         self._krb_tmp_dir = tmp_dir
-        self._prev_krb5cc = os.environ.get("KRB5CCNAME")
-        os.environ["KRB5CCNAME"] = f"FILE:{cc_path}"
+        self._krb_cc_path = cc_path
+        return cc_path
+
+    def _krb_sub_env(self, cc_path: Path) -> dict[str, str]:
+        parser_root = str(Path(__file__).resolve().parent.parent)
+        env = dict(os.environ)
+        env["KRB5CCNAME"] = f"FILE:{cc_path}"
+        existing_pp = env.get("PYTHONPATH", "")
+        if existing_pp:
+            env["PYTHONPATH"] = f"{parser_root}{os.pathsep}{existing_pp}"
+        else:
+            env["PYTHONPATH"] = parser_root
+        return env
+
+    @staticmethod
+    def _raise_krb_error(err_obj: dict[str, Any]) -> NoReturn:
+        if err_obj.get("error_kind") == "SidecarError":
+            raise SidecarError(
+                int(err_obj.get("status_code") or 502),
+                str(err_obj.get("error_code") or "UPSTREAM_CONNECTOR"),
+                str(err_obj.get("message") or "Hive Kerberos worker error"),
+            )
+        raise RuntimeError(str(err_obj.get("message") or "Hive Kerberos worker error"))
+
+    def _run_krb_op(self, payload: dict[str, Any]) -> dict[str, Any]:
+        cc_path = self._prepare_kerberos_keytab()
+        assert cc_path is not None
+        parser_root = Path(__file__).resolve().parent.parent
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from connectors.analytic import _krb_worker_main; _krb_worker_main()",
+            ],
+            input=orjson.dumps(payload),
+            env=self._krb_sub_env(cc_path),
+            cwd=str(parser_root),
+            capture_output=True,
+            timeout=min(max(int(self.config.get("timeout_s") or 60), 5), 600),
+            check=False,
+        )
+        lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        if not lines:
+            err_msg = proc.stderr.decode("utf-8", errors="replace").strip()[:300]
+            raise RuntimeError(err_msg or f"Hive worker exited with rc={proc.returncode}")
+        resp: dict[str, Any] = orjson.loads(lines[-1])
+        if not resp.get("ok"):
+            self._raise_krb_error(resp)
+        return resp
 
     def _connect(self) -> Any:
         try:
@@ -483,33 +555,23 @@ class HiveConnector(BaseConnector):
                 "pyhive driver is not available in lite image",
             ) from exc
 
-        auth = str(self.config.get("auth") or "NONE").upper()
-        if auth == "KERBEROS":
-            self._prepare_kerberos_keytab()
-        kwargs: dict[str, Any] = {
-            "host": str(self.config["host"]),
-            "port": int(self.config.get("port") or 10000),
-            "database": str(self.config.get("database") or "default"),
-            "auth": auth,
-        }
-        if self.config.get("username"):
-            kwargs["username"] = str(self.config["username"])
-        if auth == "LDAP" and self.secrets.get("password"):
-            kwargs["password"] = str(self.secrets["password"])
-        if auth == "KERBEROS" and self.config.get("kerberos_service_name"):
-            kwargs["kerberos_service_name"] = str(self.config["kerberos_service_name"])
-        return hive.connect(**kwargs)
+        return hive.connect(**self._build_connect_kwargs())
 
     def close(self) -> None:
         if self._krb_tmp_dir is not None:
-            if self._prev_krb5cc is None:
-                os.environ.pop("KRB5CCNAME", None)
-            else:
-                os.environ["KRB5CCNAME"] = self._prev_krb5cc
             self._krb_tmp_dir.cleanup()
             self._krb_tmp_dir = None
+            self._krb_cc_path = None
 
     def test(self) -> tuple[bool, str]:
+        if self._uses_kerberos_keytab():
+            try:
+                self._run_krb_op({"op": "test", "kwargs": self._build_connect_kwargs()})
+                return True, "connected"
+            except SidecarError:
+                raise
+            except Exception as exc:
+                return False, str(exc)
         try:
             conn = self._connect()
             try:
@@ -525,6 +587,38 @@ class HiveConnector(BaseConnector):
             return False, str(exc)
 
     def discover(self) -> list[DiscoveredObject]:
+        if self._uses_kerberos_keytab():
+            resp = self._run_krb_op({"op": "discover", "kwargs": self._build_connect_kwargs()})
+            raw_tables: list[dict[str, Any]] = list(resp.get("tables") or [])
+            krb_out: list[DiscoveredObject] = []
+            for item in raw_tables:
+                t_name = str(item["table"])
+                cols: list[DiscoveredColumn] = []
+                typed_pairs: list[tuple[str, Any]] = []
+                for c_name, c_type in item.get("cols", []):
+                    dt = map_native_type(str(c_type), dialect="hive")
+                    cols.append(
+                        DiscoveredColumn(
+                            name=str(c_name),
+                            native_type=str(c_type),
+                            data_type=dt,
+                            nullable=True,
+                        )
+                    )
+                    typed_pairs.append((str(c_name), dt))
+                krb_out.append(
+                    DiscoveredObject(
+                        ref={"table": t_name},
+                        display_name=t_name,
+                        source_kind="SQL_TABLE",
+                        columns=cols,
+                        primary_key=[],
+                        suggested_cursor=suggest_cursor_column(typed_pairs),
+                        estimated_rows=None,
+                    )
+                )
+            return krb_out
+
         conn = self._connect()
         try:
             cur = conn.cursor()
@@ -537,8 +631,8 @@ class HiveConnector(BaseConnector):
                 except SidecarError:
                     continue
                 cur.execute(f"DESCRIBE `{t_name}`")
-                cols: list[DiscoveredColumn] = []
-                typed_pairs: list[tuple[str, Any]] = []
+                cols = []
+                typed_pairs = []
                 for row in cur.fetchall():
                     c_name = str(row[0] or "").strip()
                     c_type = str(row[1] or "").strip()
@@ -582,6 +676,11 @@ class HiveConnector(BaseConnector):
             dialect="hive",
             limit=min(max(limit, 1), 1000),
         )
+        if self._uses_kerberos_keytab():
+            resp = self._run_krb_op(
+                {"op": "preview", "kwargs": self._build_connect_kwargs(), "sql": sql}
+            )
+            return _decode_arrow_ipc_b64(str(resp["ipc_b64"]))
         conn = self._connect()
         try:
             cur = conn.cursor()
@@ -614,6 +713,62 @@ class HiveConnector(BaseConnector):
             dialect="hive",
             param_placeholder="%(cursor_from)s",
         )
+        step = max(batch_rows, 1)
+        if self._uses_kerberos_keytab():
+            cc_path = self._prepare_kerberos_keytab()
+            assert cc_path is not None
+            parser_root = Path(__file__).resolve().parent.parent
+            payload = {
+                "op": "read",
+                "kwargs": self._build_connect_kwargs(),
+                "sql": sql,
+                "has_cur": has_cur,
+                "cursor_from": cursor_from,
+                "cursor_column": cursor_column,
+                "batch_rows": step,
+            }
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "from connectors.analytic import _krb_worker_main; _krb_worker_main()",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=self._krb_sub_env(cc_path),
+                cwd=str(parser_root),
+            )
+            try:
+                assert proc.stdin is not None
+                assert proc.stdout is not None
+                proc.stdin.write(orjson.dumps(payload))
+                proc.stdin.close()
+                for raw_line in proc.stdout:
+                    stripped = raw_line.strip()
+                    if not stripped:
+                        continue
+                    msg: dict[str, Any] = orjson.loads(stripped)
+                    if not msg.get("ok"):
+                        self._raise_krb_error(msg)
+                    if msg.get("done"):
+                        break
+                    pa_tbl = _decode_arrow_ipc_b64(str(msg["ipc_b64"]))
+                    max_c: str | None = msg.get("max_c")
+                    for rb in pa_tbl.to_batches(max_chunksize=step):
+                        yield ReadBatch(batch=rb, cursor_to=max_c)
+            finally:
+                for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except OSError:
+                            pass
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=5)
+            return
+
         conn = self._connect()
         try:
             cur = conn.cursor()
@@ -622,13 +777,12 @@ class HiveConnector(BaseConnector):
             else:
                 cur.execute(sql)
             cols = [str(d[0]).split(".")[-1] for d in (cur.description or [])]
-            step = max(batch_rows, 1)
             while True:
                 chunk = cur.fetchmany(step)
                 if not chunk:
                     break
                 dicts = [dict(zip(cols, r, strict=False)) for r in chunk]
-                max_c: str | None = None
+                max_c = None
                 if cursor_column:
                     vals = [d.get(cursor_column) for d in dicts if d.get(cursor_column) is not None]
                     if vals:
@@ -638,3 +792,108 @@ class HiveConnector(BaseConnector):
                     yield ReadBatch(batch=rb, cursor_to=max_c)
         finally:
             conn.close()
+
+
+def _encode_arrow_ipc_b64(tbl: pa.Table) -> str:
+    sink = pa.BufferOutputStream()
+    with pa.ipc.new_stream(sink, tbl.schema) as writer:
+        writer.write_table(tbl)
+    return base64.b64encode(sink.getvalue().to_pybytes()).decode("ascii")
+
+
+def _decode_arrow_ipc_b64(ipc_b64: str) -> pa.Table:
+    raw = base64.b64decode(ipc_b64)
+    with pa.ipc.open_stream(raw) as reader:
+        tbl: pa.Table = reader.read_all()
+        return tbl
+
+
+def _krb_worker_main() -> None:
+    """Isolated subprocess entrypoint for Kerberos-authenticated Hive pyhive calls."""
+    def _emit(obj: dict[str, Any]) -> None:
+        sys.stdout.buffer.write(orjson.dumps(obj) + b"\n")
+        sys.stdout.buffer.flush()
+
+    try:
+        req: dict[str, Any] = orjson.loads(sys.stdin.buffer.read())
+        try:
+            from pyhive import hive
+        except ImportError as exc:
+            raise SidecarError(
+                422,
+                "CONNECTOR_DRIVER_UNAVAILABLE",
+                "pyhive driver is not available in lite image",
+            ) from exc
+
+        conn = hive.connect(**req["kwargs"])
+        try:
+            op = str(req["op"])
+            cur = conn.cursor()
+            if op == "test":
+                cur.execute("SELECT 1")
+                cur.fetchone()
+                _emit({"ok": True, "message": "connected"})
+            elif op == "discover":
+                cur.execute("SHOW TABLES")
+                tables = [str(r[0]) for r in cur.fetchall()]
+                found: list[dict[str, Any]] = []
+                for t_name in tables:
+                    try:
+                        validate_sql_ident(t_name)
+                    except SidecarError:
+                        continue
+                    cur.execute(f"DESCRIBE `{t_name}`")
+                    discover_rows: list[list[str]] = []
+                    for row in cur.fetchall():
+                        c_name = str(row[0] or "").strip()
+                        c_type = str(row[1] or "").strip()
+                        if not c_name or c_name.startswith("#"):
+                            break
+                        discover_rows.append([c_name, c_type])
+                    found.append({"table": t_name, "cols": discover_rows})
+                _emit({"ok": True, "tables": found})
+            elif op == "preview":
+                cur.execute(str(req["sql"]))
+                col_names = [str(d[0]).split(".")[-1] for d in (cur.description or [])]
+                rows = [dict(zip(col_names, r, strict=False)) for r in cur.fetchall()]
+                tbl = records_to_arrow_table(rows, column_order=col_names)
+                _emit({"ok": True, "ipc_b64": _encode_arrow_ipc_b64(tbl)})
+            elif op == "read":
+                sql = str(req["sql"])
+                if req.get("has_cur"):
+                    cur.execute(sql, {"cursor_from": coerce_cursor_param(req.get("cursor_from"))})
+                else:
+                    cur.execute(sql)
+                read_cols = [str(d[0]).split(".")[-1] for d in (cur.description or [])]
+                step = max(int(req.get("batch_rows") or 50_000), 1)
+                cursor_col = req.get("cursor_column")
+                while True:
+                    chunk = cur.fetchmany(step)
+                    if not chunk:
+                        break
+                    dicts = [dict(zip(read_cols, r, strict=False)) for r in chunk]
+                    max_c: str | None = None
+                    if cursor_col:
+                        c_key = str(cursor_col)
+                        vals = [d.get(c_key) for d in dicts if d.get(c_key) is not None]
+                        if vals:
+                            max_c = format_cursor_value(vals[-1])
+                    pa_tbl = records_to_arrow_table(dicts, column_order=read_cols)
+                    _emit({"ok": True, "ipc_b64": _encode_arrow_ipc_b64(pa_tbl), "max_c": max_c})
+                _emit({"ok": True, "done": True})
+        finally:
+            conn.close()
+    except SidecarError as exc:
+        _emit(
+            {
+                "ok": False,
+                "error_kind": "SidecarError",
+                "status_code": exc.status_code,
+                "error_code": exc.error_code,
+                "message": exc.message,
+            }
+        )
+        raise SystemExit(1) from exc
+    except Exception as exc:
+        _emit({"ok": False, "error_kind": "Exception", "message": str(exc)})
+        raise SystemExit(1) from exc

@@ -32,7 +32,9 @@ import {
   Card,
   ConfirmDialog,
   EmptyState,
+  IconButton,
   Input,
+  Tooltip,
   Select,
 } from "@/components/ui/primitives";
 
@@ -705,26 +707,29 @@ export function MetricManager({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={!canEditMetrics}
-                          onClick={() => openEditForm(m)}
-                          data-testid={`metric-edit-${m.name}`}
-                          className="rounded-md p-1 text-muted-foreground hover:bg-hover-bg hover:text-foreground disabled:opacity-40 cursor-pointer"
-                          title={tx("编辑", "Edit")}
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!canEditMetrics}
-                          onClick={() => setPendingDeleteMetric(m)}
-                          data-testid={`metric-delete-${m.name}`}
-                          className="rounded-md p-1 text-muted-foreground hover:bg-hover-bg hover:text-foreground disabled:opacity-40 cursor-pointer"
-                          title={tx("删除", "Delete")}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        <Tooltip content={tx("编辑", "Edit")} side="top">
+                          <IconButton
+                            size="xs"
+                            disabled={!canEditMetrics}
+                            onClick={() => openEditForm(m)}
+                            data-testid={`metric-edit-${m.name}`}
+                            aria-label={tx("编辑", "Edit")}
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </IconButton>
+                        </Tooltip>
+                        <Tooltip content={tx("删除", "Delete")} side="top">
+                          <IconButton
+                            size="xs"
+                            disabled={!canEditMetrics}
+                            onClick={() => setPendingDeleteMetric(m)}
+                            data-testid={`metric-delete-${m.name}`}
+                            aria-label={tx("删除", "Delete")}
+                            className="hover:text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </IconButton>
+                        </Tooltip>
                       </div>
                     </div>
                   </div>

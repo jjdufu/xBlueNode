@@ -1,9 +1,11 @@
 //! Parameterized Data API publishing, runtime JSON/CSV/GeoJSON consumer endpoints,
 //! `OpenAPI` 3.1 generator, and built-in reference dimension installer routes.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::LazyLock;
+use std::time::Instant;
+
+use axpoint_agent::rate_limit::KeyedRateLimiter;
 
 use axpoint_domain::AppError;
 use axpoint_domain::analytics::{
@@ -33,8 +35,8 @@ use crate::routes::analytics::{
 use crate::routes::auth::extract_client_ip;
 use crate::state::{ApiJson, ApiPath, ApiQuery, AppState, HttpError};
 
-static DATA_API_RPM_BUCKETS: LazyLock<Mutex<HashMap<String, VecDeque<Instant>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static DATA_API_LIMITER: LazyLock<KeyedRateLimiter<String>> =
+    LazyLock::new(|| KeyedRateLimiter::new(16_384));
 
 /// Builds Data API + Reference Dimension sub-router mounted under `/api`.
 pub(crate) fn router() -> Router<AppState> {
@@ -94,24 +96,7 @@ struct TestDataApiRequest {
 }
 
 fn check_rate_limit(bucket_key: &str, rpm_limit: i32) -> Result<(), AppError> {
-    let cap = usize::try_from(rpm_limit.max(1)).unwrap_or(120);
-    let now = Instant::now();
-    let window = Duration::from_secs(60);
-    let mut guard = DATA_API_RPM_BUCKETS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let ring = guard.entry(bucket_key.to_owned()).or_default();
-    while ring
-        .front()
-        .is_some_and(|ts| now.duration_since(*ts) >= window)
-    {
-        let _ = ring.pop_front();
-    }
-    if ring.len() >= cap {
-        return Err(AppError::RateLimited);
-    }
-    ring.push_back(now);
-    Ok(())
+    DATA_API_LIMITER.check_and_consume(bucket_key.to_owned(), rpm_limit.max(1))
 }
 
 async fn list_data_apis_handler(

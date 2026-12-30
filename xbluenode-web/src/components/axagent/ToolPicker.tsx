@@ -299,7 +299,7 @@ export function ToolPicker({
                   checked={checked}
                   disabled={disabled}
                   onChange={() => toggleBuiltin(item.name)}
-                  className="mt-0.5 accent-[#2563eb]"
+                  className="mt-0.5"
                 />
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center justify-between gap-1.5">
@@ -355,7 +355,7 @@ export function ToolPicker({
                     checked={checked}
                     disabled={disabled}
                     onChange={() => toggleEndpoint(ep.id)}
-                    className="mt-0.5 accent-[#2563eb]"
+                    className="mt-0.5"
                   />
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex items-center justify-between gap-1.5">
@@ -406,7 +406,7 @@ export function ToolPicker({
                     checked={checked}
                     disabled={disabled}
                     onChange={() => toggleMcp(item.clientName, item.toolName)}
-                    className="mt-0.5 accent-[#2563eb]"
+                    className="mt-0.5"
                   />
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex items-center justify-between gap-1.5">
@@ -463,7 +463,6 @@ export function ToolPicker({
                         checked={checked}
                         disabled={disabled}
                         onChange={() => toggleSubAgent(ag)}
-                        className="accent-[#2563eb]"
                       />
                       <Blocks className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       <span className="font-medium truncate">{ag.name}</span>

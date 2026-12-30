@@ -334,6 +334,14 @@ impl AgentRepository for PgStore {
         agents::update_conversation_status_impl(self, tenant_id, conversation_id, status).await
     }
 
+    async fn claim_waiting_approval_conversation(
+        &self,
+        tenant_id: &str,
+        conversation_id: Uuid,
+    ) -> Result<Option<ConversationRecord>, AppError> {
+        agents::claim_waiting_approval_conversation_impl(self, tenant_id, conversation_id).await
+    }
+
     async fn delete_conversation(
         &self,
         tenant_id: &str,

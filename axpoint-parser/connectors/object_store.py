@@ -483,14 +483,6 @@ class S3Connector(BaseConnector):
         matched.sort(key=lambda item: item[1])
         return matched
 
-    def _download_to_temp(self, fs: Any, full_key: str, dst: Path) -> None:
-        with fs.open(full_key, "rb") as src, dst.open("wb") as out:
-            while True:
-                chunk = src.read(1024 * 1024)
-                if not chunk:
-                    break
-                out.write(chunk)
-
     def preview(self, ref: dict[str, Any], limit: int) -> pa.Table:
         files = self._iter_matching_files(ref, "SNAPSHOT", None)
         if not files:
@@ -570,36 +562,35 @@ class SftpConnector(BaseConnector):
 
         ssh = paramiko.SSHClient()
         expected_fp = str(self.config.get("host_key_sha256") or "").strip()
-        if not expected_fp:
-            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        else:
-            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        try:
+            pkey: Any = None
+            if self.secrets.get("private_key"):
+                pkey = paramiko.RSAKey.from_private_key(io.StringIO(self.secrets["private_key"]))
 
-        pkey: Any = None
-        if self.secrets.get("private_key"):
-            pkey = paramiko.RSAKey.from_private_key(io.StringIO(self.secrets["private_key"]))
-
-        ssh.connect(
-            hostname=str(self.config["host"]),
-            port=int(self.config.get("port") or 22),
-            username=str(self.config.get("username") or "root"),
-            password=self.secrets.get("password"),
-            pkey=pkey,
-            timeout=10.0,
-            look_for_keys=False,
-            allow_agent=False,
-        )
-        if expected_fp:
-            transport = ssh.get_transport()
-            remote_key = transport.get_remote_server_key() if transport else None
-            if remote_key is not None:
-                actual_sha = _hl.sha256(remote_key.asbytes()).hexdigest()
-                if actual_sha.lower() != expected_fp.lower().removeprefix("sha256:"):
-                    ssh.close()
-                    raise SidecarError(
-                        403, "PERMISSION_DENIED", "SFTP host key fingerprint mismatch"
-                    )
-        return ssh, ssh.open_sftp()
+            ssh.connect(
+                hostname=str(self.config["host"]),
+                port=int(self.config.get("port") or 22),
+                username=str(self.config.get("username") or "root"),
+                password=self.secrets.get("password"),
+                pkey=pkey,
+                timeout=10.0,
+                look_for_keys=False,
+                allow_agent=False,
+            )
+            if expected_fp:
+                transport = ssh.get_transport()
+                remote_key = transport.get_remote_server_key() if transport else None
+                if remote_key is not None:
+                    actual_sha = _hl.sha256(remote_key.asbytes()).hexdigest()
+                    if actual_sha.lower() != expected_fp.lower().removeprefix("sha256:"):
+                        raise SidecarError(
+                            403, "PERMISSION_DENIED", "SFTP host key fingerprint mismatch"
+                        )
+            return ssh, ssh.open_sftp()
+        except Exception:
+            ssh.close()
+            raise
 
     def test(self) -> tuple[bool, str]:
         try:

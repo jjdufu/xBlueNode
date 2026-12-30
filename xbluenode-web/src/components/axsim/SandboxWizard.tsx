@@ -95,6 +95,17 @@ export function SandboxWizard({
     null
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const onUpdatedRef = useRef(onUpdated);
+  onUpdatedRef.current = onUpdated;
+  const seedSearchReqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const directionOptions: ReadonlyArray<{
     value: GraphDirection;
@@ -105,21 +116,37 @@ export function SandboxWizard({
     { value: "IN", label: tx("上游", "Upstream") },
   ];
 
+  const activeSandboxId = activeSandbox?.id ?? "";
+  const activeSandboxStatus = activeSandbox?.status ?? "";
+
   // Poll when activeSandbox is in CLONING state
   useEffect(() => {
-    if (!activeSandbox || activeSandbox.status !== "CLONING") {
+    if (!activeSandboxId || activeSandboxStatus !== "CLONING") {
       return;
     }
     let cancelled = false;
+    let consecutiveErrors = 0;
+    const MAX_POLL_ERRORS = 5;
     const timer = window.setInterval(() => {
       void (async () => {
         try {
-          const latest = await axsimApi.getSandbox(activeSandbox.id);
+          const latest = await axsimApi.getSandbox(activeSandboxId);
+          consecutiveErrors = 0;
           if (!cancelled && latest && latest.id) {
-            onUpdated(latest);
+            onUpdatedRef.current(latest);
           }
-        } catch {
-          // keep polling silently on transient failure
+        } catch (err) {
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= MAX_POLL_ERRORS) {
+            window.clearInterval(timer);
+            if (!cancelled) {
+              setErrorMsg(
+                err instanceof Error
+                  ? err.message
+                  : tx("沙盘状态轮询失败", "Sandbox status polling failed")
+              );
+            }
+          }
         }
       })();
     }, 1500);
@@ -127,7 +154,7 @@ export function SandboxWizard({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeSandbox, onUpdated]);
+  }, [activeSandboxId, activeSandboxStatus, tx]);
 
   useEffect(() => {
     setConfirmDeleteOpen(false);
@@ -322,12 +349,14 @@ export function SandboxWizard({
   };
 
   const searchSeedNodes = async () => {
+    const reqId = ++seedSearchReqIdRef.current;
     setSearchingSeeds(true);
     try {
       if (seedQuery.trim().length > 0) {
         const res = await xblueApi
           .searchNodes({ q: seedQuery.trim(), k: 10 })
           .catch(() => ({ items: [] }));
+        if (!mountedRef.current || reqId !== seedSearchReqIdRef.current) return;
         if (Array.isArray(res?.items) && res.items.length > 0) {
           setSeedCandidates(res.items);
           return;
@@ -336,6 +365,7 @@ export function SandboxWizard({
       const list = await xblueApi
         .listNodes({ q: seedQuery.trim() || undefined, limit: 12 })
         .catch(() => ({ items: [], nodes: [], links: [], next_cursor: null }));
+      if (!mountedRef.current || reqId !== seedSearchReqIdRef.current) return;
       const items =
         Array.isArray(list.items) && list.items.length > 0
           ? list.items
@@ -344,7 +374,9 @@ export function SandboxWizard({
             : [];
       setSeedCandidates(items);
     } finally {
-      setSearchingSeeds(false);
+      if (mountedRef.current && reqId === seedSearchReqIdRef.current) {
+        setSearchingSeeds(false);
+      }
     }
   };
 
@@ -814,6 +846,7 @@ export function SandboxWizard({
                     type="button"
                     variant="outline"
                     size="sm"
+                    aria-label={tx("添加对象类型", "Add object type")}
                     className="h-7 px-2 text-[11px]"
                     onClick={addCustomType}
                   >
@@ -964,6 +997,7 @@ export function SandboxWizard({
                       {seed.title}
                       <button
                         type="button"
+                        aria-label={tx(`移除种子节点 ${seed.title}`, `Remove seed ${seed.title}`)}
                         onClick={() => toggleSeed(seed)}
                         className="hover:opacity-75 cursor-pointer"
                       >

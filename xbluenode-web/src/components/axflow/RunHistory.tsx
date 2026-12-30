@@ -135,7 +135,7 @@ export function RunHistory({
             variant="ghost"
             size="sm"
             className="h-6 px-2"
-            title={tx("刷新列表", "Refresh")}
+            aria-label={tx("刷新列表", "Refresh")}
             data-testid="refresh-runs-btn"
             onClick={() => void onRefresh()}
           >

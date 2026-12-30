@@ -562,7 +562,7 @@ export function ShareDialog({
                                     return next;
                                   });
                                 }}
-                                className="h-3.5 w-3.5 accent-[#2563eb]"
+                                className="h-3.5 w-3.5"
                                 data-testid={`share-lock-filter-${item.key}`}
                               />
                               <span className="text-xs font-medium">
@@ -595,7 +595,7 @@ export function ShareDialog({
                         type="checkbox"
                         checked={allowFilters}
                         onChange={(e) => setAllowFilters(e.target.checked)}
-                        className="h-4 w-4 accent-[#2563eb] cursor-pointer"
+                        className="h-4 w-4 cursor-pointer"
                         data-testid="share-allow-filters-toggle"
                       />
                     </label>
@@ -616,7 +616,7 @@ export function ShareDialog({
                         type="checkbox"
                         checked={allowExport}
                         onChange={(e) => setAllowExport(e.target.checked)}
-                        className="h-4 w-4 accent-[#2563eb] cursor-pointer"
+                        className="h-4 w-4 cursor-pointer"
                         data-testid="share-allow-export-toggle"
                       />
                     </label>

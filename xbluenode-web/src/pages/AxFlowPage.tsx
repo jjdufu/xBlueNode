@@ -75,16 +75,20 @@ import { RunTimeline } from "@/components/axflow/RunTimeline";
 import { TriggerEditor } from "@/components/axflow/TriggerEditor";
 import { VersionDeployPanel } from "@/components/axflow/VersionDeployPanel";
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
   Drawer,
+  IconButton,
   Input,
   Modal,
   PageHeader,
+  Popover,
   Select,
   StatText,
   Tabs,
+  Tooltip,
 } from "@/components/ui/primitives";
 import { ResizableWorkspace } from "@/components/ui/ResizableWorkspace";
 
@@ -1364,7 +1368,7 @@ export function AxFlowPage() {
                   value={selectedFlowId ?? ""}
                   onChange={(e) => handleSelectFlowId(e.target.value)}
                   disabled={flows.length === 0}
-                  className="h-8 w-52 font-medium"
+                  className="h-8 w-full sm:w-52 font-medium"
                 >
                   {flows.length === 0 ? (
                     <option value="">{tx("暂无流水线", "No pipelines")}</option>
@@ -1451,7 +1455,7 @@ export function AxFlowPage() {
                     )}
 
                     {canRun && (
-                      <div className="flex items-center gap-1 rounded-md border border-border bg-muted/25 p-0.5">
+                      <div className="flex flex-wrap items-center gap-1 rounded-md border border-border bg-muted/25 p-0.5">
                         <Select
                           data-testid="axflow-run-env-select"
                           value={runEnvironment}
@@ -1487,7 +1491,7 @@ export function AxFlowPage() {
       {/* Compact Single-Row Flow Metadata + Trigger Popover Strip */}
       {!isCanvasFullscreen && selectedFlowId && (
         <div className="shrink-0 relative rounded-md border border-border bg-card px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-60">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
             <GitBranch className="h-3.5 w-3.5 text-xblue shrink-0" />
             <Input
               data-testid="flow-draft-name-input"
@@ -1497,7 +1501,7 @@ export function AxFlowPage() {
                 setDraftName(e.target.value);
                 setIsDirty(true);
               }}
-              className="h-7 w-48 text-xs font-semibold"
+              className="h-7 w-full sm:w-48 text-xs font-semibold"
             />
             <Input
               data-testid="flow-draft-desc-input"
@@ -1508,28 +1512,65 @@ export function AxFlowPage() {
                 setIsDirty(true);
               }}
               placeholder={tx("流程说明", "Description")}
-              className="h-7 flex-1 min-w-44 text-xs text-muted-foreground"
+              className="h-7 flex-1 min-w-[140px] text-xs text-muted-foreground"
             />
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {isDirty && (
               <Badge variant="xblue">{tx("已修改", "Modified")}</Badge>
             )}
 
-            {/* Trigger Configuration Popover Button (Replaces 80%-empty right inspector tab) */}
-            <Button
-              type="button"
-              variant={triggerPopoverOpen ? "primary" : "outline"}
-              size="sm"
-              data-testid="inspector-tab-trigger"
-              onClick={() => setTriggerPopoverOpen((v) => !v)}
+            {/* Trigger Configuration Popover (Unified Popover Primitive + Responsive Width) */}
+            <Popover
+              open={triggerPopoverOpen}
+              onOpenChange={setTriggerPopoverOpen}
+              align="right"
+              contentClassName="w-[min(24rem,calc(100vw-2rem))] p-3.5 space-y-2.5"
+              trigger={
+                <Button
+                  type="button"
+                  variant={triggerPopoverOpen ? "primary" : "outline"}
+                  size="sm"
+                  data-testid="inspector-tab-trigger"
+                  aria-expanded={triggerPopoverOpen}
+                  onClick={() => setTriggerPopoverOpen((v) => !v)}
+                >
+                  <Webhook className="h-3.5 w-3.5" />
+                  <span>
+                    {tx("触发器:", "Trigger:")} {tEnum(draftTrigger.type)}
+                  </span>
+                </Button>
+              }
             >
-              <Webhook className="h-3.5 w-3.5" />
-              <span>
-                {tx("触发器:", "Trigger:")} {tEnum(draftTrigger.type)}
-              </span>
-            </Button>
+              <div className="flex items-center justify-between border-b border-border pb-2">
+                <span className="font-semibold text-xs flex items-center gap-1.5">
+                  <Webhook className="h-3.5 w-3.5 text-xblue" />
+                  {tx("流水线触发设置", "Pipeline Trigger")}
+                </span>
+                <IconButton
+                  size="xs"
+                  onClick={() => setTriggerPopoverOpen(false)}
+                  aria-label={tx("关闭触发器设置", "Close trigger settings")}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </IconButton>
+              </div>
+              <TriggerEditor
+                flowId={selectedFlowId}
+                slug={draftSlug}
+                triggerCfg={draftTrigger}
+                tenantId={tenantId}
+                onChangeTrigger={(next) => {
+                  setDraftTrigger(next);
+                  setIsDirty(true);
+                }}
+                onChangeSlug={(nextSlug) => {
+                  setDraftSlug(nextSlug);
+                  setIsDirty(true);
+                }}
+              />
+            </Popover>
 
             {canEdit &&
               (confirmDeleteFlow ? (
@@ -1554,77 +1595,44 @@ export function AxFlowPage() {
                 </div>
               ) : (
                 <span className="ml-1 pl-1.5 border-l border-border inline-flex">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 px-2 text-muted-foreground hover:text-red-600 hover:bg-red-500/10"
-                    data-testid="delete-flow-btn"
-                    onClick={() => setConfirmDeleteFlow(true)}
-                    title={tx("删除流水线", "Delete pipeline")}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
+                  <Tooltip content={tx("删除流水线", "Delete pipeline")} side="bottom">
+                    <IconButton
+                      size="sm"
+                      className="text-muted-foreground hover:text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
+                      data-testid="delete-flow-btn"
+                      aria-label={tx("删除流水线", "Delete pipeline")}
+                      onClick={() => setConfirmDeleteFlow(true)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </IconButton>
+                  </Tooltip>
                 </span>
               ))}
           </div>
-
-          {/* Anchored Trigger Configuration Popover */}
-          {triggerPopoverOpen && (
-            <div className="absolute right-2 top-full mt-1.5 z-40 w-96 rounded-md border border-border bg-card p-3.5 shadow-xl space-y-2.5">
-              <div className="flex items-center justify-between border-b border-border pb-2">
-                <span className="font-semibold text-xs flex items-center gap-1.5">
-                  <Webhook className="h-3.5 w-3.5 text-xblue" />
-                  {tx("流水线触发设置", "Pipeline Trigger")}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setTriggerPopoverOpen(false)}
-                  className="rounded-md p-1 text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
-                  aria-label={tx("关闭触发器设置", "Close trigger settings")}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <TriggerEditor
-                flowId={selectedFlowId}
-                slug={draftSlug}
-                triggerCfg={draftTrigger}
-                tenantId={tenantId}
-                onChangeTrigger={(next) => {
-                  setDraftTrigger(next);
-                  setIsDirty(true);
-                }}
-                onChangeSlug={(nextSlug) => {
-                  setDraftSlug(nextSlug);
-                  setIsDirty(true);
-                }}
-              />
-            </div>
-          )}
         </div>
       )}
 
       {/* Error & Notice Alerts */}
       {error && (
-        <Card
+        <AlertBanner
+          variant="error"
           data-testid="axflow-error-banner"
-          className="shrink-0 px-3 py-2 border-red-500/40 bg-red-500/5 text-xs text-red-700 dark:text-red-300 flex items-center justify-between"
+          className="shrink-0"
+          action={
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="text-current opacity-80 hover:opacity-100 underline cursor-pointer"
+            >
+              {tx("关闭", "Close")}
+            </button>
+          }
         >
-          <span>
-            <strong className="font-mono-tech">
-              {tx("错误：", "Error: ")}
-            </strong>
-            {error}
-          </span>
-          <button
-            type="button"
-            onClick={() => setError(null)}
-            className="text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            {tx("关闭", "Close")}
-          </button>
-        </Card>
+          <strong className="font-mono-tech">
+            {tx("错误：", "Error: ")}
+          </strong>
+          {error}
+        </AlertBanner>
       )}
 
       {notice && (
@@ -1726,9 +1734,16 @@ export function AxFlowPage() {
               className="fixed right-4 top-14 bottom-4 z-45 w-[320px] max-w-[calc(100vw-2rem)] p-3 flex flex-col gap-2.5 overflow-hidden backdrop-blur-md bg-card/92 shadow-2xl rounded-xl border border-border"
             >
               <div
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setFsInspectorCollapsed(true);
+                  }
+                }}
                 onClick={() => setFsInspectorCollapsed(true)}
-                title={tx("收起配置浮窗", "Collapse panel")}
-                className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-border cursor-pointer select-none hover:opacity-80"
+                className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-border cursor-pointer select-none hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 rounded"
               >
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
                   <ChevronsRight className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1758,15 +1773,19 @@ export function AxFlowPage() {
         <Card className="shrink-0 overflow-hidden" data-testid="axflow-run-dock">
         <div
           data-testid="axflow-run-dock-header"
+          role="button"
+          tabIndex={0}
+          aria-expanded={!runDockCollapsed}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setRunDockCollapsed((v) => !v);
+            }
+          }}
           onClick={() => setRunDockCollapsed((v) => !v)}
-          title={
-            runDockCollapsed
-              ? tx("展开运行监控", "Expand run monitor")
-              : tx("收起运行监控", "Collapse run monitor")
-          }
-          className="flex items-center justify-between gap-2 bg-muted/25 hover:bg-hover-bg transition-colors px-3 py-1 cursor-pointer select-none"
+          className="flex flex-wrap items-center justify-between gap-2 bg-muted/25 hover:bg-hover-bg transition-colors px-3 py-1 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-xblue/45"
         >
-          <div className="flex items-center gap-2 text-xs font-medium">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 text-xs font-medium">
             <Activity className="h-3.5 w-3.5 text-xblue" />
             <span>{tx("运行监控与步骤时间线", "Run Monitor & Timeline")}</span>
             <span className="font-mono-tech text-[11px] text-muted-foreground tabular-nums">
@@ -1892,7 +1911,7 @@ export function AxFlowPage() {
                       const isSyncFailed = log.sync_status === "EXT_SYNC_FAILED";
                       return (
                         <tr key={log.id} data-testid={`axflow-action-row-${log.id}`} className="hover:bg-hover-bg">
-                          <td className="px-3 py-2 font-mono-tech">#{log.id}</td>
+                          <td className="px-3 py-2 font-mono-tech tabular-nums">#{log.id}</td>
                           <td className="px-3 py-2">
                             <div className="flex flex-wrap items-center gap-1">
                               <Badge variant={log.status === "DONE" ? "success" : log.status === "FAILED" ? "danger" : "outline"}>

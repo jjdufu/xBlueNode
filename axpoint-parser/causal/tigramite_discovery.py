@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import time
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import duckdb
@@ -29,9 +29,10 @@ def _coerce_time_step(val: Any) -> float:
     if val is None:
         raise SidecarError(400, "INVALID_ARGUMENT", "time_col contains NULL values")
     if isinstance(val, datetime):
-        return float(val.timestamp())
+        dt = val.astimezone(UTC) if val.tzinfo is not None else val.replace(tzinfo=UTC)
+        return float(dt.timestamp())
     if isinstance(val, date):
-        return float(datetime(val.year, val.month, val.day).timestamp())
+        return float(datetime(val.year, val.month, val.day, tzinfo=UTC).timestamp())
     if isinstance(val, (int, float)):
         fval = float(val)
         if not math.isfinite(fval):
@@ -40,7 +41,10 @@ def _coerce_time_step(val: Any) -> float:
     if isinstance(val, str):
         cleaned = val.strip()
         try:
-            return float(datetime.fromisoformat(cleaned.replace("Z", "+00:00")).timestamp())
+            dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return float(dt.timestamp())
         except ValueError:
             try:
                 fval = float(cleaned)

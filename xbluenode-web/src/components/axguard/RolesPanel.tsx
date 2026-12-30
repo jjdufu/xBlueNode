@@ -315,8 +315,7 @@ export function RolesPanel({ roles, onReload }: RolesPanelProps) {
                                 checked={checked}
                                 disabled={!canWrite}
                                 onChange={() => togglePermission(perm.code)}
-                                className="accent-[#2563eb]"
-                              />
+                                                              />
                               <span className="truncate">
                                 {tEnum(perm.code)}
                               </span>

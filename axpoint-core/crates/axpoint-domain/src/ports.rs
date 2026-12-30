@@ -3230,6 +3230,13 @@ pub trait AgentRepository: Send + Sync {
         status: ConversationStatus,
     ) -> impl Future<Output = Result<Option<ConversationRecord>, AppError>> + Send;
 
+    /// Atomically claims a `WAITING_APPROVAL` conversation by transitioning its `status` to `ACTIVE`.
+    fn claim_waiting_approval_conversation(
+        &self,
+        tenant_id: &str,
+        conversation_id: Uuid,
+    ) -> impl Future<Output = Result<Option<ConversationRecord>, AppError>> + Send;
+
     /// Deletes a conversation owned by `user_id` (`None` skips user ownership check for admin/internal cleanup).
     fn delete_conversation(
         &self,

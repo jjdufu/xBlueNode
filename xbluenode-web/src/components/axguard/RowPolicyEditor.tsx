@@ -416,8 +416,7 @@ export function RowPolicyEditor({
             disabled={!canWrite || togglingDefault || !targetRef.trim()}
             onChange={(e) => void handleToggleDefaultDeny(e.target.checked)}
             data-testid="row-default-deny-toggle"
-            className="accent-[#2563eb]"
-          />
+                      />
           <ShieldAlert className="h-3.5 w-3.5 text-xblue" />
           <span>{tx("无匹配策略默认拒绝", "Default Deny When Unmatched")}</span>
         </label>
@@ -461,9 +460,17 @@ export function RowPolicyEditor({
               {matchingPolicies.map((p) => (
                 <div
                   key={p.id}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      startEditPolicy(p);
+                    }
+                  }}
                   onClick={() => startEditPolicy(p)}
                   className={cn(
-                    "rounded-md border p-3 text-xs space-y-1.5 cursor-pointer transition-colors",
+                    "rounded-md border p-3 text-xs space-y-1.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45",
                     editingId === p.id
                       ? "border-xblue bg-xblue-soft/50"
                       : "border-border hover:bg-hover-bg"
@@ -485,7 +492,7 @@ export function RowPolicyEditor({
                           type="button"
                           onClick={() => void handleDeletePolicy(p.id, p.name)}
                           className="text-muted-foreground hover:text-foreground p-1 cursor-pointer"
-                          title={tx("删除", "Delete")}
+                          aria-label={tx("删除行级策略", "Delete row policy")}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -522,8 +529,7 @@ export function RowPolicyEditor({
                 checked={enabled}
                 disabled={!canWrite}
                 onChange={(e) => setEnabled(e.target.checked)}
-                className="accent-[#2563eb]"
-              />
+                              />
               {tx("启用", "Enabled")}
             </label>
           </div>
@@ -598,8 +604,7 @@ export function RowPolicyEditor({
                                 : prev.filter((x) => x !== r)
                             )
                           }
-                          className="accent-[#2563eb]"
-                        />
+                                                  />
                         {tEnum(r)}
                       </label>
                     );
@@ -635,8 +640,7 @@ export function RowPolicyEditor({
                                 : prev.filter((x) => x !== d.dept_id)
                             )
                           }
-                          className="accent-[#2563eb]"
-                        />
+                                                  />
                         {d.dept_id}
                       </label>
                     );

@@ -32,6 +32,7 @@ import {
   Textarea,
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
+import { getChartPalette, getChartSurfaceTokens } from "@/lib/chartTheme";
 import { CAUSAL_RCA_KINDS, translateV7SimFlowEnum } from "@/i18n/v7SimFlow";
 import { usePrincipal } from "@/lib/permissions";
 import { useTheme } from "@/lib/theme";
@@ -476,12 +477,16 @@ export function CausalRcaDrawer({
     const chart = waterfallChartRef.current;
     if (!chart || chart.isDisposed() || sortedAttributions.length === 0) return;
 
-    const fgColor = isDark ? "#fafafa" : "#09090b";
-    const mutedColor = isDark ? "#a1a1aa" : "#71717a";
-    const gridBorder = isDark ? "#27272a" : "#e4e4e7";
-    const cardBg = isDark ? "#18181b" : "#ffffff";
-    const posBlue = isDark ? "#3b82f6" : "#2563eb";
-    const negAmber = isDark ? "#f59e0b" : "#d97706";
+    const surface = getChartSurfaceTokens(isDark);
+    const palette = getChartPalette(isDark);
+    const fgColor = surface.text;
+    const mutedColor = surface.subtext;
+    const gridBorder = surface.axisLine;
+    const splitBorder = surface.splitLine;
+    const cardBg = surface.tooltipBg;
+    const tooltipBorder = surface.tooltipBorder;
+    const posBlue = palette[0] ?? (isDark ? "#3b82f6" : "#2563eb");
+    const negAmber = palette[3] ?? (isDark ? "#facc15" : "#d97706");
 
     const reversed = [...sortedAttributions].reverse();
     const yLabels = reversed.map((a) => a.node);
@@ -500,7 +505,7 @@ export function CausalRcaDrawer({
         trigger: "axis",
         axisPointer: { type: "shadow" },
         backgroundColor: cardBg,
-        borderColor: gridBorder,
+        borderColor: tooltipBorder,
         textStyle: { color: fgColor, fontSize: 11 },
         formatter: (params: unknown) => {
           const arr = Array.isArray(params) ? params : [];
@@ -533,7 +538,7 @@ export function CausalRcaDrawer({
       xAxis: {
         type: "value",
         axisLine: { lineStyle: { color: gridBorder } },
-        splitLine: { lineStyle: { color: gridBorder, type: "dashed" } },
+        splitLine: { lineStyle: { color: splitBorder, type: "dashed" } },
         axisLabel: { color: mutedColor, fontSize: 10 },
       },
       yAxis: {

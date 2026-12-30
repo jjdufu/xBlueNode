@@ -417,30 +417,26 @@ export const axhubApi = {
     }),
 
   listCredentials: async (): Promise<CredentialSummary[]> => {
-    try {
-      const connPage = await requestJson<PaginatedList<Connection>>(
-        "/api/axhub/connections"
-      );
-      const list = Array.isArray(connPage?.items) ? connPage.items : [];
-      const seen = new Set<string>();
-      const out: CredentialSummary[] = [];
-      for (const c of list) {
-        if (typeof c.credential_id === "string" && c.credential_id.length > 0) {
-          if (seen.has(c.credential_id)) continue;
-          seen.add(c.credential_id);
-          out.push({
-            id: c.credential_id,
-            name: c.name,
-            connector_type: c.connector_type,
-            secret_fields_set: c.secret_fields_set,
-            updated_at: c.updated_at,
-          });
-        }
+    const connPage = await requestJson<PaginatedList<Connection>>(
+      "/api/axhub/connections"
+    );
+    const list = Array.isArray(connPage?.items) ? connPage.items : [];
+    const seen = new Set<string>();
+    const out: CredentialSummary[] = [];
+    for (const c of list) {
+      if (typeof c.credential_id === "string" && c.credential_id.length > 0) {
+        if (seen.has(c.credential_id)) continue;
+        seen.add(c.credential_id);
+        out.push({
+          id: c.credential_id,
+          name: c.name,
+          connector_type: c.connector_type,
+          secret_fields_set: c.secret_fields_set,
+          updated_at: c.updated_at,
+        });
       }
-      return out;
-    } catch {
-      return [];
     }
+    return out;
   },
 
   listDatasets: (params?: {

@@ -100,10 +100,10 @@ def header_tenant(request: Request) -> str:
     return validate_tenant_id(raw)
 
 
-def verify_tenant(request: Request, declared_tenant: str | None = None) -> str:
+def verify_tenant_header(request: Request, body_tenant: str | None = None) -> str:
     """Resolve effective tenant_id and enforce header/body-or-query agreement."""
     raw_hdr = request.headers.get("x-axpoint-tenant", "").strip()
-    raw_decl = declared_tenant.strip() if declared_tenant is not None else ""
+    raw_decl = body_tenant.strip() if body_tenant is not None else ""
     if raw_hdr and raw_decl:
         hdr = validate_tenant_id(raw_hdr)
         decl = validate_tenant_id(raw_decl)
@@ -118,7 +118,85 @@ def verify_tenant(request: Request, declared_tenant: str | None = None) -> str:
         return validate_tenant_id(raw_hdr)
     if raw_decl:
         return validate_tenant_id(raw_decl)
+    if body_tenant is not None:
+        return validate_tenant_id(body_tenant)
     return "default"
+
+
+def verify_tenant(request: Request, declared_tenant: str | None = None) -> str:
+    """Backwards-compatible alias for verify_tenant_header."""
+    return verify_tenant_header(request, declared_tenant)
+
+
+def verify_enabled_pack(
+    request: Request,
+    pack_id: str | None = None,
+    *,
+    required: bool = False,
+) -> str | None:
+    """Extract and verify X-AxPoint-Enabled-Pack / X-AxPoint-Pack-Enabled headers."""
+    target_pack = pack_id.strip() if pack_id is not None else ""
+    pack_enabled_hdr = request.headers.get("x-axpoint-pack-enabled", "").strip()
+    enabled_pack_hdr = request.headers.get("x-axpoint-enabled-pack", "").strip()
+
+    if pack_enabled_hdr.lower() in {"false", "0", "no", "off"}:
+        if required:
+            raise SidecarError(
+                403,
+                "PACK_DISABLED",
+                f"Extension pack {target_pack!r} is disabled for this tenant",
+            )
+        return None
+
+    if required:
+        if not target_pack:
+            raise SidecarError(
+                403,
+                "PACK_DISABLED",
+                "Missing pack_id for extension pack",
+            )
+        if not pack_enabled_hdr and not enabled_pack_hdr:
+            raise SidecarError(
+                403,
+                "PACK_DISABLED",
+                "Missing X-AxPoint-Pack-Enabled / X-AxPoint-Enabled-Pack header",
+            )
+        if enabled_pack_hdr and enabled_pack_hdr != target_pack:
+            raise SidecarError(
+                403,
+                "PACK_DISABLED",
+                f"Mismatched X-AxPoint-Enabled-Pack header for pack {target_pack!r}",
+            )
+        if (
+            pack_enabled_hdr
+            and pack_enabled_hdr.lower() not in {"true", "1", "yes", "on"}
+            and pack_enabled_hdr != target_pack
+        ):
+            raise SidecarError(
+                403,
+                "PACK_DISABLED",
+                f"Mismatched X-AxPoint-Pack-Enabled header for pack {target_pack!r}",
+            )
+        if pack_enabled_hdr.lower() in {"true", "1", "yes", "on"} and not enabled_pack_hdr:
+            raise SidecarError(
+                403,
+                "PACK_DISABLED",
+                "X-AxPoint-Pack-Enabled=true requires matching X-AxPoint-Enabled-Pack header",
+            )
+        return enabled_pack_hdr or target_pack
+
+    effective_hdr = enabled_pack_hdr
+    if (
+        not effective_hdr
+        and pack_enabled_hdr
+        and pack_enabled_hdr.lower() not in {"true", "1", "yes", "on"}
+    ):
+        effective_hdr = pack_enabled_hdr
+    if not effective_hdr:
+        return None
+    if target_pack and target_pack != effective_hdr:
+        return None
+    return effective_hdr
 
 
 def validate_lake_table(table_name: str) -> str:
@@ -552,5 +630,7 @@ __all__ = [
     "validate_lake_table",
     "validate_sql_ident",
     "validate_tenant_id",
+    "verify_enabled_pack",
     "verify_tenant",
+    "verify_tenant_header",
 ]

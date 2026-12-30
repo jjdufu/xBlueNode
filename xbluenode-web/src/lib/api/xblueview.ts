@@ -1,6 +1,11 @@
 import { z } from "zod";
-import { getAccessToken } from "./auth";
-import { ApiError, ApiErrorBodySchema, requestJson, requestMultipart } from "./client";
+import {
+  ApiError,
+  ApiErrorBodySchema,
+  requestJson,
+  requestMultipart,
+  requestResponse,
+} from "./client";
 import type {
   AssetKind,
   CockpitZoneLayout,
@@ -664,17 +669,9 @@ export const xblueviewApi = {
         activeShareAssetScope.shareSession
       );
     }
-    const token = getAccessToken();
-    const headers = new Headers();
-    if (token) {
-      headers.set("Authorization", `Bearer ${token}`);
-    }
-    const resp = await fetch(`/api/xblueview/assets/${assetId}/content`, {
-      headers,
-    });
-    if (!resp.ok) {
-      throw new Error(`加载资产失败 (${resp.status})`);
-    }
+    const resp = await requestResponse(
+      `/api/xblueview/assets/${encodeURIComponent(assetId)}/content`
+    );
     const blob = await resp.blob();
     return URL.createObjectURL(blob);
   },
@@ -760,17 +757,9 @@ export const xblueviewApi = {
   downloadExportBlob: async (
     exportId: string
   ): Promise<{ blob: Blob; filename: string }> => {
-    const token = getAccessToken();
-    const headers = new Headers();
-    if (token) {
-      headers.set("Authorization", `Bearer ${token}`);
-    }
-    const resp = await fetch(`/api/xblueview/exports/${exportId}/download`, {
-      headers,
-    });
-    if (!resp.ok) {
-      throw await parsePublicFetchError(resp);
-    }
+    const resp = await requestResponse(
+      `/api/xblueview/exports/${encodeURIComponent(exportId)}/download`
+    );
     const cd = resp.headers.get("Content-Disposition") ?? "";
     const filename = parseContentDispositionFilename(cd) ?? `export-${exportId}`;
     const blob = await resp.blob();

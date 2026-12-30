@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import {
   Activity,
@@ -109,6 +109,8 @@ export function AxOpsPage({
   const [meResolved, setMeResolved] = useState<boolean>(
     () => getCachedMe() !== null
   );
+  const [meError, setMeError] = useState<string | null>(null);
+  const userSelectedTabRef = useRef(false);
   const [activeTab, setActiveTab] = useState<AxOpsTabKey>(() => {
     const cached = getCachedMe();
     if (cached && Array.isArray(cached.permissions)) {
@@ -118,11 +120,7 @@ export function AxOpsPage({
         cached.roles ?? []
       );
     }
-    return resolveAxOpsInitialTab(
-      requestedTab,
-      ["OPS_ADMIN", "DATA_READ", "FLOW_RUN"],
-      ["ADMIN"]
-    );
+    return "health";
   });
 
   const [healthReport, setHealthReport] = useState<DeepHealthReport | null>(
@@ -135,14 +133,14 @@ export function AxOpsPage({
 
   const effectivePerms = useMemo<readonly string[]>(() => {
     if (!me || !Array.isArray(me.permissions)) {
-      return ["OPS_ADMIN", "DATA_READ", "FLOW_RUN"];
+      return [];
     }
     return me.permissions as readonly string[];
   }, [me]);
 
   const effectiveRoles = useMemo<readonly string[]>(() => {
     if (!me || !Array.isArray(me.roles)) {
-      return ["ADMIN"];
+      return [];
     }
     return me.roles;
   }, [me]);
@@ -161,7 +159,7 @@ export function AxOpsPage({
   );
 
   useEffect(() => {
-    if (!requestedTab) return;
+    if (!meResolved || !requestedTab) return;
     const resolved = resolveAxOpsInitialTab(
       requestedTab,
       effectivePerms,
@@ -170,45 +168,50 @@ export function AxOpsPage({
     if (resolved === requestedTab) {
       setActiveTab(resolved);
     }
-  }, [effectivePerms, effectiveRoles, requestedTab]);
+  }, [effectivePerms, effectiveRoles, meResolved, requestedTab]);
 
   useEffect(() => {
     let cancelled = false;
+    setMeError(null);
     void fetchMe()
       .then((profile) => {
         if (cancelled) return;
         if (profile && Array.isArray(profile.permissions)) {
           setMe(profile);
-          setActiveTab((prev) => {
-            const perms = profile.permissions as readonly string[];
-            const roles = profile.roles ?? [];
-            if (requestedTab) {
-              const fromQuery = resolveAxOpsInitialTab(
-                requestedTab,
-                perms,
-                roles
-              );
-              if (fromQuery === requestedTab) {
-                return fromQuery;
-              }
-            }
-            if (!canAccessAxOpsTab(prev, perms, roles)) {
-              return resolveAxOpsInitialTab(null, perms, roles);
-            }
-            return prev;
-          });
+          const perms = profile.permissions as readonly string[];
+          const roles = Array.isArray(profile.roles) ? profile.roles : [];
+          if (requestedTab) {
+            setActiveTab(resolveAxOpsInitialTab(requestedTab, perms, roles));
+          } else if (!userSelectedTabRef.current) {
+            setActiveTab(resolveAxOpsInitialTab(null, perms, roles));
+          } else {
+            setActiveTab((prev) =>
+              canAccessAxOpsTab(prev, perms, roles)
+                ? prev
+                : resolveAxOpsInitialTab(null, perms, roles)
+            );
+          }
+        } else {
+          setMe(null);
+          setMeError(tx("身份信息无效", "Invalid principal profile"));
         }
         setMeResolved(true);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
+          setMe(null);
+          setMeError(
+            err instanceof Error
+              ? err.message
+              : tx("无法校验当前账号权限", "Failed to verify account permissions")
+          );
           setMeResolved(true);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [requestedTab]);
+  }, [requestedTab, tx]);
 
   const loadHealthOverview = useCallback(async () => {
     if (!hasOpsAdmin) return;
@@ -242,10 +245,11 @@ export function AxOpsPage({
   );
 
   useEffect(() => {
+    if (!meResolved) return;
     if (activeTab === "demo" && !demoTabVisible) {
       setActiveTab(hasOpsAdmin ? "health" : "work_items");
     }
-  }, [activeTab, demoTabVisible, hasOpsAdmin]);
+  }, [activeTab, demoTabVisible, hasOpsAdmin, meResolved]);
 
   const tabItems = useMemo(
     () =>
@@ -273,7 +277,27 @@ export function AxOpsPage({
     [demoTabVisible, effectivePerms, effectiveRoles, isZh]
   );
 
-  if (!hasAnyOpsAccess) {
+  if (!meResolved) {
+    return (
+      <div className="space-y-4" data-testid="axops-loading">
+        {!embedded && (
+          <PageHeader
+            title={
+              <span className="inline-flex items-center gap-2">
+                <ServerCog className="h-4 w-4 text-xblue" />
+                {tx(MODULE_META.axops.label, MODULE_META.axops.enLabel)}
+              </span>
+            }
+          />
+        )}
+        <Card className="p-8 text-center text-xs text-muted-foreground">
+          {tx("正在校验权限…", "Verifying permissions…")}
+        </Card>
+      </div>
+    );
+  }
+
+  if (meError || !hasAnyOpsAccess) {
     return (
       <div className="space-y-4">
         {!embedded && (
@@ -286,16 +310,17 @@ export function AxOpsPage({
             }
           />
         )}
-        <Card className="p-8 text-center space-y-2">
+        <Card className="p-8 text-center space-y-2" data-testid="axops-access-denied">
           <Lock className="h-6 w-6 text-muted-foreground mx-auto" />
           <div className="text-sm font-semibold">
             {tx("权限不足", "Access Denied")}
           </div>
           <p className="text-xs text-muted-foreground">
-            {tx(
-              "当前账号未授权访问运维巡检与交付工作台。",
-              "Current principal lacks permissions to access Operations & Delivery."
-            )}
+            {meError ??
+              tx(
+                "当前账号未授权访问运维巡检与交付工作台。",
+                "Current principal lacks permissions to access Operations & Delivery."
+              )}
           </p>
         </Card>
       </div>
@@ -320,6 +345,7 @@ export function AxOpsPage({
         value={activeTab}
         onChange={(next) => {
           if (canAccessAxOpsTab(next, effectivePerms, effectiveRoles)) {
+            userSelectedTabRef.current = true;
             setActiveTab(next);
             const updated = new URLSearchParams(searchParams);
             updated.set("tab", next);

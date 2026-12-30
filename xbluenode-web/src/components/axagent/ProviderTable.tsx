@@ -626,10 +626,10 @@ export function ProviderTable({
                           >
                             <div
                               className={cn(
-                                "flex items-center flex-wrap gap-1.5 font-mono-tech",
+                                "flex items-center flex-wrap gap-1.5 font-mono-tech tabular-nums",
                                 testRes.ok
                                   ? "text-xblue"
-                                  : "text-red-600 dark:text-red-400"
+                                  : "text-[var(--status-err-fg)]"
                               )}
                             >
                               {testRes.ok ? (
@@ -818,18 +818,18 @@ export function ProviderTable({
                   <tr
                     key={`${u.provider_id}-${u.usage_date}-${u.purpose}-${idx}`}
                   >
-                    <td className="px-3 py-2 font-mono-tech">{u.usage_date}</td>
+                    <td className="px-3 py-2 font-mono-tech tabular-nums">{u.usage_date}</td>
                     <td className="px-3 py-2 font-medium">{u.provider_name}</td>
                     <td className="px-3 py-2">
                       <Badge variant="outline">{u.purpose}</Badge>
                     </td>
-                    <td className="px-3 py-2 text-right font-mono-tech">
+                    <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
                       {fmtNum(u.requests, 0)} / {fmtNum(u.errors, 0)}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono-tech">
+                    <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
                       {fmtNum(u.prompt_tokens, 0)}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono-tech">
+                    <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
                       {fmtNum(u.completion_tokens, 0)}
                     </td>
                   </tr>

@@ -429,8 +429,24 @@ impl TenantDb {
     pub fn build(
         tenant_id: &str,
         cfg: &AnalyticsConfig,
+        catalog: TenantCatalog,
+        live_sources: &[LiveConnectionSpec],
+    ) -> Result<Self, AppError> {
+        Self::build_with_mask_keys(tenant_id, cfg, catalog, live_sources, None)
+    }
+
+    /// Synchronously builds and locks down a hardened in-memory `DuckDB` instance with an
+    /// optional preloaded [`MaskKeyRing`] (`None` falls back to `MaskKeyRing::from_env()`).
+    ///
+    /// # Errors
+    /// Returns [`AppError::BadRequest`] if `tenant_id` is invalid, or [`AppError::Config`] /
+    /// [`AppError::Database`] if `DuckDB`, `DuckLake`, `MaskKeyRing::from_env`, or platform `PostgreSQL` attachment fails.
+    pub fn build_with_mask_keys(
+        tenant_id: &str,
+        cfg: &AnalyticsConfig,
         mut catalog: TenantCatalog,
         live_sources: &[LiveConnectionSpec],
+        mask_keys: Option<&MaskKeyRing>,
     ) -> Result<Self, AppError> {
         validate_tenant_ident(tenant_id)?;
         catalog.tenant_id = String::from(tenant_id);
@@ -466,7 +482,7 @@ impl TenantDb {
             catalog.insert_live_connection(live_name);
         }
 
-        register_mask_udfs(&conn, tenant_id, None)?;
+        register_mask_udfs(&conn, tenant_id, mask_keys)?;
         let duckpgq_available = try_enable_duckpgq(&conn);
         lock_duckdb_security(&conn, cfg, &allowed_dirs)?;
 
@@ -494,13 +510,26 @@ impl TenantDb {
         catalog: TenantCatalog,
         live_sources: Vec<LiveConnectionSpec>,
     ) -> Result<Arc<Self>, AppError> {
+        Self::build_async_with_mask_keys(tenant_id, cfg, catalog, live_sources, None).await
+    }
+
+    /// Builds a [`TenantDb`] on the blocking threadpool using an optional preloaded [`MaskKeyRing`].
+    ///
+    /// # Errors
+    /// Propagates any error from [`TenantDb::build_with_mask_keys`] or blocking task join failure.
+    pub async fn build_async_with_mask_keys(
+        tenant_id: &str,
+        cfg: AnalyticsConfig,
+        catalog: TenantCatalog,
+        live_sources: Vec<LiveConnectionSpec>,
+        mask_keys: Option<Arc<MaskKeyRing>>,
+    ) -> Result<Arc<Self>, AppError> {
         let tid = String::from(tenant_id);
-        let built =
-            tokio::task::spawn_blocking(move || Self::build(&tid, &cfg, catalog, &live_sources))
-                .await
-                .map_err(|err| {
-                    AppError::Database(format!("duckdb session build join failed: {err}"))
-                })??;
+        let built = tokio::task::spawn_blocking(move || {
+            Self::build_with_mask_keys(&tid, &cfg, catalog, &live_sources, mask_keys.as_deref())
+        })
+        .await
+        .map_err(|err| AppError::Database(format!("duckdb session build join failed: {err}")))??;
         Ok(Arc::new(built))
     }
 
@@ -1081,6 +1110,7 @@ pub fn run_duckpgq_on_conn(
 pub struct SessionPool {
     inner: AsyncMutex<LruCache<String, Arc<TenantDb>>>,
     cfg: AnalyticsConfig,
+    mask_keys: Option<Arc<MaskKeyRing>>,
 }
 
 /// Type alias for [`SessionPool`] used by higher-level `AxAnalytics` consumers.
@@ -1114,7 +1144,15 @@ impl SessionPool {
         Self {
             inner: AsyncMutex::new(LruCache::new(cap)),
             cfg,
+            mask_keys: None,
         }
+    }
+
+    /// Injects the startup [`MaskKeyRing`] used when registering per-tenant `DuckDB` masking UDFs.
+    #[must_use]
+    pub fn with_mask_keys(mut self, mask_keys: Arc<MaskKeyRing>) -> Self {
+        self.mask_keys = Some(mask_keys);
+        self
     }
 
     /// Returns the pool's [`AnalyticsConfig`].
@@ -1151,9 +1189,14 @@ impl SessionPool {
             }
         }
 
-        let built =
-            TenantDb::build_async(tenant_id, self.cfg.clone(), catalog, live_sources.to_vec())
-                .await?;
+        let built = TenantDb::build_async_with_mask_keys(
+            tenant_id,
+            self.cfg.clone(),
+            catalog,
+            live_sources.to_vec(),
+            self.mask_keys.clone(),
+        )
+        .await?;
 
         let mut cache = self.inner.lock().await;
         if let Some(raced) = cache.get(tenant_id).cloned() {
@@ -1177,11 +1220,12 @@ impl SessionPool {
             }
         }
 
-        let built = TenantDb::build_async(
+        let built = TenantDb::build_async_with_mask_keys(
             tenant_id,
             self.cfg.clone(),
             TenantCatalog::new(tenant_id),
             Vec::new(),
+            self.mask_keys.clone(),
         )
         .await?;
 

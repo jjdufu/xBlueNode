@@ -555,8 +555,9 @@ export function RuleEditor({
                       {canEdit && (
                         <button
                           type="button"
+                          aria-label={tx("删除聚合规则", "Delete aggregation rule")}
                           onClick={() => removeAggRule(idx)}
-                          className="rounded-md p-1 text-muted-foreground hover:text-red-600 cursor-pointer shrink-0"
+                          className="rounded-md p-1 text-muted-foreground hover:text-[var(--status-err-fg)] cursor-pointer shrink-0"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -947,8 +948,8 @@ export function RuleEditor({
                         <button
                           type="button"
                           onClick={() => removeDerivedRule(idx)}
-                          className="rounded-md p-1 text-muted-foreground hover:text-red-600 cursor-pointer"
-                          title={tx("删除公式", "Delete formula")}
+                          className="rounded-md p-1 text-muted-foreground hover:text-[var(--status-err-fg)] cursor-pointer"
+                          aria-label={tx("删除公式", "Delete formula")}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

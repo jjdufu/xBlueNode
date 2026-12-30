@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -86,9 +87,9 @@ from security import (
     SidecarError,
     configure_logging,
     error_json_response,
-    header_tenant,
     read_limited,
-    verify_tenant,
+    verify_enabled_pack,
+    verify_tenant_header,
 )
 from settings import get_model_path, get_parse_timeout_s
 from twin.router import router as twin_router
@@ -115,6 +116,9 @@ _STATUS_ERROR_CODES: dict[int, str] = {
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    if (get_model_path() / "mineru").is_dir():
+        os.environ.setdefault("MINERU_MODEL_SOURCE", "local")
     yield
     await asyncio.to_thread(shutdown_mqtt_subscriber_pool)
     await asyncio.to_thread(shutdown_chart_pool)
@@ -215,7 +219,7 @@ async def _run_blocking(
 
 
 def _header_tenant(request: Request) -> str:
-    return header_tenant(request)
+    return verify_tenant_header(request)
 
 
 def _header_timezone(request: Request) -> str:
@@ -224,13 +228,7 @@ def _header_timezone(request: Request) -> str:
 
 def _header_enabled_pack(request: Request, body_enabled_pack: str | None = None) -> str | None:
     """Extract verified X-AxPoint-Enabled-Pack strictly from HTTP header (never body-forged)."""
-    hdr_val = request.headers.get("x-axpoint-enabled-pack", "").strip()
-    if not hdr_val:
-        return None
-    if body_enabled_pack is not None and body_enabled_pack.strip():
-        if body_enabled_pack.strip() != hdr_val:
-            return None
-    return hdr_val
+    return verify_enabled_pack(request, body_enabled_pack, required=False)
 
 
 @app.get("/health")
@@ -516,7 +514,7 @@ async def post_connector_preview(request: Request, req: ConnectorPreviewRequest)
     response_model_by_alias=True,
 )
 async def post_connector_sync(request: Request, req: SyncRequest) -> SyncResult:
-    eff_tenant = verify_tenant(request, req.tenant_id)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     tz = _header_timezone(request)
     enabled_pack = _header_enabled_pack(request, req.enabled_pack)
     eff_req = req.model_copy(update={"tenant_id": eff_tenant, "enabled_pack": enabled_pack})
@@ -535,7 +533,7 @@ async def post_connector_sync(request: Request, req: SyncRequest) -> SyncResult:
     response_model_by_alias=True,
 )
 async def post_lake_commit_staging(request: Request, req: CommitStagingRequest) -> list[SyncResult]:
-    eff_tenant = verify_tenant(request, req.tenant_id)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     tz = _header_timezone(request)
     eff_req = req.model_copy(update={"tenant_id": eff_tenant})
     return await _run_blocking(
@@ -552,7 +550,7 @@ async def post_lake_commit_staging(request: Request, req: CommitStagingRequest) 
     response_model_by_alias=True,
 )
 async def post_lake_materialize(request: Request, req: MaterializeRequest) -> SyncResult:
-    eff_tenant = verify_tenant(request, req.tenant_id)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     tz = _header_timezone(request)
     eff_req = req.model_copy(update={"tenant_id": eff_tenant})
     return await _run_blocking(materialize_derived_view, eff_req, timezone_str=tz)
@@ -569,7 +567,7 @@ async def get_reference_catalog() -> list[ReferenceDatasetSpec]:
     response_model_by_alias=True,
 )
 async def post_reference_install(request: Request, req: InstallReferenceRequest) -> SyncResult:
-    eff_tenant = verify_tenant(request, req.tenant_id)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     tz = _header_timezone(request)
     eff_req = req.model_copy(update={"tenant_id": eff_tenant})
     return await _run_blocking(install_reference_dataset, eff_req, timezone_str=tz)
@@ -577,7 +575,7 @@ async def post_reference_install(request: Request, req: InstallReferenceRequest)
 
 @app.post("/lake/preview", response_model=PreviewResponse)
 async def post_lake_preview(request: Request, req: LakePreviewRequest) -> PreviewResponse:
-    eff_tenant = verify_tenant(request, req.tenant_id)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     tz = _header_timezone(request)
     eff_req = req.model_copy(update={"tenant_id": eff_tenant})
     return await _run_blocking(preview_lake, eff_req, timezone_str=tz)
@@ -587,7 +585,7 @@ async def post_lake_preview(request: Request, req: LakePreviewRequest) -> Previe
 async def post_lake_decompose_preview(
     request: Request, req: DecomposePreviewRequest
 ) -> DecomposePreviewResponse:
-    eff_tenant = verify_tenant(request, req.tenant_id)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     eff_req = req.model_copy(update={"tenant_id": eff_tenant})
     return await _run_blocking(preview_wide_table_decomposition, eff_req)
 
@@ -598,7 +596,7 @@ async def get_lake_snapshots(
     lake_table: Annotated[str, Query()],
     tenant_id: Annotated[str | None, Query()] = None,
 ) -> list[LakeSnapshotInfo]:
-    eff_tenant = verify_tenant(request, tenant_id)
+    eff_tenant = verify_tenant_header(request, tenant_id)
     return await _run_blocking(list_snapshots, eff_tenant, lake_table)
 
 
@@ -606,14 +604,14 @@ async def get_lake_snapshots(
 async def post_lake_maintenance(
     request: Request, req: LakeMaintenanceRequest
 ) -> LakeMaintenanceResult:
-    eff_tenant = verify_tenant(request, req.tenant_id)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     eff_req = req.model_copy(update={"tenant_id": eff_tenant})
     return await _run_blocking(run_maintenance, eff_req)
 
 
 @app.post("/lake/drop_table")
 async def post_lake_drop_table(request: Request, req: DropLakeTableRequest) -> dict[str, bool]:
-    eff_tenant = verify_tenant(request, req.tenant_id)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     dropped = await _run_blocking(drop_lake_table, eff_tenant, req.lake_table)
     return {"dropped": dropped}
 
@@ -624,7 +622,7 @@ async def delete_lake_drop_table(
     lake_table: Annotated[str, Query()],
     tenant_id: Annotated[str | None, Query()] = None,
 ) -> dict[str, bool]:
-    eff_tenant = verify_tenant(request, tenant_id)
+    eff_tenant = verify_tenant_header(request, tenant_id)
     dropped = await _run_blocking(drop_lake_table, eff_tenant, lake_table)
     return {"dropped": dropped}
 
@@ -635,7 +633,7 @@ async def delete_lake_table_by_path(
     lake_table: str,
     tenant_id: Annotated[str | None, Query()] = None,
 ) -> dict[str, bool]:
-    eff_tenant = verify_tenant(request, tenant_id)
+    eff_tenant = verify_tenant_header(request, tenant_id)
     dropped = await _run_blocking(drop_lake_table, eff_tenant, lake_table)
     return {"dropped": dropped}
 
@@ -654,7 +652,7 @@ async def post_export_document(
     req: SidecarExportRequest,
 ) -> SidecarExportResponse:
     fmt = normalize_export_format(export_format)
-    eff_tenant = verify_tenant(request, req.tenant_id)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     eff_req = req.model_copy(update={"tenant_id": eff_tenant})
     return await _run_blocking(export_document, fmt, eff_req)
 
@@ -668,7 +666,7 @@ async def post_pii_analyze(request: Request, req: PiiAnalyzeRequest) -> PiiAnaly
 @app.post("/pii/anonymize", response_model=PiiAnonymizeResponse)
 async def post_pii_anonymize(request: Request, req: PiiAnonymizeRequest) -> PiiAnonymizeResponse:
     declared = req.tenant_id if "tenant_id" in req.model_fields_set else None
-    eff_tenant = verify_tenant(request, declared)
+    eff_tenant = verify_tenant_header(request, declared)
     return await _run_blocking(anonymize_texts, req, eff_tenant)
 
 
@@ -680,7 +678,7 @@ async def post_pii_anonymize(request: Request, req: PiiAnonymizeRequest) -> PiiA
 async def post_scoring_evaluate(
     request: Request, req: SidecarScoreEvaluateRequest
 ) -> SidecarScoreEvaluateResponse:
-    eff_tenant = verify_tenant(request, req.tenant_id)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     eff_req = req.model_copy(update={"tenant_id": eff_tenant})
     tz = _header_timezone(request)
     return await _run_blocking(evaluate_tabular_score, eff_req, timezone_str=tz)
@@ -690,7 +688,7 @@ async def post_scoring_evaluate(
 async def post_scoring_train(
     request: Request, req: SidecarScoreTrainRequest
 ) -> SidecarScoreTrainResponse:
-    eff_tenant = verify_tenant(request, req.tenant_id)
+    eff_tenant = verify_tenant_header(request, req.tenant_id)
     eff_req = req.model_copy(update={"tenant_id": eff_tenant})
     return await _run_blocking(train_purged_ranker, eff_req)
 

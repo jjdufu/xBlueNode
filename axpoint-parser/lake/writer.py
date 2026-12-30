@@ -42,6 +42,7 @@ from lake.quality import evaluate_quality
 from parsers.profiler import profile_polars_df
 from schemas import (
     ColumnProfile,
+    CommitItem,
     CommitStagingRequest,
     DataType,
     LakePreviewRequest,
@@ -88,8 +89,8 @@ def _get_existing_lake_columns(
 
 
 def _current_snapshot_id(con: duckdb.DuckDBPyConnection) -> int:
-    row = con.execute("SELECT * FROM ducklake_current_snapshot('lake')").fetchone()
-    return int(row[0]) if row and row[0] is not None else 0
+    rows = con.execute("SELECT * FROM ducklake_current_snapshot('lake')").fetchall()
+    return int(rows[0][0]) if rows and rows[0][0] is not None else 0
 
 
 def _build_projection_select(
@@ -202,45 +203,42 @@ def _write_df_to_ducklake(
     if has_msg_id and work_df.height > 0:
         work_df = work_df.unique(subset=["_ax_msg_id"], keep="first", maintain_order=True)
 
-    existing_geo_pts: pl.DataFrame | None = None
-    if geo_line_merge is not None and work_df.height > 0 and sync_mode in {"APPEND", "UPSERT"}:
-        with lake_connection(data_root=data_root, catalog_dsn=catalog_dsn) as pre_con:
-            if _table_exists(pre_con, s_raw, valid_table):
-                ex_names = {c[0] for c in _get_existing_lake_columns(pre_con, s_raw, valid_table)}
-                existing_geo_pts = _load_existing_geo_points(
-                    pre_con, full_tbl, ex_names, work_df, geo_line_merge
-                )
-
-    if geo_line_merge is not None and work_df.height > 0:
-        work_df = synthesize_geo_line_merge(
-            work_df, geo_line_merge, existing_points_df=existing_geo_pts
-        )
-
-    # 2. Deduplicate UPSERT batch by primary_key (keep latest row)
-    if sync_mode == "UPSERT" and work_df.height > 0:
-        missing_pks = [pk for pk in primary_key if pk not in work_df.columns]
-        if missing_pks:
-            raise SidecarError(
-                400,
-                "INVALID_ARGUMENT",
-                f"primary_key columns {missing_pks} missing from incoming data",
-            )
-        if cursor_column and cursor_column in work_df.columns:
-            work_df = work_df.sort(cursor_column)
-        work_df = work_df.unique(subset=list(primary_key), keep="last", maintain_order=True)
-
-    # Separate user columns from _ax_* system columns
-    user_cols = [c for c in work_df.columns if not c.startswith("_ax_")]
-    user_df = work_df.select(user_cols) if user_cols else pl.DataFrame()
-    incoming_profiles = (
-        profile_polars_df(user_df, timezone_str=timezone_str)
-        if user_cols
-        else list(expected_schema)
-    )
-
     with lake_connection(data_root=data_root, catalog_dsn=catalog_dsn) as con:
         con.execute(f"CREATE SCHEMA IF NOT EXISTS lake.{s_q}")
         exists = _table_exists(con, s_raw, valid_table)
+
+        existing_geo_pts: pl.DataFrame | None = None
+        if geo_line_merge is not None and work_df.height > 0:
+            if sync_mode in {"APPEND", "UPSERT"} and exists:
+                ex_names = {c[0] for c in _get_existing_lake_columns(con, s_raw, valid_table)}
+                existing_geo_pts = _load_existing_geo_points(
+                    con, full_tbl, ex_names, work_df, geo_line_merge
+                )
+            work_df = synthesize_geo_line_merge(
+                work_df, geo_line_merge, existing_points_df=existing_geo_pts
+            )
+
+        # 2. Deduplicate UPSERT batch by primary_key (keep latest row)
+        if sync_mode == "UPSERT" and work_df.height > 0:
+            missing_pks = [pk for pk in primary_key if pk not in work_df.columns]
+            if missing_pks:
+                raise SidecarError(
+                    400,
+                    "INVALID_ARGUMENT",
+                    f"primary_key columns {missing_pks} missing from incoming data",
+                )
+            if cursor_column and cursor_column in work_df.columns:
+                work_df = work_df.sort(cursor_column)
+            work_df = work_df.unique(subset=list(primary_key), keep="last", maintain_order=True)
+
+        # Separate user columns from _ax_* system columns
+        user_cols = [c for c in work_df.columns if not c.startswith("_ax_")]
+        user_df = work_df.select(user_cols) if user_cols else pl.DataFrame()
+        incoming_profiles = (
+            profile_polars_df(user_df, timezone_str=timezone_str)
+            if user_cols
+            else list(expected_schema)
+        )
 
         # Resolve baseline schema from DuckLake catalog if caller passed empty on existing table
         effective_expected = list(expected_schema)
@@ -810,13 +808,14 @@ def apply_cdc_events(
         )
 
 
-def _commit_parquet_to_ducklake(
+def _commit_parquet_with_connection(
+    con: duckdb.DuckDBPyConnection,
     *,
     pq_path: Path,
-    tenant_id: str,
+    valid_tenant: str,
     dataset_id: str,
     batch_id: str,
-    lake_table: str,
+    valid_table: str,
     sync_mode: SyncMode,
     cursor_column: str | None,
     schema_policy: SchemaPolicy,
@@ -825,14 +824,10 @@ def _commit_parquet_to_ducklake(
     rows_read: int,
     observed_cursor_to: str | None,
     stream_offsets: dict[str, str],
-    timezone_str: str = "Asia/Shanghai",
-    data_root: Path | None = None,
-    catalog_dsn: str | None = None,
-    raise_on_quality_block: bool = False,
+    timezone_str: str,
+    raise_on_quality_block: bool,
+    manage_tx: bool,
 ) -> SyncResult:
-    """Out-of-core DuckDB streaming commit from a Parquet file directly into DuckLake."""
-    valid_tenant = validate_tenant_id(tenant_id)
-    valid_table = validate_lake_table(lake_table)
     s_raw = tenant_schema_name(valid_tenant)
     s_q = tenant_schema(valid_tenant)
     t_q = quote_lake_table(valid_table)
@@ -857,111 +852,118 @@ def _commit_parquet_to_ducklake(
     pq_sql_lit = "'" + str(pq_path.resolve()).replace("'", "''") + "'"
     src_view = f"read_parquet({pq_sql_lit})"
 
-    with lake_connection(data_root=data_root, catalog_dsn=catalog_dsn) as con:
+    if manage_tx:
         con.execute(f"CREATE SCHEMA IF NOT EXISTS lake.{s_q}")
-        exists = _table_exists(con, s_raw, valid_table)
+    exists = _table_exists(con, s_raw, valid_table)
 
-        effective_expected = list(expected_schema)
-        if not effective_expected and exists:
-            existing_cols = _get_existing_lake_columns(con, s_raw, valid_table)
-            effective_expected = [
-                ColumnProfile(
-                    name=c_name,
-                    ordinal=idx,
-                    data_type=duckdb_type_to_datatype(c_type),
-                    nullable=True,
-                )
-                for idx, (c_name, c_type) in enumerate(existing_cols)
-                if not c_name.startswith("_ax_")
-            ]
-
-        schema_change, resolved_schema = evaluate_schema_evolution(
-            effective_expected, incoming_profiles, schema_policy
-        )
-        quality_report = (
-            evaluate_quality(user_sample_df, quality_rules) if quality_rules else QualityReport()
-        )
-        if quality_report.blocked:
-            if raise_on_quality_block:
-                raise SidecarError(422, "QUALITY_BLOCKED", "dataset quality block rule failed")
-            return SyncResult(
-                dataset_id=dataset_id,
-                rows_read=rows_read,
-                rows_written=0,
-                rows_deleted=0,
-                cursor_to=None,
-                stream_offsets={},
-                snapshot_id=_current_snapshot_id(con),
-                schema=effective_expected or resolved_schema,
-                schema_change=schema_change,
-                quality=quality_report,
+    effective_expected = list(expected_schema)
+    if not effective_expected and exists:
+        existing_cols = _get_existing_lake_columns(con, s_raw, valid_table)
+        effective_expected = [
+            ColumnProfile(
+                name=c_name,
+                ordinal=idx,
+                data_type=duckdb_type_to_datatype(c_type),
+                nullable=True,
             )
+            for idx, (c_name, c_type) in enumerate(existing_cols)
+            if not c_name.startswith("_ax_")
+        ]
 
-        existing_has_msg_id = False
-        if exists:
-            existing_col_names = {c[0] for c in _get_existing_lake_columns(con, s_raw, valid_table)}
-            existing_has_msg_id = "_ax_msg_id" in existing_col_names
-        include_msg_id = has_msg_id or existing_has_msg_id
-        incoming_col_set = set(all_cols)
-        rows_written = 0
+    schema_change, resolved_schema = evaluate_schema_evolution(
+        effective_expected, incoming_profiles, schema_policy
+    )
+    quality_report = (
+        evaluate_quality(user_sample_df, quality_rules) if quality_rules else QualityReport()
+    )
+    if quality_report.blocked:
+        if raise_on_quality_block:
+            raise SidecarError(422, "QUALITY_BLOCKED", "dataset quality block rule failed")
+        return SyncResult(
+            dataset_id=dataset_id,
+            rows_read=rows_read,
+            rows_written=0,
+            rows_deleted=0,
+            cursor_to=None,
+            stream_offsets={},
+            snapshot_id=_current_snapshot_id(con),
+            schema=effective_expected or resolved_schema,
+            schema_change=schema_change,
+            quality=quality_report,
+        )
 
-        con.execute("BEGIN")
-        try:
-            if sync_mode == "SNAPSHOT" or not exists:
-                if exists:
-                    con.execute(f"DROP TABLE {full_tbl}")
-                if parquet_rows == 0 and not resolved_schema:
-                    con.execute(
-                        f"CREATE TABLE {full_tbl} "
-                        '("_ax_batch_id" VARCHAR, "_ax_synced_at" TIMESTAMPTZ)'
-                    )
-                else:
-                    _cols_q, sel_sql = _build_projection_select(
-                        src_view,
-                        resolved_schema,
-                        incoming_col_set,
-                        include_msg_id=include_msg_id,
-                        batch_id=batch_id,
-                    )
-                    con.execute(f"CREATE TABLE {full_tbl} AS {sel_sql}")
-                rows_written = parquet_rows
-            elif sync_mode == "APPEND":
-                con.execute(f'DELETE FROM {full_tbl} WHERE "_ax_batch_id" = ?', [batch_id])
-                apply_ddl_evolution_to_table(con, full_tbl, schema_change, schema_policy)
-                if has_msg_id and not existing_has_msg_id:
-                    con.execute(f'ALTER TABLE {full_tbl} ADD COLUMN "_ax_msg_id" VARCHAR')
-                    existing_has_msg_id = True
+    existing_has_msg_id = False
+    if exists:
+        existing_col_names = {c[0] for c in _get_existing_lake_columns(con, s_raw, valid_table)}
+        existing_has_msg_id = "_ax_msg_id" in existing_col_names
+    include_msg_id = has_msg_id or existing_has_msg_id
+    incoming_col_set = set(all_cols)
+    rows_written = 0
 
-                where_clauses: list[str] = []
-                if cursor_column and cursor_column in incoming_col_set:
-                    q_cur = quote_lake_col(cursor_column)
-                    max_in_lake_row = con.execute(f"SELECT max({q_cur}) FROM {full_tbl}").fetchone()
-                    if max_in_lake_row and max_in_lake_row[0] is not None:
-                        where_clauses.append(f"r.{q_cur} > (SELECT max({q_cur}) FROM {full_tbl})")
-                if has_msg_id and existing_has_msg_id:
-                    where_clauses.append(
-                        'r."_ax_msg_id" NOT IN '
-                        f'(SELECT "_ax_msg_id" FROM {full_tbl} WHERE "_ax_msg_id" IS NOT NULL)'
-                    )
-
-                cols_q, base_sel = _build_projection_select(
-                    f"{src_view} r",
+    def _run_dml() -> int:
+        written = 0
+        if sync_mode == "SNAPSHOT" or not exists:
+            if exists:
+                con.execute(f"DROP TABLE {full_tbl}")
+            if parquet_rows == 0 and not resolved_schema:
+                con.execute(
+                    f"CREATE TABLE {full_tbl} "
+                    '("_ax_batch_id" VARCHAR, "_ax_synced_at" TIMESTAMPTZ)'
+                )
+            else:
+                _cols_q, sel_sql = _build_projection_select(
+                    src_view,
                     resolved_schema,
                     incoming_col_set,
                     include_msg_id=include_msg_id,
                     batch_id=batch_id,
                 )
-                if where_clauses:
-                    ins_sql = f"{base_sel} WHERE {' AND '.join(where_clauses)}"
-                    cnt_row = con.execute(
-                        f"SELECT count(*) FROM {src_view} r WHERE {' AND '.join(where_clauses)}"
-                    ).fetchone()
-                    rows_written = int(cnt_row[0]) if cnt_row else 0
-                else:
-                    ins_sql = base_sel
-                    rows_written = parquet_rows
-                if rows_written > 0:
-                    con.execute(f"INSERT INTO {full_tbl} ({', '.join(cols_q)}) {ins_sql}")
+                con.execute(f"CREATE TABLE {full_tbl} AS {sel_sql}")
+            written = parquet_rows
+        elif sync_mode == "APPEND":
+            nonlocal existing_has_msg_id
+            con.execute(f'DELETE FROM {full_tbl} WHERE "_ax_batch_id" = ?', [batch_id])
+            apply_ddl_evolution_to_table(con, full_tbl, schema_change, schema_policy)
+            if has_msg_id and not existing_has_msg_id:
+                con.execute(f'ALTER TABLE {full_tbl} ADD COLUMN "_ax_msg_id" VARCHAR')
+                existing_has_msg_id = True
+
+            where_clauses: list[str] = []
+            if cursor_column and cursor_column in incoming_col_set:
+                q_cur = quote_lake_col(cursor_column)
+                max_in_lake_row = con.execute(f"SELECT max({q_cur}) FROM {full_tbl}").fetchone()
+                if max_in_lake_row and max_in_lake_row[0] is not None:
+                    where_clauses.append(f"r.{q_cur} > (SELECT max({q_cur}) FROM {full_tbl})")
+            if has_msg_id and existing_has_msg_id:
+                where_clauses.append(
+                    'r."_ax_msg_id" NOT IN '
+                    f'(SELECT "_ax_msg_id" FROM {full_tbl} WHERE "_ax_msg_id" IS NOT NULL)'
+                )
+
+            cols_q, base_sel = _build_projection_select(
+                f"{src_view} r",
+                resolved_schema,
+                incoming_col_set,
+                include_msg_id=include_msg_id,
+                batch_id=batch_id,
+            )
+            if where_clauses:
+                ins_sql = f"{base_sel} WHERE {' AND '.join(where_clauses)}"
+                cnt_row = con.execute(
+                    f"SELECT count(*) FROM {src_view} r WHERE {' AND '.join(where_clauses)}"
+                ).fetchone()
+                written = int(cnt_row[0]) if cnt_row else 0
+            else:
+                ins_sql = base_sel
+                written = parquet_rows
+            if written > 0:
+                con.execute(f"INSERT INTO {full_tbl} ({', '.join(cols_q)}) {ins_sql}")
+        return written
+
+    if manage_tx:
+        con.execute("BEGIN")
+        try:
+            rows_written = _run_dml()
             con.execute("COMMIT")
         except Exception:
             try:
@@ -969,49 +971,118 @@ def _commit_parquet_to_ducklake(
             except Exception:
                 pass
             raise
+    else:
+        rows_written = _run_dml()
 
-        snap_id = _current_snapshot_id(con)
-        total_cnt_row = con.execute(f"SELECT count(*) FROM {full_tbl}").fetchone()
-        total_rows = int(total_cnt_row[0]) if total_cnt_row else 0
+    snap_id = _current_snapshot_id(con)
+    total_cnt_rows = con.execute(f"SELECT count(*) FROM {full_tbl}").fetchall()
+    total_rows = int(total_cnt_rows[0][0]) if total_cnt_rows else 0
 
-        final_cursor_to = observed_cursor_to
-        if (
-            final_cursor_to is None
-            and cursor_column
-            and cursor_column in incoming_col_set
-            and parquet_rows > 0
-        ):
-            q_cur = quote_lake_col(cursor_column)
-            c_row = con.execute(f"SELECT max({q_cur}) FROM {src_view}").fetchone()
-            if c_row and c_row[0] is not None:
-                final_cursor_to = format_cursor_value(c_row[0])
+    final_cursor_to = observed_cursor_to
+    if (
+        final_cursor_to is None
+        and cursor_column
+        and cursor_column in incoming_col_set
+        and parquet_rows > 0
+    ):
+        q_cur = quote_lake_col(cursor_column)
+        c_rows = con.execute(f"SELECT max({q_cur}) FROM {src_view}").fetchall()
+        if c_rows and c_rows[0][0] is not None:
+            final_cursor_to = format_cursor_value(c_rows[0][0])
 
-        if resolved_schema:
-            sel_user = ", ".join(quote_lake_col(c.name) for c in resolved_schema)
-            committed_arrow = (
-                con.cursor().sql(f"SELECT {sel_user} FROM {full_tbl} LIMIT 100000").to_arrow_table()
-            )
-            committed_pl = pl.from_arrow(committed_arrow)
-            assert isinstance(committed_pl, pl.DataFrame)
-            type_map = {c.name: c.data_type for c in resolved_schema}
-            final_profiles = profile_polars_df(
-                committed_pl, timezone_str=timezone_str, type_overrides=type_map
-            )
-        else:
-            final_profiles = []
+    if resolved_schema:
+        sel_user = ", ".join(quote_lake_col(c.name) for c in resolved_schema)
+        committed_arrow = con.execute(
+            f"SELECT {sel_user} FROM {full_tbl} LIMIT 100000"
+        ).to_arrow_table()
+        committed_pl = pl.from_arrow(committed_arrow)
+        assert isinstance(committed_pl, pl.DataFrame)
+        type_map = {c.name: c.data_type for c in resolved_schema}
+        final_profiles = profile_polars_df(
+            committed_pl, timezone_str=timezone_str, type_overrides=type_map
+        )
+    else:
+        final_profiles = []
 
-        return SyncResult(
+    return SyncResult(
+        dataset_id=dataset_id,
+        rows_read=rows_read,
+        rows_written=rows_written,
+        rows_deleted=0,
+        total_rows=total_rows,
+        cursor_to=final_cursor_to,
+        stream_offsets=stream_offsets,
+        snapshot_id=snap_id,
+        schema=final_profiles,
+        schema_change=schema_change,
+        quality=quality_report,
+    )
+
+
+def _commit_parquet_to_ducklake(
+    *,
+    pq_path: Path,
+    tenant_id: str,
+    dataset_id: str,
+    batch_id: str,
+    lake_table: str,
+    sync_mode: SyncMode,
+    cursor_column: str | None,
+    schema_policy: SchemaPolicy,
+    expected_schema: Sequence[ColumnProfile],
+    quality_rules: Sequence[QualityRule],
+    rows_read: int,
+    observed_cursor_to: str | None,
+    stream_offsets: dict[str, str],
+    timezone_str: str = "Asia/Shanghai",
+    data_root: Path | None = None,
+    catalog_dsn: str | None = None,
+    raise_on_quality_block: bool = False,
+    con: duckdb.DuckDBPyConnection | None = None,
+    manage_tx: bool = True,
+) -> SyncResult:
+    """Out-of-core DuckDB streaming commit from a Parquet file directly into DuckLake."""
+    valid_tenant = validate_tenant_id(tenant_id)
+    valid_table = validate_lake_table(lake_table)
+    if con is not None:
+        return _commit_parquet_with_connection(
+            con,
+            pq_path=pq_path,
+            valid_tenant=valid_tenant,
             dataset_id=dataset_id,
+            batch_id=batch_id,
+            valid_table=valid_table,
+            sync_mode=sync_mode,
+            cursor_column=cursor_column,
+            schema_policy=schema_policy,
+            expected_schema=expected_schema,
+            quality_rules=quality_rules,
             rows_read=rows_read,
-            rows_written=rows_written,
-            rows_deleted=0,
-            total_rows=total_rows,
-            cursor_to=final_cursor_to,
+            observed_cursor_to=observed_cursor_to,
             stream_offsets=stream_offsets,
-            snapshot_id=snap_id,
-            schema=final_profiles,
-            schema_change=schema_change,
-            quality=quality_report,
+            timezone_str=timezone_str,
+            raise_on_quality_block=raise_on_quality_block,
+            manage_tx=manage_tx,
+        )
+    with lake_connection(data_root=data_root, catalog_dsn=catalog_dsn) as owned_con:
+        return _commit_parquet_with_connection(
+            owned_con,
+            pq_path=pq_path,
+            valid_tenant=valid_tenant,
+            dataset_id=dataset_id,
+            batch_id=batch_id,
+            valid_table=valid_table,
+            sync_mode=sync_mode,
+            cursor_column=cursor_column,
+            schema_policy=schema_policy,
+            expected_schema=expected_schema,
+            quality_rules=quality_rules,
+            rows_read=rows_read,
+            observed_cursor_to=observed_cursor_to,
+            stream_offsets=stream_offsets,
+            timezone_str=timezone_str,
+            raise_on_quality_block=raise_on_quality_block,
+            manage_tx=manage_tx,
         )
 
 
@@ -1103,110 +1174,115 @@ def sync_dataset(
     spill_writer: pq.ParquetWriter | None = None
 
     try:
-        if req.continuous_stream and req.connector_type in {"KAFKA", "MQTT", "PULSAR"}:
-            rb_iterable = iter(
-                drain_stream_microbatch(
-                    connector,
-                    req.source_ref,
-                    req.stream_offsets,
-                    max_batch_rows=min(req.batch_rows, 2_000),
-                    flush_window_ms=1_000,
-                )
-            )
-        else:
-            rb_iterable = connector.read(
-                req.source_ref,
-                req.sync_mode,
-                req.cursor_column,
-                req.cursor_from,
-                batch_rows=req.batch_rows,
-                stream_offsets=req.stream_offsets,
-            )
-
-        for rb_item in rb_iterable:
-            if rb_item.batch.num_rows > 0:
-                rows_read += rb_item.batch.num_rows
-                if spill_writer is not None:
-                    spill_writer.write_batch(rb_item.batch)
-                else:
-                    batches.append(rb_item.batch)
-                    if can_spill and rows_read >= spill_threshold:
-                        tmp_f = tempfile.NamedTemporaryFile(suffix=".parquet", delete=False)
-                        tmp_f.close()
-                        spill_path = Path(tmp_f.name)
-                        first_tbl = pa.Table.from_batches(batches)
-                        spill_writer = pq.ParquetWriter(
-                            spill_path, first_tbl.schema, compression="zstd"
-                        )
-                        spill_writer.write_table(first_tbl)
-                        batches.clear()
-            if rb_item.cursor_to is not None:
-                max_cursor_to = rb_item.cursor_to
-            if rb_item.offsets:
-                merged_offsets.update(rb_item.offsets)
-    except Exception:
-        if spill_writer is not None:
-            spill_writer.close()
-        if spill_path is not None:
-            spill_path.unlink(missing_ok=True)
-        raise
-    finally:
-        connector.close()
-
-    if spill_writer is not None and spill_path is not None:
-        spill_writer.close()
         try:
-            return _commit_parquet_to_ducklake(
-                pq_path=spill_path,
+            if req.continuous_stream and req.connector_type in {"KAFKA", "MQTT", "PULSAR"}:
+                rb_iterable = iter(
+                    drain_stream_microbatch(
+                        connector,
+                        req.source_ref,
+                        req.stream_offsets,
+                        max_batch_rows=min(req.batch_rows, 2_000),
+                        flush_window_ms=1_000,
+                    )
+                )
+            else:
+                rb_iterable = connector.read(
+                    req.source_ref,
+                    req.sync_mode,
+                    req.cursor_column,
+                    req.cursor_from,
+                    batch_rows=req.batch_rows,
+                    stream_offsets=req.stream_offsets,
+                )
+
+            for rb_item in rb_iterable:
+                if rb_item.batch.num_rows > 0:
+                    rows_read += rb_item.batch.num_rows
+                    if spill_writer is not None:
+                        spill_writer.write_batch(rb_item.batch)
+                    else:
+                        batches.append(rb_item.batch)
+                        if can_spill and rows_read >= spill_threshold:
+                            tmp_f = tempfile.NamedTemporaryFile(suffix=".parquet", delete=False)
+                            tmp_f.close()
+                            spill_path = Path(tmp_f.name)
+                            first_tbl = pa.Table.from_batches(batches)
+                            spill_writer = pq.ParquetWriter(
+                                spill_path, first_tbl.schema, compression="zstd"
+                            )
+                            spill_writer.write_table(first_tbl)
+                            batches.clear()
+                if rb_item.cursor_to is not None:
+                    max_cursor_to = rb_item.cursor_to
+                if rb_item.offsets:
+                    merged_offsets.update(rb_item.offsets)
+        except Exception:
+            if spill_writer is not None:
+                spill_writer.close()
+            if spill_path is not None:
+                spill_path.unlink(missing_ok=True)
+            raise
+
+        if spill_writer is not None and spill_path is not None:
+            spill_writer.close()
+            try:
+                res = _commit_parquet_to_ducklake(
+                    pq_path=spill_path,
+                    tenant_id=valid_tenant,
+                    dataset_id=req.dataset_id,
+                    batch_id=req.batch_id,
+                    lake_table=req.lake_table,
+                    sync_mode=req.sync_mode,
+                    cursor_column=req.cursor_column,
+                    schema_policy=req.schema_policy,
+                    expected_schema=req.expected_schema,
+                    quality_rules=req.quality_rules,
+                    rows_read=rows_read,
+                    observed_cursor_to=max_cursor_to,
+                    stream_offsets=merged_offsets,
+                    timezone_str=timezone_str,
+                    data_root=data_root,
+                    catalog_dsn=catalog_dsn,
+                    raise_on_quality_block=raise_on_quality_block,
+                )
+            finally:
+                spill_path.unlink(missing_ok=True)
+        else:
+            if batches:
+                arrow_tbl = pa.Table.from_batches(batches)
+                raw_df = pl.from_arrow(arrow_tbl)
+                assert isinstance(raw_df, pl.DataFrame)
+            else:
+                raw_df = pl.DataFrame()
+
+            res = _write_df_to_ducklake(
                 tenant_id=valid_tenant,
                 dataset_id=req.dataset_id,
                 batch_id=req.batch_id,
                 lake_table=req.lake_table,
                 sync_mode=req.sync_mode,
+                primary_key=req.primary_key,
                 cursor_column=req.cursor_column,
+                delete_column=req.delete_column,
                 schema_policy=req.schema_policy,
                 expected_schema=req.expected_schema,
                 quality_rules=req.quality_rules,
+                raw_df=raw_df,
                 rows_read=rows_read,
                 observed_cursor_to=max_cursor_to,
                 stream_offsets=merged_offsets,
+                geo_line_merge=eff_geo_cfg,
                 timezone_str=timezone_str,
                 data_root=data_root,
                 catalog_dsn=catalog_dsn,
                 raise_on_quality_block=raise_on_quality_block,
             )
-        finally:
-            spill_path.unlink(missing_ok=True)
 
-    if batches:
-        arrow_tbl = pa.Table.from_batches(batches)
-        raw_df = pl.from_arrow(arrow_tbl)
-        assert isinstance(raw_df, pl.DataFrame)
-    else:
-        raw_df = pl.DataFrame()
-
-    return _write_df_to_ducklake(
-        tenant_id=valid_tenant,
-        dataset_id=req.dataset_id,
-        batch_id=req.batch_id,
-        lake_table=req.lake_table,
-        sync_mode=req.sync_mode,
-        primary_key=req.primary_key,
-        cursor_column=req.cursor_column,
-        delete_column=req.delete_column,
-        schema_policy=req.schema_policy,
-        expected_schema=req.expected_schema,
-        quality_rules=req.quality_rules,
-        raw_df=raw_df,
-        rows_read=rows_read,
-        observed_cursor_to=max_cursor_to,
-        stream_offsets=merged_offsets,
-        geo_line_merge=eff_geo_cfg,
-        timezone_str=timezone_str,
-        data_root=data_root,
-        catalog_dsn=catalog_dsn,
-        raise_on_quality_block=raise_on_quality_block,
-    )
+        if not res.quality.blocked:
+            connector.commit_offsets()
+        return res
+    finally:
+        connector.close()
 
 
 def commit_staging(
@@ -1216,15 +1292,16 @@ def commit_staging(
     data_root: Path | None = None,
     catalog_dsn: str | None = None,
 ) -> list[SyncResult]:
-    """Commit staged Parquet tables produced by /parse/unified into DuckLake."""
+    """Commit staged Parquet tables produced by /parse/unified into DuckLake atomically."""
     root = (data_root or get_data_root()).resolve()
     valid_tenant = validate_tenant_id(req.tenant_id)
     staging_dir = safe_tenant_dir(
         valid_tenant, "staging", req.parse_id, data_root=root, create=False
     )
 
-    results: list[SyncResult] = []
+    prepared: list[tuple[CommitItem, Path, int]] = []
     for item in req.items:
+        validate_lake_table(item.lake_table)
         pq_path = resolve_path_under_root(
             item.staging_path,
             data_root=root,
@@ -1236,27 +1313,56 @@ def commit_staging(
                 "DATASET_NOT_FOUND",
                 f"staging parquet file not found: {item.staging_path}",
             )
-        pq_rows = int(pq.ParquetFile(pq_path).metadata.num_rows)
-        res = _commit_parquet_to_ducklake(
-            pq_path=pq_path,
-            tenant_id=valid_tenant,
-            dataset_id=item.dataset_id,
-            batch_id=item.batch_id,
-            lake_table=item.lake_table,
-            sync_mode="SNAPSHOT",
-            cursor_column=None,
-            schema_policy=item.schema_policy,
-            expected_schema=item.expected_schema,
-            quality_rules=[],
-            rows_read=pq_rows,
-            observed_cursor_to=None,
-            stream_offsets={},
-            timezone_str=timezone_str,
-            data_root=root,
-            catalog_dsn=catalog_dsn,
-        )
-        results.append(res)
-    return results
+        try:
+            pq_rows = int(pq.ParquetFile(pq_path).metadata.num_rows)
+        except Exception as exc:
+            raise SidecarError(
+                422,
+                "PARSE_MALFORMED",
+                f"invalid staging parquet file {item.staging_path}: {exc}",
+            ) from exc
+        prepared.append((item, pq_path, pq_rows))
+
+    if not prepared:
+        return []
+
+    s_q = tenant_schema(valid_tenant)
+    with lake_connection(data_root=root, catalog_dsn=catalog_dsn) as con:
+        con.execute(f"CREATE SCHEMA IF NOT EXISTS lake.{s_q}")
+        con.execute("BEGIN")
+        try:
+            results: list[SyncResult] = []
+            for item, pq_path, pq_rows in prepared:
+                res = _commit_parquet_to_ducklake(
+                    pq_path=pq_path,
+                    tenant_id=valid_tenant,
+                    dataset_id=item.dataset_id,
+                    batch_id=item.batch_id,
+                    lake_table=item.lake_table,
+                    sync_mode="SNAPSHOT",
+                    cursor_column=None,
+                    schema_policy=item.schema_policy,
+                    expected_schema=item.expected_schema,
+                    quality_rules=[],
+                    rows_read=pq_rows,
+                    observed_cursor_to=None,
+                    stream_offsets={},
+                    timezone_str=timezone_str,
+                    data_root=root,
+                    catalog_dsn=catalog_dsn,
+                    con=con,
+                    manage_tx=False,
+                )
+                results.append(res)
+            con.execute("COMMIT")
+            snap_id = _current_snapshot_id(con)
+            return [r.model_copy(update={"snapshot_id": snap_id}) for r in results]
+        except Exception:
+            try:
+                con.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
 
 
 def preview_lake(

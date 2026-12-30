@@ -17,6 +17,7 @@ import {
   type WidgetRecord,
 } from "@/lib/api/xblueview";
 import { useTheme } from "@/lib/theme";
+import { getChartSurfaceTokens } from "@/lib/chartTheme";
 import { Badge, Select } from "@/components/ui/primitives";
 import { buildColMap, parseNodesGeoData, readCellByName, type GeoNodePoint } from "./logic";
 import {
@@ -914,10 +915,11 @@ export function MapWidget({
     const chart = echartsRef.current;
     if (!chart || chart.isDisposed() || useMaplibre) return;
 
-    const fg = effectiveDark ? "#fafafa" : "#09090b";
-    const muted = effectiveDark ? "#a1a1aa" : "#71717a";
-    const gridLine = effectiveDark ? "#27272a" : "#e4e4e7";
-    const cardBg = effectiveDark ? "#18181b" : "#ffffff";
+    const surface = getChartSurfaceTokens(effectiveDark);
+    const fg = surface.text;
+    const muted = surface.subtext;
+    const gridLine = surface.axisLine;
+    const cardBg = surface.tooltipBg;
     const lineAccent = effectiveDark ? "#60a5fa" : "#2563eb";
     const polyStroke = effectiveDark ? "#67e8f9" : "#059669";
 
@@ -1047,12 +1049,12 @@ export function MapWidget({
             map: geoJsonReady,
             roam: true,
             itemStyle: {
-              areaColor: effectiveDark ? "#18181b" : "#f4f4f5",
+              areaColor: effectiveDark ? "#141a25" : "#f4f4f5",
               borderColor: gridLine,
             },
             emphasis: {
               itemStyle: {
-                areaColor: effectiveDark ? "#27272a" : "#e4e4e7",
+                areaColor: effectiveDark ? "#1e2738" : "#e4e4e7",
               },
             },
           },

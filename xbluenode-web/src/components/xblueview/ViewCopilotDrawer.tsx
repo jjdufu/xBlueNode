@@ -217,7 +217,7 @@ export function ViewCopilotDrawer({
                   type="button"
                   onClick={() => onChangeFocusedWidgetId(null)}
                   className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
-                  title={tx("取消聚焦", "Clear focus")}
+                  aria-label={tx("取消聚焦", "Clear focus")}
                 >
                   <X className="h-3 w-3" />
                 </button>

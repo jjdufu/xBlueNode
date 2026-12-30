@@ -266,10 +266,7 @@ export function StudioCanvasNodeCard({ data }: NodeProps<StudioFlowNode>) {
             >
               {renderNodeIcon(spec.icon)}
             </span>
-            <div
-              className="truncate text-xs font-semibold leading-tight"
-              title={spec.display_name || spec.name}
-            >
+            <div className="truncate text-xs font-semibold leading-tight">
               {spec.display_name || spec.name}
             </div>
           </div>
@@ -289,10 +286,7 @@ export function StudioCanvasNodeCard({ data }: NodeProps<StudioFlowNode>) {
         </div>
 
         <div className="flex items-center justify-between gap-1.5 min-w-0">
-          <div
-            className="truncate font-mono-tech text-[11px] text-muted-foreground min-w-0"
-            title={spec.name}
-          >
+          <div className="truncate font-mono-tech text-[11px] text-muted-foreground min-w-0">
             {spec.name}
           </div>
           <Badge
@@ -402,10 +396,7 @@ export function StudioCanvasNodeCard({ data }: NodeProps<StudioFlowNode>) {
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0" />
                   )}
                 </span>
-                <span
-                  className="font-sans text-muted-foreground shrink-0"
-                  title={`${prop.kind ?? "ATTRIBUTE"} · ${prop.data_type}`}
-                >
+                <span className="font-sans text-muted-foreground shrink-0">
                   {formatFieldTypeCompact(prop.kind, prop.data_type, isZh)}
                 </span>
               </div>

@@ -278,9 +278,17 @@ export function PolicyEditor({
                 return (
                   <div
                     key={p.id}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedName(p.name);
+                      }
+                    }}
                     onClick={() => setSelectedName(p.name)}
                     className={cn(
-                      "flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs cursor-pointer transition-colors",
+                      "flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45",
                       active
                         ? "border-xblue bg-xblue-soft/50"
                         : "border-border hover:bg-hover-bg"
@@ -303,7 +311,7 @@ export function PolicyEditor({
                         type="button"
                         onClick={() => void handleDelete(p.name)}
                         className="text-muted-foreground hover:text-foreground p-1 cursor-pointer"
-                        title={tx("删除", "Delete")}
+                        aria-label={tx("删除策略", "Delete policy")}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -375,8 +383,7 @@ export function PolicyEditor({
                     type="checkbox"
                     checked={enabled}
                     onChange={(e) => setEnabled(e.target.checked)}
-                    className="accent-[#2563eb]"
-                  />
+                                      />
                   {tx("启用", "Enable")}
                 </label>
               </div>

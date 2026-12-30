@@ -240,7 +240,7 @@ export function GrantsPanel({
       const ds = datasetById.get(g.resource_ref);
       if (ds) {
         return (
-          <div className="mt-1 space-y-0.5" title={g.resource_ref}>
+          <div className="mt-1 space-y-0.5">
             <div className="font-medium text-foreground">
               <span className="font-mono-tech font-semibold">{ds.name}</span>
               {ds.display_name && ds.display_name !== ds.name ? (
@@ -258,10 +258,7 @@ export function GrantsPanel({
     }
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(g.resource_ref);
     return (
-      <div
-        className="font-mono-tech mt-1 break-all"
-        title={g.resource_ref}
-      >
+      <div className="font-mono-tech mt-1 break-all">
         {isUuid ? `${g.resource_ref.slice(0, 8)}…` : g.resource_ref}
       </div>
     );
@@ -272,7 +269,7 @@ export function GrantsPanel({
       const u = userById.get(g.grantee_ref);
       if (u) {
         return (
-          <div className="mt-1" title={g.grantee_ref}>
+          <div className="mt-1">
             <span className="font-mono-tech font-semibold">{u.username}</span>
             {u.display_name && u.display_name !== u.username ? (
               <span className="text-muted-foreground ml-1">
@@ -296,14 +293,14 @@ export function GrantsPanel({
     }
     if (g.grantee_kind === "ROLE") {
       return (
-        <div className="mt-1" title={g.grantee_ref}>
+        <div className="mt-1">
           <span className="font-medium">{tEnum(g.grantee_ref)}</span>
         </div>
       );
     }
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(g.grantee_ref);
     return (
-      <div className="font-mono-tech mt-1" title={g.grantee_ref}>
+      <div className="font-mono-tech mt-1">
         {isUuid ? `${g.grantee_ref.slice(0, 8)}…` : g.grantee_ref}
       </div>
     );
@@ -428,7 +425,7 @@ export function GrantsPanel({
                     <td className="px-3 py-2.5 space-y-1">
                       <div className="flex flex-wrap gap-1">
                         {g.actions.map((act) => (
-                          <Badge key={act} variant="xblue" title={act}>
+                          <Badge key={act} variant="xblue">
                             {tEnum(act)}
                           </Badge>
                         ))}
@@ -657,7 +654,6 @@ export function GrantsPanel({
                   return (
                     <label
                       key={act}
-                      title={act}
                       className={cn(
                         "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] border cursor-pointer",
                         checked
@@ -675,8 +671,7 @@ export function GrantsPanel({
                               : prev.filter((x) => x !== act)
                           )
                         }
-                        className="accent-[#2563eb]"
-                      />
+                                              />
                       {tEnum(act)}
                     </label>
                   );

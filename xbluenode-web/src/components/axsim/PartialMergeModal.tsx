@@ -319,8 +319,7 @@ export function PartialMergeModal({
                       checked={checked}
                       onChange={() => toggleNode(node.id)}
                       data-testid={`partial-merge-node-${node.id}`}
-                      className="accent-[#2563eb]"
-                    />
+                                          />
                     <Badge variant="outline">{node.type_name}</Badge>
                     <span className="font-medium truncate">{node.title}</span>
                     <span className="text-[11px] font-mono-tech text-muted-foreground">
@@ -363,8 +362,7 @@ export function PartialMergeModal({
                       checked={checked}
                       onChange={() => toggleMetric(m)}
                       data-testid={`partial-merge-metric-${m}`}
-                      className="accent-[#2563eb]"
-                    />
+                                          />
                     {m}
                   </label>
                 );

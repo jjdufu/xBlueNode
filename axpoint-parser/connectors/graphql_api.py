@@ -8,7 +8,13 @@ from graphql import OperationDefinitionNode, OperationType
 from graphql import parse as parse_graphql_ast
 from jsonpath_ng import parse as parse_jsonpath  # type: ignore[attr-defined]
 
-from connectors.base import ReadBatch, format_cursor_value, records_to_arrow_table
+from connectors.base import (
+    ReadBatch,
+    compare_cursor_values,
+    format_cursor_value,
+    max_cursor_value,
+    records_to_arrow_table,
+)
 from connectors.rest_api import RestApiConnector
 from connectors.webhook import extract_records_by_jsonpath
 from parsers.json_parser import flatten_json_records
@@ -231,7 +237,8 @@ class GraphqlConnector(RestApiConnector):
             docs = [
                 d
                 for d in docs
-                if d.get(cursor_column) is not None and str(d.get(cursor_column)) > cursor_from
+                if d.get(cursor_column) is not None
+                and compare_cursor_values(d.get(cursor_column), cursor_from) > 0
             ]
         if not docs:
             return
@@ -239,7 +246,7 @@ class GraphqlConnector(RestApiConnector):
         if cursor_column:
             vals = [d.get(cursor_column) for d in docs if d.get(cursor_column) is not None]
             if vals:
-                max_c = format_cursor_value(vals[-1])
+                max_c = format_cursor_value(max_cursor_value(vals))
         flat = flatten_json_records(docs, json_explode="NONE")
         row_dicts = [dict(zip(flat.main_columns, r, strict=False)) for r in flat.main_rows]
         tbl = records_to_arrow_table(row_dicts, column_order=flat.main_columns)

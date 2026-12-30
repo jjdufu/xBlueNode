@@ -5,6 +5,7 @@ import FA2Layout from "graphology-layout-forceatlas2/worker";
 import { LocateFixed, Maximize2, Minimize2, ZoomIn, ZoomOut } from "lucide-react";
 import Sigma, { DEFAULT_STYLES } from "sigma";
 import { useI18n } from "@/i18n";
+import { IconButton, Tooltip } from "@/components/ui/primitives";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import type { AlgoTopEntry, BlueNode } from "@/lib/api/xblue";
@@ -1355,50 +1356,53 @@ export function SigmaCanvas({
         className="absolute right-3 bottom-3 z-10 inline-flex items-center gap-0.5 rounded-md border border-border bg-card/95 backdrop-blur-xs shadow-xs p-0.5"
         data-testid="graph-viewport-controls"
       >
-        <button
-          type="button"
-          onClick={handleZoomIn}
-          title={tx("放大", "Zoom in")}
-          aria-label={tx("放大", "Zoom in")}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg transition-colors cursor-pointer"
-        >
-          <ZoomIn className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={handleZoomOut}
-          title={tx("缩小", "Zoom out")}
-          aria-label={tx("缩小", "Zoom out")}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg transition-colors cursor-pointer"
-        >
-          <ZoomOut className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={handleFitView}
-          title={tx("适应画布", "Fit view")}
-          aria-label={tx("适应画布", "Fit view")}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg transition-colors cursor-pointer"
-        >
-          <LocateFixed className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={handleToggleFullscreen}
-          title={
+        <Tooltip content={tx("放大", "Zoom in")} side="top">
+          <IconButton
+            size="sm"
+            onClick={handleZoomIn}
+            aria-label={tx("放大", "Zoom in")}
+          >
+            <ZoomIn className="h-3.5 w-3.5" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip content={tx("缩小", "Zoom out")} side="top">
+          <IconButton
+            size="sm"
+            onClick={handleZoomOut}
+            aria-label={tx("缩小", "Zoom out")}
+          >
+            <ZoomOut className="h-3.5 w-3.5" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip content={tx("适应画布", "Fit view")} side="top">
+          <IconButton
+            size="sm"
+            onClick={handleFitView}
+            aria-label={tx("适应画布", "Fit view")}
+          >
+            <LocateFixed className="h-3.5 w-3.5" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip
+          content={
             isFullscreen ? tx("退出全屏", "Exit fullscreen") : tx("全屏", "Fullscreen")
           }
-          aria-label={
-            isFullscreen ? tx("退出全屏", "Exit fullscreen") : tx("全屏", "Fullscreen")
-          }
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg transition-colors cursor-pointer"
+          side="top"
         >
-          {isFullscreen ? (
-            <Minimize2 className="h-3.5 w-3.5" />
-          ) : (
-            <Maximize2 className="h-3.5 w-3.5" />
-          )}
-        </button>
+          <IconButton
+            size="sm"
+            onClick={handleToggleFullscreen}
+            aria-label={
+              isFullscreen ? tx("退出全屏", "Exit fullscreen") : tx("全屏", "Fullscreen")
+            }
+          >
+            {isFullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+          </IconButton>
+        </Tooltip>
       </div>
 
       {contextMenu && (onExpandNode || onSetPathEndpoint) && (() => {

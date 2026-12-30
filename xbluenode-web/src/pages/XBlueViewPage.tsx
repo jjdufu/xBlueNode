@@ -46,6 +46,7 @@ import { usePrincipal } from "@/lib/permissions";
 import { subscribeDashboardSse } from "@/lib/sse";
 import { useTheme } from "@/lib/theme";
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
@@ -57,6 +58,7 @@ import {
   SegmentedControl,
   Select,
   StatusBadge,
+  Tooltip,
 } from "@/components/ui/primitives";
 import { AiDashboardWizard } from "@/components/xblueview/AiDashboardWizard";
 import { AskSlideOver } from "@/components/xblueview/AskSlideOver";
@@ -986,9 +988,21 @@ export function XBlueViewPage() {
         />
 
         {galleryError && (
-          <div className="rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+          <AlertBanner
+            variant="error"
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void loadDashboards()}
+              >
+                {tx("重试", "Retry")}
+              </Button>
+            }
+          >
             {galleryError}
-          </div>
+          </AlertBanner>
         )}
 
         {galleryTab === "assets" ? (
@@ -1091,8 +1105,8 @@ export function XBlueViewPage() {
               </Card>
             )}
 
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 max-w-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
                 <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
                 <Input
                   value={gallerySearch}
@@ -1101,9 +1115,19 @@ export function XBlueViewPage() {
                     "名称、Slug 或描述…",
                     "Name, slug, or description…"
                   )}
-                  className="h-8 pl-8 text-xs"
+                  className="h-8 pl-8 pr-7 text-xs"
                   data-testid="dashboard-search-input"
                 />
+                {gallerySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setGallerySearch("")}
+                    aria-label={tx("清空搜索", "Clear search")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                )}
               </div>
               <Button
                 type="button"
@@ -1138,7 +1162,15 @@ export function XBlueViewPage() {
                     data-testid={`dashboard-card-${d.slug}`}
                   >
                     <div
-                      className="space-y-1.5 cursor-pointer"
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void navigate(`/view/${d.slug}`);
+                        }
+                      }}
+                      className="space-y-1.5 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45"
                       onClick={() => void navigate(`/view/${d.slug}`)}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -1183,7 +1215,6 @@ export function XBlueViewPage() {
                             void navigate(`/view/${d.slug}?screen=1`)
                           }
                           aria-label={tx("大屏模式", "Big Screen")}
-                          title={tx("大屏模式", "Big Screen")}
                           className="text-muted-foreground hover:text-xblue"
                         >
                           <Monitor className="h-3.5 w-3.5 text-xblue" />
@@ -1192,24 +1223,26 @@ export function XBlueViewPage() {
                       </div>
 
                       {canEdit && (
-                        <div className="flex items-center gap-2">
-                          <IconButton
-                            size="sm"
-                            onClick={() => void handleDuplicateDashboard(d)}
-                            aria-label={tx("复制驾驶舱", "Duplicate")}
-                            title={tx("复制驾驶舱", "Duplicate")}
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                          </IconButton>
-                          <IconButton
-                            size="sm"
-                            onClick={() => setPendingDeleteDashboard(d)}
-                            aria-label={tx("删除驾驶舱", "Delete")}
-                            title={tx("删除驾驶舱", "Delete")}
-                            className="hover:text-red-500 hover:bg-red-500/10"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </IconButton>
+                        <div className="flex items-center gap-1.5">
+                          <Tooltip content={tx("复制驾驶舱", "Duplicate")} side="top">
+                            <IconButton
+                              size="sm"
+                              onClick={() => void handleDuplicateDashboard(d)}
+                              aria-label={tx("复制驾驶舱", "Duplicate")}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </IconButton>
+                          </Tooltip>
+                          <Tooltip content={tx("删除驾驶舱", "Delete")} side="top">
+                            <IconButton
+                              size="sm"
+                              onClick={() => setPendingDeleteDashboard(d)}
+                              aria-label={tx("删除驾驶舱", "Delete")}
+                              className="hover:text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </IconButton>
+                          </Tooltip>
                         </div>
                       )}
                     </div>
@@ -1419,14 +1452,15 @@ export function XBlueViewPage() {
     <div className="space-y-4" data-testid="xblueview-detail-page">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
         <div className="flex items-center gap-2.5 min-w-0">
-          <IconButton
-            size="sm"
-            onClick={() => void navigate("/view")}
-            aria-label={tx("返回列表", "Back")}
-            title={tx("返回列表", "Back")}
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </IconButton>
+          <Tooltip content={tx("返回列表", "Back")} side="bottom">
+            <IconButton
+              size="sm"
+              onClick={() => void navigate("/view")}
+              aria-label={tx("返回列表", "Back")}
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </IconButton>
+          </Tooltip>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-base font-semibold tracking-tight truncate">
@@ -1691,12 +1725,9 @@ export function XBlueViewPage() {
       </div>
 
       {detailError && (
-        <div
-          className="rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
-          data-testid="view-error-banner"
-        >
+        <AlertBanner variant="error" data-testid="view-error-banner">
           {detailError}
-        </div>
+        </AlertBanner>
       )}
 
       {detailLoading && !dashboard ? (
@@ -1709,7 +1740,7 @@ export function XBlueViewPage() {
             data-testid="dashboard-canvas-scope"
             className={
               forceDarkCanvas
-                ? "dark bg-zinc-950 text-zinc-100 rounded-lg border border-zinc-800 p-3 space-y-4"
+                ? "dark bg-[#0c1018] text-foreground rounded-xl p-3 space-y-4"
                 : "space-y-4"
             }
           >

@@ -147,12 +147,15 @@ def _parse_any_log_ts(raw_ts: str, default_year: int, tz: ZoneInfo) -> datetime 
         year = int(m_clf.group(3))
         hh, mm, ss = int(m_clf.group(4)), int(m_clf.group(5)), int(m_clf.group(6))
         tz_s = m_clf.group(7)
-        if not tz_s or tz_s == "Z":
-            return datetime(year, mon, day, hh, mm, ss, tzinfo=UTC)
-        iso_tz = f"{tz_s[:3]}:{tz_s[3:]}"
-        return datetime.fromisoformat(
-            f"{year:04d}-{mon:02d}-{day:02d}T{hh:02d}:{mm:02d}:{ss:02d}{iso_tz}"
-        ).astimezone(UTC)
+        try:
+            if not tz_s or tz_s == "Z":
+                return datetime(year, mon, day, hh, mm, ss, tzinfo=UTC)
+            iso_tz = f"{tz_s[:3]}:{tz_s[3:]}"
+            return datetime.fromisoformat(
+                f"{year:04d}-{mon:02d}-{day:02d}T{hh:02d}:{mm:02d}:{ss:02d}{iso_tz}"
+            ).astimezone(UTC)
+        except ValueError:
+            return None
 
     # 2. RFC 3164 without year: Jan  1 00:00:00
     m_3164 = re.match(r"^([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})$", s)
@@ -160,7 +163,10 @@ def _parse_any_log_ts(raw_ts: str, default_year: int, tz: ZoneInfo) -> datetime 
         mon = _MONTHS.get(m_3164.group(1), 1)
         day = int(m_3164.group(2))
         hh, mm, ss = int(m_3164.group(3)), int(m_3164.group(4)), int(m_3164.group(5))
-        return datetime(default_year, mon, day, hh, mm, ss, tzinfo=tz).astimezone(UTC)
+        try:
+            return datetime(default_year, mon, day, hh, mm, ss, tzinfo=tz).astimezone(UTC)
+        except ValueError:
+            return None
 
     # 3. ISO 8601 / log4j: 2026-01-01 00:00:00,000 or 2025-12-31T16:00:00.000000000Z
     m_iso = re.match(
@@ -173,14 +179,17 @@ def _parse_any_log_ts(raw_ts: str, default_year: int, tz: ZoneInfo) -> datetime 
         frac = m_iso.group(7) or ""
         us = int(frac[:6].ljust(6, "0")) if frac else 0
         tz_part = m_iso.group(8)
-        if tz_part is None:
-            return datetime(year, mon, day, hh, mm, ss, us, tzinfo=tz).astimezone(UTC)
-        if tz_part == "Z":
-            return datetime(year, mon, day, hh, mm, ss, us, tzinfo=UTC)
-        tz_norm = tz_part if ":" in tz_part else f"{tz_part[:3]}:{tz_part[3:]}"
-        return datetime.fromisoformat(
-            f"{year:04d}-{mon:02d}-{day:02d}T{hh:02d}:{mm:02d}:{ss:02d}.{us:06d}{tz_norm}"
-        ).astimezone(UTC)
+        try:
+            if tz_part is None:
+                return datetime(year, mon, day, hh, mm, ss, us, tzinfo=tz).astimezone(UTC)
+            if tz_part == "Z":
+                return datetime(year, mon, day, hh, mm, ss, us, tzinfo=UTC)
+            tz_norm = tz_part if ":" in tz_part else f"{tz_part[:3]}:{tz_part[3:]}"
+            return datetime.fromisoformat(
+                f"{year:04d}-{mon:02d}-{day:02d}T{hh:02d}:{mm:02d}:{ss:02d}.{us:06d}{tz_norm}"
+            ).astimezone(UTC)
+        except ValueError:
+            return None
 
     return None
 
@@ -221,7 +230,7 @@ def _detect_log_format(sample_entries: list[str]) -> str:
         if ratio > best_ratio:
             best_ratio = ratio
             best_fmt = name
-    return best_fmt if best_ratio >= 0.80 else best_fmt
+    return best_fmt
 
 
 def _build_drain3_miner() -> TemplateMiner:

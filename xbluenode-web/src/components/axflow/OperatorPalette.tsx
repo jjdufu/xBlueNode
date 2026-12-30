@@ -299,15 +299,12 @@ export function OperatorPalette({
       <div className="flex-1 min-h-0 overflow-y-auto p-1.5 pb-3 space-y-0.5">
         {filtered.map((spec) => {
           const title = resolveOperatorTitle(spec, isZh);
-          const desc = resolveOperatorDesc(spec, isZh);
           const isScience = (SCIENCE_FLOW_OPERATORS as readonly string[]).includes(
             spec.kind
           );
-          const tip = desc ? `${title} (${spec.kind})\n${desc}` : `${title} (${spec.kind})`;
           return (
             <div
               key={spec.kind}
-              title={tip}
               draggable={canEdit}
               onDragStart={(e) => {
                 if (!canEdit) return;
@@ -354,7 +351,6 @@ export function OperatorPalette({
                   type="button"
                   data-testid={`palette-add-${spec.kind}`}
                   onClick={() => onAddOperator(spec)}
-                  title={tx(`添加 ${title}`, `Add ${title}`)}
                   aria-label={tx(`添加 ${title}`, `Add ${title}`)}
                   className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-xblue hover:bg-xblue-soft-hover transition-colors cursor-pointer"
                 >

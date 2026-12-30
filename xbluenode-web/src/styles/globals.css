@@ -220,8 +220,8 @@ input[type="checkbox"]::before {
 }
 
 input[type="checkbox"]:checked {
-  background-color: var(--xblue);
-  border-color: var(--xblue);
+  background-color: var(--primary);
+  border-color: var(--primary);
 }
 
 input[type="checkbox"]:checked::before {
@@ -229,8 +229,8 @@ input[type="checkbox"]:checked::before {
 }
 
 input[type="checkbox"]:indeterminate {
-  background-color: var(--xblue);
-  border-color: var(--xblue);
+  background-color: var(--primary);
+  border-color: var(--primary);
 }
 
 input[type="checkbox"]:indeterminate::before {
@@ -243,6 +243,10 @@ input[type="checkbox"]:indeterminate::before {
 input[type="checkbox"]:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+input[type="range"] {
+  accent-color: var(--primary);
 }
 
 /* Theme-aware date/time picker indicators */
@@ -359,4 +363,15 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
 
 .axflow-running-edge {
   animation: axflow-dash-flow 0.75s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

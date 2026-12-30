@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Network } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { useTheme } from "@/lib/theme";
+import { getChartSurfaceTokens } from "@/lib/chartTheme";
 import type { AxqlGraphNode, AxqlGraphPayload } from "@/lib/api/analytics";
 import {
   Graph,
@@ -81,9 +82,9 @@ export function AxqlGraphSurface({
           endArrow: true,
           labelText: lk.link_type,
           labelFontSize: 9.5,
-          labelFill: isDark ? "#a1a1aa" : "#64748b",
+          labelFill: getChartSurfaceTokens(isDark).subtext,
           labelBackground: true,
-          labelBackgroundFill: isDark ? "#18181b" : "#ffffff",
+          labelBackgroundFill: getChartSurfaceTokens(isDark).tooltipBg,
           labelBackgroundOpacity: 0.9,
           labelBackgroundRadius: 3,
           labelPadding: [1, 4],

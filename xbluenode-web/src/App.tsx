@@ -11,6 +11,7 @@ import {
   KeyRound,
   Languages,
   LogOut,
+  Menu,
   Moon,
   Search,
   ShieldOff,
@@ -43,12 +44,15 @@ import { validateLocalPassword } from "@/components/axguard/logic";
 import { CommandPalette } from "@/components/ui/CommandPalette";
 import { FloatingAiCopilot } from "@/components/ui/FloatingAiCopilot";
 import {
+  AlertBanner,
   AutoThemeIcon,
   Button,
+  Drawer,
   IconButton,
   Modal,
   PasswordInput,
   Popover,
+  Tooltip,
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { toggleFloatingCopilot, useCopilotBridge } from "@/lib/copilotBridge";
@@ -67,16 +71,17 @@ import { LoginPage } from "@/pages/LoginPage";
 function HeaderAiCopilotButton({ tx }: { tx: (zh: string, en: string) => string }) {
   const bridge = useCopilotBridge();
   return (
-    <IconButton
-      active={bridge.open}
-      data-testid="floating-ai-trigger"
-      onClick={toggleFloatingCopilot}
-      aria-label={tx("打开 AI 助手", "Open AI Copilot")}
-      aria-expanded={bridge.open}
-      title={tx("AI 助手（全局上下文对话）", "AI Copilot (Context-aware)")}
-    >
-      <Sparkles className="h-4 w-4 shrink-0" />
-    </IconButton>
+    <Tooltip content={tx("AI 助手（全局上下文对话）", "AI Copilot (Context-aware)")} side="bottom">
+      <IconButton
+        active={bridge.open}
+        data-testid="floating-ai-trigger"
+        onClick={toggleFloatingCopilot}
+        aria-label={tx("打开 AI 助手", "Open AI Copilot")}
+        aria-expanded={bridge.open}
+      >
+        <Sparkles className="h-4 w-4 shrink-0" />
+      </IconButton>
+    </Tooltip>
   );
 }
 
@@ -180,6 +185,7 @@ function ShellLayout() {
   }, [location.pathname]);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Password change modal state
   const [pwdModalOpen, setPwdModalOpen] = useState(false);
@@ -219,7 +225,8 @@ function ShellLayout() {
 
   useEffect(() => {
     setAccountMenuOpen(false);
-  }, [location.pathname]);
+    setMobileNavOpen(false);
+  }, [location.pathname, location.search]);
 
   if (!token && !bootRefreshDone) {
     return (
@@ -347,20 +354,24 @@ function ShellLayout() {
         ? tx("暗色", "Dark")
         : tx("亮色", "Light");
 
-  const renderSidebarLink = (item: SidebarNavItemSpec) => {
+  const renderSidebarLink = (
+    item: SidebarNavItemSpec,
+    options?: { readonly collapsed?: boolean; readonly onNavigate?: () => void }
+  ) => {
     const Icon = item.icon;
     const active = item.isActive(location.pathname, searchParams);
     const label = isZh ? item.zh : item.en;
-    return (
+    const isCollapsed = options?.collapsed ?? sidebarCollapsed;
+    const linkEl = (
       <NavLink
         key={item.key}
         to={item.to}
         aria-label={label}
-        title={label}
-        data-testid={item.testId}
+        data-testid={options?.onNavigate ? `mobile-${item.testId}` : item.testId}
+        onClick={options?.onNavigate}
         className={cn(
           "group relative w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer",
-          sidebarCollapsed && "justify-center px-0 py-1.5",
+          isCollapsed && "justify-center px-0 py-1.5",
           active
             ? "bg-background text-xblue font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.07),0_0_0_1px_var(--border-subtle)] dark:bg-card before:absolute before:left-1 before:top-2 before:bottom-2 before:w-[2.5px] before:rounded-full before:bg-primary"
             : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg active:bg-active-bg active:scale-[0.98]"
@@ -374,9 +385,18 @@ function ShellLayout() {
               : "text-muted-foreground group-hover:text-xblue group-hover:scale-108"
           )}
         />
-        {!sidebarCollapsed && <span className="truncate">{label}</span>}
+        {!isCollapsed && <span className="truncate">{label}</span>}
       </NavLink>
     );
+
+    if (isCollapsed) {
+      return (
+        <Tooltip key={item.key} content={label} side="right" className="w-full">
+          {linkEl}
+        </Tooltip>
+      );
+    }
+    return linkEl;
   };
 
   return (
@@ -386,11 +406,11 @@ function ShellLayout() {
         isFullBleed ? "h-screen overflow-hidden" : "min-h-screen"
       )}
     >
-      {/* Full-Height Ambient Sidebar (Scheme A Inset Frame: Zero border-r, Zero crosshair) */}
+      {/* Full-Height Ambient Sidebar (Desktop >=768px; <768px switches to Mobile Drawer) */}
       <aside
         data-testid="app-sidebar"
         className={cn(
-          "sticky top-0 h-screen bg-app-frame flex flex-col justify-between shrink-0 transition-all overflow-y-auto",
+          "hidden md:flex sticky top-0 h-screen bg-app-frame flex-col justify-between shrink-0 transition-all overflow-y-auto",
           sidebarCollapsed ? "w-15 px-2 py-2.5" : "w-52 px-2.5 py-2.5"
         )}
       >
@@ -415,28 +435,32 @@ function ShellLayout() {
               )}
             </div>
 
-            <IconButton
-              size="sm"
-              data-testid="sidebar-collapse-btn"
-              onClick={toggleSidebarCollapsed}
-              className="text-muted-foreground/80 hover:text-foreground"
-              aria-label={
+            <Tooltip
+              content={
                 sidebarCollapsed
                   ? tx("展开导航栏 (⌘B)", "Expand sidebar (⌘B)")
                   : tx("收起导航栏 (⌘B)", "Collapse sidebar (⌘B)")
               }
-              title={
-                sidebarCollapsed
-                  ? tx("展开导航栏 (⌘B)", "Expand sidebar (⌘B)")
-                  : tx("收起导航栏 (⌘B)", "Collapse sidebar (⌘B)")
-              }
+              side={sidebarCollapsed ? "right" : "bottom"}
             >
-              {sidebarCollapsed ? (
-                <ChevronsRight className="h-4 w-4" />
-              ) : (
-                <ChevronsLeft className="h-4 w-4" />
-              )}
-            </IconButton>
+              <IconButton
+                size="sm"
+                data-testid="sidebar-collapse-btn"
+                onClick={toggleSidebarCollapsed}
+                className="text-muted-foreground/80 hover:text-foreground"
+                aria-label={
+                  sidebarCollapsed
+                    ? tx("展开导航栏 (⌘B)", "Expand sidebar (⌘B)")
+                    : tx("收起导航栏 (⌘B)", "Collapse sidebar (⌘B)")
+                }
+              >
+                {sidebarCollapsed ? (
+                  <ChevronsRight className="h-4 w-4" />
+                ) : (
+                  <ChevronsLeft className="h-4 w-4" />
+                )}
+              </IconButton>
+            </Tooltip>
           </div>
 
           <nav
@@ -464,7 +488,6 @@ function ShellLayout() {
         <div className="mt-3 pt-2">
           {/* Subtle borderless version anchor at sidebar bottom */}
           <div
-            title={`xBlueNode v${__APP_VERSION__}`}
             className={cn(
               "text-[11px] text-muted-foreground/60 select-none",
               sidebarCollapsed
@@ -473,9 +496,11 @@ function ShellLayout() {
             )}
           >
             {sidebarCollapsed ? (
-              <span className="text-[10px] font-mono-tech tracking-tight">
-                v{__APP_VERSION__.split(".").slice(0, 2).join(".")}
-              </span>
+              <Tooltip content={`xBlueNode v${__APP_VERSION__}`} side="right">
+                <span className="text-[10px] font-mono-tech tracking-tight">
+                  v{__APP_VERSION__.split(".").slice(0, 2).join(".")}
+                </span>
+              </Tooltip>
             ) : (
               <>
                 <span>xBlueNode</span>
@@ -485,6 +510,52 @@ function ShellLayout() {
           </div>
         </div>
       </aside>
+
+      {/* Mobile Navigation Drawer (<768px) */}
+      <Drawer
+        open={mobileNavOpen}
+        onClose={() => setMobileNavOpen(false)}
+        side="left"
+        widthClass="max-w-[260px]"
+        testId="mobile-nav-drawer"
+        closeTestId="mobile-nav-close-btn"
+        title={
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-foreground text-[11px] font-bold tracking-tight shrink-0">
+              xB
+            </span>
+            <span className="text-sm font-semibold tracking-tight text-foreground">
+              xBlueNode
+            </span>
+          </div>
+        }
+      >
+        <nav
+          data-testid="mobile-domain-nav"
+          aria-label={tx("主导航", "Primary navigation")}
+          className="space-y-3"
+        >
+          {visibleSidebarGroups.map((grp) => (
+            <div key={grp.key} className="space-y-0.5">
+              <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground/85 tracking-wide select-none">
+                {isZh ? grp.zh : grp.en}
+              </div>
+              <div className="space-y-0.5">
+                {grp.items.map((item) =>
+                  renderSidebarLink(item, {
+                    collapsed: false,
+                    onNavigate: () => setMobileNavOpen(false),
+                  })
+                )}
+              </div>
+            </div>
+          ))}
+          <div className="pt-3 border-t border-border-subtle px-2.5 flex items-center justify-between text-[11px] text-muted-foreground/60 select-none">
+            <span>xBlueNode</span>
+            <span className="font-mono-tech">v{__APP_VERSION__}</span>
+          </div>
+        </nav>
+      </Drawer>
 
       {/* Right-Hand Floating Rounded Inset Workspace Sheet */}
       <div
@@ -498,9 +569,19 @@ function ShellLayout() {
         {/* Borderless Top Header: Centered Soft-Pill Search + Right Borderless Action Icons */}
         <header
           data-testid="app-top-header"
-          className="sticky top-0 z-30 h-11 bg-background/92 backdrop-blur-md md:rounded-t-xl flex items-center justify-between gap-2 px-3.5 md:px-5 shrink-0"
+          className="sticky top-0 z-30 h-11 bg-background/92 backdrop-blur-md md:rounded-t-xl flex items-center justify-between gap-2 px-2.5 sm:px-3.5 md:px-5 shrink-0"
         >
           <span className="sr-only">xBlueNode</span>
+
+          <IconButton
+            data-testid="mobile-nav-trigger"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label={tx("打开导航菜单", "Open navigation menu")}
+            aria-expanded={mobileNavOpen}
+            className="md:hidden shrink-0"
+          >
+            <Menu className="h-4 w-4 shrink-0" />
+          </IconButton>
 
           <div className="hidden lg:block w-28 shrink-0" aria-hidden="true" />
 
@@ -511,7 +592,7 @@ function ShellLayout() {
               data-testid="global-cmdk-trigger"
               onClick={() => setCmdkOpen(true)}
               aria-label={tx("打开命令面板", "Open command palette")}
-              className="inline-flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-border-subtle bg-control-bg px-3 text-xs text-muted-foreground hover:text-foreground hover:bg-control-hover hover:border-border-hover active:scale-[0.99] transition-all duration-150 cursor-pointer"
+              className="inline-flex h-8 w-full max-w-md items-center justify-between gap-1.5 sm:gap-2 rounded-lg border border-border-subtle bg-control-bg px-2.5 sm:px-3 text-xs text-muted-foreground hover:text-foreground hover:bg-control-hover hover:border-border-hover active:scale-[0.99] transition-all duration-150 cursor-pointer min-w-0"
             >
               <span className="inline-flex items-center gap-2 min-w-0">
                 <Search className="h-3.5 w-3.5 text-xblue shrink-0" />
@@ -529,32 +610,34 @@ function ShellLayout() {
           </div>
 
           {/* Top-Right: Unified Borderless Toolbar (AI Copilot + Language + Auto-A Theme + User Menu) */}
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
             <HeaderAiCopilotButton tx={tx} />
 
-            <IconButton
-              data-testid="locale-toggle-btn"
-              onClick={toggleLocale}
-              aria-label={tx("语言", "Language")}
-              title={tx("English", "中文")}
-            >
-              <Languages className="h-4 w-4 shrink-0" />
-            </IconButton>
+            <Tooltip content={tx("English", "中文")} side="bottom">
+              <IconButton
+                data-testid="locale-toggle-btn"
+                onClick={toggleLocale}
+                aria-label={tx("语言", "Language")}
+              >
+                <Languages className="h-4 w-4 shrink-0" />
+              </IconButton>
+            </Tooltip>
 
-            <IconButton
-              data-testid="theme-toggle-btn"
-              onClick={toggleTheme}
-              aria-label={themeTooltip}
-              title={themeTooltip}
-            >
-              {preference === "auto" ? (
-                <AutoThemeIcon className="h-4 w-4 shrink-0" />
-              ) : preference === "dark" ? (
-                <Moon className="h-4 w-4 shrink-0" />
-              ) : (
-                <Sun className="h-4 w-4 shrink-0" />
-              )}
-            </IconButton>
+            <Tooltip content={themeTooltip} side="bottom">
+              <IconButton
+                data-testid="theme-toggle-btn"
+                onClick={toggleTheme}
+                aria-label={themeTooltip}
+              >
+                {preference === "auto" ? (
+                  <AutoThemeIcon className="h-4 w-4 shrink-0" />
+                ) : preference === "dark" ? (
+                  <Moon className="h-4 w-4 shrink-0" />
+                ) : (
+                  <Sun className="h-4 w-4 shrink-0" />
+                )}
+              </IconButton>
+            </Tooltip>
 
             {/* Borderless User Menu Pill (100% unified hover physics with IconButtons) */}
             <Popover
@@ -717,12 +800,7 @@ function ShellLayout() {
             </div>
 
             {pwdError && (
-              <div
-                role="alert"
-                className="rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400"
-              >
-                {pwdError}
-              </div>
+              <AlertBanner variant="error">{pwdError}</AlertBanner>
             )}
 
             <div className="flex justify-end gap-2 pt-1">

@@ -546,7 +546,8 @@ export function RuleEditor({
                               type="button"
                               variant="ghost"
                               size="sm"
-                              className="text-red-600 dark:text-red-400"
+                              aria-label={tx("删除告警规则", "Delete rule")}
+                              className="text-[var(--status-err-fg)]"
                               data-testid={`delete-rule-btn-${rule.id}`}
                               onClick={() => {
                                 void onDeleteRule(rule.id);

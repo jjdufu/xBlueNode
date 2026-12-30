@@ -451,6 +451,7 @@ export function EndpointList({
                           type="button"
                           variant="ghost"
                           size="sm"
+                          aria-label={tx("复制调用示例", "Copy cURL")}
                           onClick={() => void copyCurl(ep)}
                         >
                           {copiedId === ep.id ? (
@@ -467,8 +468,8 @@ export function EndpointList({
                               size="sm"
                               disabled={busyId === ep.id}
                               onClick={() => setConfirmDeleteEp(ep)}
-                              className="text-red-600 dark:text-red-400 hover:bg-red-500/10"
-                              title={tx("删除端点", "Delete endpoint")}
+                              className="text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
+                              aria-label={tx("删除端点", "Delete endpoint")}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>

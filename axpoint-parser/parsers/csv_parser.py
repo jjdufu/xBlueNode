@@ -241,13 +241,34 @@ class CsvParser:
         ctx.staging_dir.mkdir(parents=True, exist_ok=True)
         out_pq = ctx.staging_dir / f"{table_name}.parquet"
 
+        def _q_duck(ident: str) -> str:
+            return '"' + ident.replace('"', '""') + '"'
+
+        succeeded = False
         con = duckdb.connect()
         try:
             src_q = "'" + str(src_path).replace("'", "''") + "'"
             dst_q = "'" + str(out_pq).replace("'", "''") + "'"
             delim_opt = ", delim='\\t'" if source_format == "tsv" else ""
+            desc_rows = con.execute(
+                f"DESCRIBE SELECT * FROM read_csv({src_q}, header=true{delim_opt}, "
+                "ignore_errors=true)"
+            ).fetchall()
+            raw_cols = [str(r[0]) for r in desc_rows]
+            comments: list[str] = []
+            if raw_cols:
+                norm_cols, comments, renamed = normalize_column_names(raw_cols)
+                for orig, new in renamed:
+                    ctx.add_warning("COLUMN_RENAMED", f"column {orig!r} normalized to {new!r}")
+                select_proj = ", ".join(
+                    f"{_q_duck(raw_c)} AS {_q_duck(norm_c)}"
+                    for raw_c, norm_c in zip(raw_cols, norm_cols, strict=True)
+                )
+            else:
+                select_proj = "*"
+
             con.execute(
-                f"COPY (SELECT * FROM read_csv({src_q}, header=true{delim_opt}, "
+                f"COPY (SELECT {select_proj} FROM read_csv({src_q}, header=true{delim_opt}, "
                 f"ignore_errors=true, store_rejects=true)) "
                 f"TO {dst_q} (FORMAT PARQUET, COMPRESSION ZSTD)"
             )
@@ -256,18 +277,26 @@ class CsvParser:
                 ctx.add_warning(
                     "ROW_MALFORMED", f"rejected {int(rej_row[0])} malformed CSV rows"
                 )
-        finally:
             con.close()
 
-        sample_df = pl.read_parquet(out_pq, n_rows=100_000)
-        total_rows = int(pl.scan_parquet(out_pq).select(pl.len()).collect().item())
-        profiles = profile_polars_df(sample_df, timezone_str=ctx.timezone)
-        preview_rows = [sample_df.columns, *[list(r) for r in sample_df.head(20).iter_rows()]]
-        md_preview = render_markdown_table(preview_rows, max_rows=20)
-        rel_path = f"tenants/{ctx.tenant_id}/staging/{ctx.parse_id}/{table_name}.parquet"
-
-        if not ctx.write_staging and out_pq.exists():
-            out_pq.unlink(missing_ok=True)
+            sample_df = pl.read_parquet(out_pq, n_rows=100_000)
+            total_rows = int(pl.scan_parquet(out_pq).select(pl.len()).collect().item())
+            profiles = profile_polars_df(sample_df, timezone_str=ctx.timezone)
+            if comments:
+                for idx, prof in enumerate(profiles):
+                    if idx < len(comments) and comments[idx]:
+                        prof.source_comment = comments[idx]
+            preview_rows = [sample_df.columns, *[list(r) for r in sample_df.head(20).iter_rows()]]
+            md_preview = render_markdown_table(preview_rows, max_rows=20)
+            rel_path = f"tenants/{ctx.tenant_id}/staging/{ctx.parse_id}/{table_name}.parquet"
+            succeeded = True
+        finally:
+            try:
+                con.close()
+            except Exception:
+                pass
+            if (not succeeded or not ctx.write_staging) and out_pq.exists():
+                out_pq.unlink(missing_ok=True)
 
         extracted = ExtractedTable(
             table_name=table_name,

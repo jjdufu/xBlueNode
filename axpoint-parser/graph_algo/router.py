@@ -10,23 +10,9 @@ from graph_algo.igraph_runner import run_igraph_algo
 from graph_algo.raphtory_runner import run_raphtory_algo
 from graph_algo.sbm_runner import run_nested_sbm
 from schemas import SidecarGraphScienceRequest, SidecarGraphScienceResponse
-from security import SidecarError, validate_tenant_id
+from security import SidecarError, verify_tenant_header
 
 router = APIRouter(prefix="/graph/science", tags=["graph_algo"])
-
-
-def _verify_tenant(request: Request, body_tenant: str) -> str:
-    raw_hdr = request.headers.get("x-axpoint-tenant", "").strip()
-    clean_body = validate_tenant_id(body_tenant)
-    if raw_hdr:
-        hdr_tenant = validate_tenant_id(raw_hdr)
-        if hdr_tenant != clean_body:
-            raise SidecarError(
-                403,
-                "PERMISSION_DENIED",
-                "x-axpoint-tenant header does not match request tenant_id",
-            )
-    return clean_body
 
 
 def _dispatch_graph_science(req: SidecarGraphScienceRequest) -> SidecarGraphScienceResponse:
@@ -58,7 +44,7 @@ async def post_graph_science_run(
     request: Request, req: SidecarGraphScienceRequest
 ) -> SidecarGraphScienceResponse:
     """Execute igraph/leidenalg, Raphtory, HyperNetX, or Nested SBM graph science algorithms."""
-    _verify_tenant(request, req.tenant_id)
+    verify_tenant_header(request, req.tenant_id)
     if req.timeout_sec < 1 or req.timeout_sec > 120:
         raise SidecarError(400, "INVALID_ARGUMENT", "timeout_sec must be between 1 and 120")
 

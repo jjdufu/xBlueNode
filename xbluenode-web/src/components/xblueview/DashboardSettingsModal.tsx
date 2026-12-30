@@ -442,8 +442,7 @@ export function DashboardSettingsModal({
                                       e.target.checked
                                     )
                                   }
-                                  className="accent-[#2563eb]"
-                                />
+                                                                  />
                                 <span className="truncate">
                                   {w.title ||
                                     getWidgetKindLabel(w.widget_kind, isZh)}

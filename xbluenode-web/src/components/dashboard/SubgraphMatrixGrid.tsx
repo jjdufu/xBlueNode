@@ -91,10 +91,10 @@ export function SubgraphMatrixGrid({ subgraphs }: SubgraphMatrixGridProps) {
                 key={sg.slug}
                 data-testid={`subgraph-card-${sg.slug}`}
                 className={cn(
-                  "rounded-lg border p-3 flex flex-col justify-between gap-2.5 transition-colors",
+                  "rounded-lg p-3 flex flex-col justify-between gap-2.5 transition-colors",
                   sg.is_dev_sandbox
-                    ? "border-border bg-muted/40"
-                    : "border-border-subtle bg-muted/50 hover:bg-muted/80 hover:border-border"
+                    ? "bg-muted/35"
+                    : "bg-muted/45 hover:bg-muted/75"
                 )}
               >
                 <div className="space-y-2">

@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "@/i18n";
 import type { AnalyticsCatalogResponse } from "@/lib/api/analytics";
-import { Badge, Input } from "@/components/ui/primitives";
+import { Badge, IconButton, Input, Tooltip } from "@/components/ui/primitives";
 
 export interface SchemaTreeProps {
   catalog: AnalyticsCatalogResponse;
@@ -126,17 +126,17 @@ export function SchemaTree({
           <span>{tx("对象目录", "Schema Explorer")}</span>
         </div>
         {onRefresh && (
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={loading}
-            title={tx("刷新", "Refresh")}
-            aria-label={tx("刷新", "Refresh")}
-            className="rounded-md p-1 text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer disabled:opacity-40"
-            data-testid="schema-tree-refresh-btn"
-          >
-            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-          </button>
+          <Tooltip content={tx("刷新", "Refresh")} side="bottom">
+            <IconButton
+              size="xs"
+              onClick={onRefresh}
+              disabled={loading}
+              aria-label={tx("刷新", "Refresh")}
+              data-testid="schema-tree-refresh-btn"
+            >
+              <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+            </IconButton>
+          </Tooltip>
         )}
       </div>
 
@@ -178,7 +178,6 @@ export function SchemaTree({
                 return (
                   <div
                     key={ds.id}
-                    title={ds.name}
                     className={`rounded-md ${
                       isSelectedPivot ? "bg-xblue-soft/35" : ""
                     }`}
@@ -187,7 +186,6 @@ export function SchemaTree({
                     <div className="flex items-start justify-between gap-1.5 rounded-md px-2 py-1.5 hover:bg-hover-bg transition-colors">
                       <button
                         type="button"
-                        title={ds.name}
                         onClick={() => toggleExpand(key, idx === 0)}
                         className="flex min-w-0 flex-1 items-start gap-1 text-left cursor-pointer"
                       >
@@ -197,17 +195,11 @@ export function SchemaTree({
                           <ChevronRight className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
                         )}
                         <div className="min-w-0 flex-1">
-                          <div
-                            className="font-mono-tech text-[11px] font-medium text-foreground truncate leading-snug"
-                            title={ds.name}
-                          >
+                          <div className="font-mono-tech text-[11px] font-medium text-foreground truncate leading-snug">
                             {formatSmartTableName(ds.name)}
                           </div>
                           {ds.display_name && ds.display_name !== ds.name && (
-                            <div
-                              className="truncate text-[10px] text-muted-foreground"
-                              title={ds.display_name}
-                            >
+                            <div className="truncate text-[10px] text-muted-foreground">
                               {ds.display_name}
                             </div>
                           )}
@@ -215,30 +207,33 @@ export function SchemaTree({
                       </button>
 
                       <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
-                        <span className="font-mono-tech text-[10px] text-muted-foreground">
+                        <span className="font-mono-tech tabular-nums text-[10px] text-muted-foreground mr-0.5">
                           {fmtNum(ds.row_count, 0)}
                         </span>
                         {onInsertIdentifier && (
-                          <button
-                            type="button"
-                            onClick={() => onInsertIdentifier(ds.name)}
-                            title={tx(`插入 ${ds.name}`, `Insert ${ds.name}`)}
-                            data-testid={`schema-insert-${ds.name}`}
-                            className="rounded-md px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
-                          >
-                            <Plus className="h-3 w-3" />
-                          </button>
+                          <Tooltip content={tx(`插入 ${ds.name}`, `Insert ${ds.name}`)} side="top">
+                            <IconButton
+                              size="xs"
+                              onClick={() => onInsertIdentifier(ds.name)}
+                              aria-label={tx(`插入 ${ds.name}`, `Insert ${ds.name}`)}
+                              data-testid={`schema-insert-${ds.name}`}
+                            >
+                              <Plus className="h-3 w-3" />
+                            </IconButton>
+                          </Tooltip>
                         )}
                         {onSelectForPivot && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectForPivot(ds.name)}
-                            title={tx(`透视 ${ds.name}`, `Pivot ${ds.name}`)}
-                            data-testid={`schema-pivot-${ds.name}`}
-                            className="rounded-md px-1 py-0.5 text-[10px] text-xblue hover:bg-xblue-soft cursor-pointer"
-                          >
-                            <TableProperties className="h-3 w-3" />
-                          </button>
+                          <Tooltip content={tx(`透视 ${ds.name}`, `Pivot ${ds.name}`)} side="top">
+                            <IconButton
+                              size="xs"
+                              onClick={() => onSelectForPivot(ds.name)}
+                              aria-label={tx(`透视 ${ds.name}`, `Pivot ${ds.name}`)}
+                              data-testid={`schema-pivot-${ds.name}`}
+                              className="text-xblue hover:bg-xblue-soft"
+                            >
+                              <TableProperties className="h-3 w-3" />
+                            </IconButton>
+                          </Tooltip>
                         )}
                       </div>
                     </div>
@@ -249,7 +244,6 @@ export function SchemaTree({
                           <button
                             key={col.column_name}
                             type="button"
-                            title={`${ds.name}.${col.column_name}`}
                             onClick={() =>
                               onInsertIdentifier?.(col.column_name)
                             }
@@ -317,14 +311,12 @@ export function SchemaTree({
                 return (
                   <div
                     key={view.name}
-                    title={view.name}
                     className="rounded-md"
                     data-testid={`schema-view-${view.name}`}
                   >
                     <div className="flex items-center justify-between gap-1 rounded-md px-2 py-1.5 hover:bg-hover-bg transition-colors">
                       <button
                         type="button"
-                        title={view.name}
                         onClick={() => toggleExpand(key, false)}
                         className="flex min-w-0 flex-1 items-center gap-1 text-left cursor-pointer"
                       >
@@ -340,24 +332,27 @@ export function SchemaTree({
 
                       <div className="flex shrink-0 items-center gap-0.5">
                         {onInsertIdentifier && (
-                          <button
-                            type="button"
-                            onClick={() => onInsertIdentifier(view.name)}
-                            title={tx(`插入 ${view.name}`, `Insert ${view.name}`)}
-                            className="rounded-md px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
-                          >
-                            <Plus className="h-3 w-3" />
-                          </button>
+                          <Tooltip content={tx(`插入 ${view.name}`, `Insert ${view.name}`)} side="top">
+                            <IconButton
+                              size="xs"
+                              onClick={() => onInsertIdentifier(view.name)}
+                              aria-label={tx(`插入 ${view.name}`, `Insert ${view.name}`)}
+                            >
+                              <Plus className="h-3 w-3" />
+                            </IconButton>
+                          </Tooltip>
                         )}
                         {onSelectForPivot && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectForPivot(view.name)}
-                            title={tx(`透视 ${view.name}`, `Pivot ${view.name}`)}
-                            className="rounded-md px-1 py-0.5 text-[10px] text-xblue hover:bg-xblue-soft cursor-pointer"
-                          >
-                            <TableProperties className="h-3 w-3" />
-                          </button>
+                          <Tooltip content={tx(`透视 ${view.name}`, `Pivot ${view.name}`)} side="top">
+                            <IconButton
+                              size="xs"
+                              onClick={() => onSelectForPivot(view.name)}
+                              aria-label={tx(`透视 ${view.name}`, `Pivot ${view.name}`)}
+                              className="text-xblue hover:bg-xblue-soft"
+                            >
+                              <TableProperties className="h-3 w-3" />
+                            </IconButton>
+                          </Tooltip>
                         )}
                       </div>
                     </div>
@@ -373,7 +368,6 @@ export function SchemaTree({
                           <button
                             key={col.name}
                             type="button"
-                            title={`${view.name}.${col.name}`}
                             onClick={() => onInsertIdentifier?.(col.name)}
                             className="flex w-full items-center justify-between gap-1 rounded-md px-1.5 py-1 text-left hover:bg-hover-bg cursor-pointer"
                           >

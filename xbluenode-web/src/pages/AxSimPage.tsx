@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
   Activity,
@@ -174,6 +174,18 @@ export function AxSimPage() {
   );
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const sandboxesReqIdRef = useRef(0);
+  const detailsReqIdRef = useRef(0);
+  const detailsAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      detailsAbortRef.current?.abort();
+    };
+  }, []);
   const [trackedDecisions, setTrackedDecisions] = useState<
     TrackedSimDecision[]
   >([]);
@@ -270,69 +282,120 @@ export function AxSimPage() {
   };
 
   const loadSandboxes = useCallback(async () => {
+    const reqId = ++sandboxesReqIdRef.current;
     try {
       const raw = await axsimApi.listSandboxes();
+      if (!mountedRef.current || reqId !== sandboxesReqIdRef.current) return;
       const list = Array.isArray(raw) ? raw.map(normalizeSandbox) : [];
       setSandboxes(list);
       setSelectedSandboxId((prev) => {
         if (prev && list.some((s) => s.id === prev)) return prev;
         return list[0]?.id ?? "";
       });
-    } catch {
-      // Ignore offline/initial failure
+    } catch (err) {
+      if (!mountedRef.current || reqId !== sandboxesReqIdRef.current) return;
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tx("加载推演沙盘失败", "Failed to load sandboxes")
+      );
     }
-  }, []);
+  }, [tx]);
 
-  const loadSandboxDetails = useCallback(async (sandboxId: string) => {
-    if (!sandboxId) {
-      setGraphNodes([]);
-      setGraphLinks([]);
-      setOverlayHash("");
-      setScenarios([]);
-      setSelectedScenarioId("");
-      return;
-    }
+  const loadSandboxDetails = useCallback(
+    async (sandboxId: string) => {
+      detailsAbortRef.current?.abort();
+      const controller = new AbortController();
+      detailsAbortRef.current = controller;
+      const reqId = ++detailsReqIdRef.current;
 
-    setGraphLoading(true);
-    try {
-      const [graphRes, scenariosRes] = await Promise.all([
-        axsimApi.getSandboxGraph(sandboxId).catch(() => null),
-        axsimApi.listScenarios(sandboxId).catch(() => []),
-      ]);
+      if (!sandboxId) {
+        setGraphNodes([]);
+        setGraphLinks([]);
+        setOverlayHash("");
+        setScenarios([]);
+        setSelectedScenarioId("");
+        setGraphLoading(false);
+        return;
+      }
 
-      const safeNodes = Array.isArray(graphRes?.nodes) ? graphRes.nodes : [];
-      const safeLinks = Array.isArray(graphRes?.links) ? graphRes.links : [];
-      const safeHash =
-        typeof graphRes?.overlay_hash === "string"
-          ? graphRes.overlay_hash
-          : "";
-      setGraphNodes(safeNodes);
-      setGraphLinks(safeLinks);
-      setOverlayHash(safeHash);
-
-      const safeScenarios = Array.isArray(scenariosRes) ? scenariosRes : [];
-      setScenarios((prev) => {
-        const byId = new Map<string, ScenarioRecord>();
-        for (const s of prev) {
-          if (s.sandbox_id === sandboxId) {
-            byId.set(s.id, s);
-          }
+      setGraphLoading(true);
+      try {
+        const [graphRes, scenariosRes] = await Promise.allSettled([
+          axsimApi.getSandboxGraph(sandboxId),
+          axsimApi.listScenarios(sandboxId),
+        ]);
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          reqId !== detailsReqIdRef.current
+        ) {
+          return;
         }
-        for (const s of safeScenarios) {
-          if (!byId.has(s.id)) {
-            byId.set(s.id, s);
-          }
+
+        if (graphRes.status === "fulfilled") {
+          const safeNodes = Array.isArray(graphRes.value?.nodes)
+            ? graphRes.value.nodes
+            : [];
+          const safeLinks = Array.isArray(graphRes.value?.links)
+            ? graphRes.value.links
+            : [];
+          const safeHash =
+            typeof graphRes.value?.overlay_hash === "string"
+              ? graphRes.value.overlay_hash
+              : "";
+          setGraphNodes(safeNodes);
+          setGraphLinks(safeLinks);
+          setOverlayHash(safeHash);
+        } else {
+          setErrorMsg(
+            graphRes.reason instanceof Error
+              ? graphRes.reason.message
+              : tx("加载沙盘图谱失败", "Failed to load sandbox graph")
+          );
         }
-        return Array.from(byId.values());
-      });
-      setSelectedScenarioId((prev) => {
-        if (prev) return prev;
-        return safeScenarios[0]?.id ?? "";
-      });
-    } finally {
-      setGraphLoading(false);
-    }
-  }, []);
+
+        if (scenariosRes.status === "fulfilled") {
+          const safeScenarios = Array.isArray(scenariosRes.value)
+            ? scenariosRes.value
+            : [];
+          setScenarios((prev) => {
+            const byId = new Map<string, ScenarioRecord>();
+            for (const s of prev) {
+              if (s.sandbox_id === sandboxId) {
+                byId.set(s.id, s);
+              }
+            }
+            for (const s of safeScenarios) {
+              if (!byId.has(s.id)) {
+                byId.set(s.id, s);
+              }
+            }
+            return Array.from(byId.values());
+          });
+          setSelectedScenarioId((prev) => {
+            if (prev) return prev;
+            return safeScenarios[0]?.id ?? "";
+          });
+        } else {
+          setErrorMsg(
+            scenariosRes.reason instanceof Error
+              ? scenariosRes.reason.message
+              : tx("加载推演方案失败", "Failed to load scenarios")
+          );
+        }
+      } finally {
+        if (
+          mountedRef.current &&
+          !controller.signal.aborted &&
+          reqId === detailsReqIdRef.current
+        ) {
+          setGraphLoading(false);
+        }
+      }
+    },
+    [tx]
+  );
 
   useEffect(() => {
     void loadSandboxes();
@@ -359,27 +422,42 @@ export function AxSimPage() {
     [scenarios, selectedScenarioId]
   );
 
+  const activeScenarioId = activeScenario?.id ?? "";
+  const activeScenarioStatus = activeScenario?.status ?? "";
+
   // Poll running scenario until terminal state
   useEffect(() => {
     if (
-      !activeScenario ||
-      (activeScenario.status !== "PENDING" &&
-        activeScenario.status !== "RUNNING")
+      !activeScenarioId ||
+      (activeScenarioStatus !== "PENDING" && activeScenarioStatus !== "RUNNING")
     ) {
       return;
     }
     let cancelled = false;
+    let consecutiveErrors = 0;
+    const MAX_POLL_ERRORS = 5;
     const timer = window.setInterval(() => {
       void (async () => {
         try {
-          const latest = await axsimApi.getScenario(activeScenario.id);
+          const latest = await axsimApi.getScenario(activeScenarioId);
+          consecutiveErrors = 0;
           if (!cancelled && latest && latest.id) {
             setScenarios((prev) =>
               prev.map((s) => (s.id === latest.id ? latest : s))
             );
           }
-        } catch {
-          // keep polling
+        } catch (err) {
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= MAX_POLL_ERRORS) {
+            window.clearInterval(timer);
+            if (!cancelled) {
+              setErrorMsg(
+                err instanceof Error
+                  ? err.message
+                  : tx("推演状态轮询失败", "Scenario polling failed")
+              );
+            }
+          }
         }
       })();
     }, 1200);
@@ -387,7 +465,7 @@ export function AxSimPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeScenario]);
+  }, [activeScenarioId, activeScenarioStatus, tx]);
 
   const staleCount = useMemo(
     () => scenarios.filter((s) => s.is_stale).length,
@@ -683,7 +761,7 @@ export function AxSimPage() {
           <Select
             value={selectedSandboxId}
             onChange={(e) => setSelectedSandboxId(e.target.value)}
-            className="min-w-[220px] font-medium"
+            className="w-full sm:w-auto sm:min-w-[220px] max-w-full font-medium"
             data-testid="sandbox-selector"
           >
             {sandboxes.length === 0 && (
@@ -751,8 +829,24 @@ export function AxSimPage() {
       )}
 
       {errorMsg && (
-        <Card className="p-3 border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300">
-          {errorMsg}
+        <Card className="p-3 border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+          <span>{errorMsg}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setErrorMsg(null);
+                void loadSandboxes();
+                if (selectedSandboxId) {
+                  void loadSandboxDetails(selectedSandboxId);
+                }
+              }}
+            >
+              {tx("重试", "Retry")}
+            </Button>
+          </div>
         </Card>
       )}
 

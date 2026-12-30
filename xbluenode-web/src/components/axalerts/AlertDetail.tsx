@@ -155,7 +155,7 @@ function MetricTrendSparkline({
         {numericPoints.length > 1 && (
           <polyline
             fill="none"
-            stroke="#2563eb"
+            stroke="var(--xblue)"
             strokeWidth="2"
             points={polylinePoints}
           />
@@ -167,7 +167,7 @@ function MetricTrendSparkline({
               cx={toX(lastIdx)}
               cy={toY(lastPoint.value)}
               r="4"
-              fill="#2563eb"
+              fill="var(--xblue)"
             />
             <text
               x={Math.min(width - padX, toX(lastIdx) + 6)}

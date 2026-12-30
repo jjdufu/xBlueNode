@@ -4,6 +4,7 @@ import io
 import json
 import socket
 import struct
+import tempfile
 import threading
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -874,7 +875,7 @@ def test_streaming_s3_hdfs_trino_and_redis_chunked_readers(
     assert all(rb.num_rows <= 25 for rb in pq_batches)
     assert "_source_file" in pq_batches[0].schema.names
 
-    # S3Connector streaming read via fake s3fs (verifying _download_to_temp is never called)
+    # S3Connector streaming read via fake s3fs (verifying no temp files are created)
     class _FakeS3Fs:
         def find(self, _root: str, detail: bool = True) -> dict[str, Any]:
             assert detail is True
@@ -889,11 +890,17 @@ def test_streaming_s3_hdfs_trino_and_redis_chunked_readers(
             return io.BytesIO(pq_bytes)
 
     s3_conn = S3Connector(config={"bucket": "ax-bucket"}, secrets={})
+    assert not hasattr(s3_conn, "_download_to_temp")
     monkeypatch.setattr(s3_conn, "_get_fs", lambda: _FakeS3Fs())
     monkeypatch.setattr(
-        s3_conn,
-        "_download_to_temp",
-        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("temp download forbidden")),
+        tempfile,
+        "NamedTemporaryFile",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("temp file creation forbidden")),
+    )
+    monkeypatch.setattr(
+        tempfile,
+        "mkstemp",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("temp file creation forbidden")),
     )
     s3_batches = list(
         s3_conn.read({"glob": "lake/*.parquet"}, "SNAPSHOT", None, None, batch_rows=40)

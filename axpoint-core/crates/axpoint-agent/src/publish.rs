@@ -116,6 +116,20 @@ struct CacheKey {
     target_version: Option<i32>,
     body_canonical: String,
     user_id: Uuid,
+    roles: Vec<String>,
+    permissions: Vec<String>,
+}
+
+fn canonical_principal_scope(principal: &AuthPrincipal) -> (Vec<String>, Vec<String>) {
+    let mut roles = principal.roles.clone();
+    roles.sort();
+    roles.dedup();
+    let permissions = principal
+        .permissions
+        .iter()
+        .map(|p| String::from(p.as_str()))
+        .collect();
+    (roles, permissions)
 }
 
 #[derive(Clone)]
@@ -677,11 +691,14 @@ where
         let start = Instant::now();
         let cacheable = is_endpoint_cacheable(endpoint, body, event_tx.is_some());
         let cache_key = if cacheable {
+            let (roles, permissions) = canonical_principal_scope(principal);
             let key = CacheKey {
                 endpoint_id: endpoint.id,
                 target_version: endpoint.target_version,
                 body_canonical: canonical_json_string(body),
                 user_id: principal.user_id,
+                roles,
+                permissions,
             };
             if let Some(hit) = self.response_cache.get(&key).await {
                 metrics::counter!(
@@ -1630,5 +1647,69 @@ mod tests {
             })
         ));
         Ok(())
+    }
+
+    #[test]
+    fn cache_key_differs_when_principal_roles_or_permissions_change() {
+        use std::collections::BTreeSet;
+
+        use axpoint_domain::enums::{Permission, TokenKind, TokenProfile};
+        use axpoint_security::AuthPrincipal;
+
+        use super::{CacheKey, canonical_principal_scope};
+
+        let make = |roles: Vec<&str>, perms: &[Permission]| -> AuthPrincipal {
+            AuthPrincipal {
+                user_id: Uuid::from_u128(7),
+                tenant_id: String::from("default"),
+                username: String::from("alice"),
+                dept_id: String::from("ops"),
+                roles: roles.into_iter().map(String::from).collect(),
+                permissions: perms.iter().copied().collect::<BTreeSet<_>>(),
+                token_kind: TokenKind::Access,
+                token_profile: TokenProfile::General,
+                web_base_url: None,
+            }
+        };
+
+        let p1 = make(vec!["ANALYST", "VIEWER"], &[Permission::DataRead]);
+        let p2 = make(vec!["VIEWER", "ANALYST"], &[Permission::DataRead]);
+        let p3 = make(
+            vec!["ADMIN"],
+            &[Permission::DataRead, Permission::StudioPublish],
+        );
+
+        let ep = Uuid::from_u128(99);
+        let (r1, perms1) = canonical_principal_scope(&p1);
+        let (r2, perms2) = canonical_principal_scope(&p2);
+        let (r3, perms3) = canonical_principal_scope(&p3);
+
+        let k1 = CacheKey {
+            endpoint_id: ep,
+            target_version: Some(1),
+            body_canonical: String::from("{}"),
+            user_id: p1.user_id,
+            roles: r1,
+            permissions: perms1,
+        };
+        let k2 = CacheKey {
+            endpoint_id: ep,
+            target_version: Some(1),
+            body_canonical: String::from("{}"),
+            user_id: p2.user_id,
+            roles: r2,
+            permissions: perms2,
+        };
+        let k3 = CacheKey {
+            endpoint_id: ep,
+            target_version: Some(1),
+            body_canonical: String::from("{}"),
+            user_id: p3.user_id,
+            roles: r3,
+            permissions: perms3,
+        };
+
+        assert_eq!(k1, k2);
+        assert_ne!(k1, k3);
     }
 }

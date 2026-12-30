@@ -127,9 +127,9 @@ export function KpiWidget({ widget, data, onItemClick }: KpiWidgetProps) {
   const thresholds = parseThresholds(widget.options);
   const accentColor =
     thresholds.length > 0
-      ? resolveThresholdColor(numVal, thresholds, "#2563eb")
+      ? resolveThresholdColor(numVal, thresholds, "var(--xblue)")
       : undefined;
-  const sparkColor = accentColor ?? "#2563eb";
+  const sparkColor = accentColor ?? "var(--xblue)";
 
   const sparkline = useMemo<SparklineGeometry | null>(() => {
     if (!data || data.rows.length < 2) return null;
@@ -188,7 +188,16 @@ export function KpiWidget({ widget, data, onItemClick }: KpiWidgetProps) {
 
   return (
     <div
-      className={`h-full flex flex-col justify-center px-2 py-1 ${
+      role={clickable ? "button" : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      onKeyDown={(e) => {
+        if ((e.key === "Enter" || e.key === " ") && clickable && onItemClick) {
+          e.preventDefault();
+          const field = data?.columns[0]?.name ?? valueField;
+          onItemClick(field, rawValue);
+        }
+      }}
+      className={`h-full flex flex-col justify-center px-2 py-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 ${
         clickable ? "cursor-pointer hover:opacity-90" : ""
       }`}
       data-testid={`widget-kpi-${widget.id}`}
@@ -233,7 +242,7 @@ export function KpiWidget({ widget, data, onItemClick }: KpiWidgetProps) {
               cx={sparkline.minPoint.x}
               cy={sparkline.minPoint.y}
               r={2.4}
-              fill="#94a3b8"
+              fill="var(--muted-foreground)"
               data-testid="kpi-sparkline-min"
             />
             <circle

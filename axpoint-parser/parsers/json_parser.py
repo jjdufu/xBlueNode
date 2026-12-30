@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import io
 import tempfile
 from collections import deque
 from collections.abc import Iterable, Sequence
@@ -10,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
-import ijson
 import orjson
 import polars as pl
 import pyarrow as pa
@@ -903,17 +901,6 @@ class JsonParser:
             ctx.add_warning("ROW_MALFORMED", f"skipped {malformed} malformed JSONL lines")
         if not records and malformed > 0:
             raise SidecarError(422, "PARSE_MALFORMED", "no valid JSONL records found")
-        return records, "record_path=$[*]"
-
-    def _read_large_ijson(self, data: bytes) -> tuple[list[dict[str, Any]], str]:
-        records: list[dict[str, Any]] = []
-        try:
-            for item in ijson.items(io.BytesIO(data), "item"):
-                records.append(item if isinstance(item, dict) else {"value": item})
-        except Exception as exc:
-            raise SidecarError(
-                422, "PARSE_MALFORMED", f"streaming JSON parse error: {exc}"
-            ) from exc
         return records, "record_path=$[*]"
 
 

@@ -384,6 +384,7 @@ class PulsarConnector(BaseConnector):
         check_outbound_host(
             parsed.hostname, parsed.port or 6650, allow_private_network=allow_private_network
         )
+        self._pending_acks: list[tuple[Any, Any, list[Any]]] = []
 
     def _create_client(self) -> Any:
         import pulsar
@@ -405,10 +406,15 @@ class PulsarConnector(BaseConnector):
             return False, str(exc)
 
     def preview(self, ref: dict[str, Any], limit: int) -> pa.Table:
-        batches = list(self.read(ref, "APPEND", None, None, batch_rows=min(max(limit, 1), 100)))
-        if not batches:
-            return pa.table({})
-        return pa.Table.from_batches([b.batch for b in batches])
+        try:
+            batches = list(
+                self.read(ref, "APPEND", None, None, batch_rows=min(max(limit, 1), 100))
+            )
+            if not batches:
+                return pa.table({})
+            return pa.Table.from_batches([b.batch for b in batches])
+        finally:
+            self.close()
 
     def read(
         self,
@@ -426,6 +432,8 @@ class PulsarConnector(BaseConnector):
             raise SidecarError(400, "INVALID_ARGUMENT", "Pulsar ref missing 'topic'")
 
         cli = self._create_client()
+        consumer: Any = None
+        handed_off = False
         try:
             sub = str(self.config.get("subscription") or f"axhub-{self.tenant_id}")
             consumer = cli.subscribe(
@@ -434,6 +442,7 @@ class PulsarConnector(BaseConnector):
                 initial_position=pulsar.InitialPosition.Earliest,
             )
             records: list[dict[str, Any]] = []
+            pending_msgs: list[Any] = []
             max_msgs = min(int(self.config.get("max_messages_per_run") or 50_000), batch_rows)
             max_wait_s = max(float(self.config.get("max_wait_s") or 5.0), 0.1)
             deadline = time.monotonic() + max_wait_s
@@ -454,16 +463,47 @@ class PulsarConnector(BaseConnector):
                     else datetime.now(UTC)
                 )
                 records.append(parse_stream_payload(msg.data(), f"pulsar:{mid}", ts_dt))
-                consumer.acknowledge(msg)
+                pending_msgs.append(msg)
                 last_id_str = mid
-            consumer.close()
             if not records:
                 return
             new_off = dict(stream_offsets or {})
             if last_id_str:
                 new_off["0"] = last_id_str
             tbl = records_to_arrow_table(records)
+            self._pending_acks.append((cli, consumer, pending_msgs))
+            handed_off = True
             for rb in tbl.to_batches(max_chunksize=max(batch_rows, 1)):
                 yield ReadBatch(batch=rb, offsets=new_off)
         finally:
-            cli.close()
+            if not handed_off:
+                if consumer is not None:
+                    try:
+                        consumer.close()
+                    except Exception:
+                        pass
+                try:
+                    cli.close()
+                except Exception:
+                    pass
+
+    def commit_offsets(self) -> None:
+        for _cli, consumer, msgs in self._pending_acks:
+            for msg in msgs:
+                consumer.acknowledge(msg)
+            msgs.clear()
+
+    def close(self) -> None:
+        pending = list(self._pending_acks)
+        self._pending_acks.clear()
+        for cli, consumer, _msgs in pending:
+            if consumer is not None:
+                try:
+                    consumer.close()
+                except Exception:
+                    pass
+            if cli is not None:
+                try:
+                    cli.close()
+                except Exception:
+                    pass

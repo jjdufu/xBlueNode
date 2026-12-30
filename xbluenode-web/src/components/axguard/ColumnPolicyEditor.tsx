@@ -661,7 +661,7 @@ export function ColumnPolicyEditor({
                                     col.name
                                   )
                                 }
-                                title={tx("恢复默认", "Reset to default")}
+                                aria-label={tx("恢复默认", "Reset to default")}
                               >
                                 <RotateCcw className="h-3 w-3" />
                               </Button>
@@ -780,8 +780,7 @@ export function ColumnPolicyEditor({
                                   : activeRoles.filter((x) => x !== r),
                               }))
                             }
-                            className="accent-[#2563eb]"
-                          />
+                                                      />
                           {tEnum(r)}
                         </label>
                       );
@@ -819,8 +818,7 @@ export function ColumnPolicyEditor({
                                     : activeDepts.filter((x) => x !== d.dept_id),
                                 }))
                               }
-                              className="accent-[#2563eb]"
-                            />
+                                                          />
                             {d.name}
                           </label>
                         );

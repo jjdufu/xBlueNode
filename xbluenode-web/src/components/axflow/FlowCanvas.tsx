@@ -62,6 +62,7 @@ import {
   IconButton,
   Input,
   Select,
+  Tooltip,
 } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 import {
@@ -878,26 +879,28 @@ export function FlowCanvas({
         <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto rounded-md border border-border bg-card/95 px-2 py-1.5 shadow-xs">
           {canEdit && (onUndo || onRedo) && (
             <div className="inline-flex items-center gap-0.5 border-r border-border pr-1.5">
-              <IconButton
-                size="sm"
-                data-testid="axflow-undo-btn"
-                disabled={!canUndo}
-                onClick={onUndo}
-                title={tx("撤销", "Undo")}
-                aria-label={tx("撤销", "Undo")}
-              >
-                <Undo2 className="h-3.5 w-3.5" />
-              </IconButton>
-              <IconButton
-                size="sm"
-                data-testid="axflow-redo-btn"
-                disabled={!canRedo}
-                onClick={onRedo}
-                title={tx("重做", "Redo")}
-                aria-label={tx("重做", "Redo")}
-              >
-                <Redo2 className="h-3.5 w-3.5" />
-              </IconButton>
+              <Tooltip content={tx("撤销", "Undo")} side="bottom">
+                <IconButton
+                  size="sm"
+                  data-testid="axflow-undo-btn"
+                  disabled={!canUndo}
+                  onClick={onUndo}
+                  aria-label={tx("撤销", "Undo")}
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </IconButton>
+              </Tooltip>
+              <Tooltip content={tx("重做", "Redo")} side="bottom">
+                <IconButton
+                  size="sm"
+                  data-testid="axflow-redo-btn"
+                  disabled={!canRedo}
+                  onClick={onRedo}
+                  aria-label={tx("重做", "Redo")}
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </IconButton>
+              </Tooltip>
             </div>
           )}
 
@@ -940,28 +943,32 @@ export function FlowCanvas({
             {edges.length}
           </div>
           {onToggleFullscreen && (
-            <IconButton
-              size="sm"
-              active={isFullscreen}
-              data-testid="axflow-fullscreen-btn"
-              onClick={onToggleFullscreen}
-              title={
+            <Tooltip
+              content={
                 isFullscreen
                   ? tx("退出沉浸全屏 (Esc)", "Exit Fullscreen (Esc)")
                   : tx("沉浸式全屏画布", "Fullscreen Canvas")
               }
-              aria-label={
-                isFullscreen
-                  ? tx("退出沉浸全屏", "Exit Fullscreen")
-                  : tx("沉浸式全屏画布", "Fullscreen Canvas")
-              }
+              side="bottom"
             >
-              {isFullscreen ? (
-                <Minimize2 className="h-3.5 w-3.5 text-xblue" />
-              ) : (
-                <Maximize2 className="h-3.5 w-3.5" />
-              )}
-            </IconButton>
+              <IconButton
+                size="sm"
+                active={isFullscreen}
+                data-testid="axflow-fullscreen-btn"
+                onClick={onToggleFullscreen}
+                aria-label={
+                  isFullscreen
+                    ? tx("退出沉浸全屏", "Exit Fullscreen")
+                    : tx("沉浸式全屏画布", "Fullscreen Canvas")
+                }
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5 text-xblue" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </IconButton>
+            </Tooltip>
           )}
         </div>
       </div>
@@ -1017,7 +1024,7 @@ export function FlowCanvas({
 
       {/* Quick Edge Creation Popover */}
       {quickConnectOpen && canEdit && (
-        <div className="absolute top-13 left-2.5 z-20 w-80 rounded-md border border-border bg-card p-3 shadow-md space-y-2 text-xs">
+        <div className="absolute top-13 left-2.5 right-2.5 sm:right-auto z-20 w-[min(20rem,calc(100%-1.25rem))] rounded-md border border-border bg-card p-3 shadow-md space-y-2 text-xs">
           <div className="font-semibold">
             {tx("新建依赖边", "New Dependency Edge")}
           </div>

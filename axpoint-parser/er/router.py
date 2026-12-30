@@ -7,23 +7,9 @@ from fastapi import APIRouter, Query, Request
 from er.specs import MAX_ER_TIMEOUT_SEC
 from er.splink_engine import run_probabilistic_er
 from schemas import SidecarErLinkRequest, SidecarErLinkResponse
-from security import SidecarError, validate_tenant_id
+from security import SidecarError, verify_tenant_header
 
 router = APIRouter(prefix="/er", tags=["er"])
-
-
-def _verify_tenant(request: Request, body_tenant: str) -> str:
-    raw_hdr = request.headers.get("x-axpoint-tenant", "").strip()
-    clean_body = validate_tenant_id(body_tenant)
-    if raw_hdr:
-        hdr_tenant = validate_tenant_id(raw_hdr)
-        if hdr_tenant != clean_body:
-            raise SidecarError(
-                403,
-                "PERMISSION_DENIED",
-                "x-axpoint-tenant header does not match request tenant_id",
-            )
-    return clean_body
 
 
 @router.post("/link", response_model=SidecarErLinkResponse)
@@ -33,7 +19,7 @@ async def post_er_link(
     timeout_sec: int = Query(default=60, ge=1, le=MAX_ER_TIMEOUT_SEC),
 ) -> SidecarErLinkResponse:
     """Execute Splink Fellegi-Sunter probabilistic entity resolution over DuckDB."""
-    _verify_tenant(request, req.tenant_id)
+    verify_tenant_header(request, req.tenant_id)
     allow_raw_pii = request.headers.get("x-axpoint-pii-raw", "").strip().lower() == "true"
 
     try:

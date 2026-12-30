@@ -1010,7 +1010,7 @@ where
                 draft_id,
                 &mut resp.sample_nodes,
             )
-            .await;
+            .await?;
         }
 
         self.emit_builder_mutate_audit(
@@ -1038,7 +1038,7 @@ where
         subgraph_slug: &str,
         draft_id: Option<Uuid>,
         nodes: &mut [BlueNode],
-    ) {
+    ) -> Result<(), AppError> {
         let doc_opt = if let Some(did) = draft_id {
             self.store
                 .get_draft(tenant_id, did)
@@ -1067,7 +1067,7 @@ where
             .await
             .ok()
             .map(|p| p.doc);
-        let tenant_key = self.mask_keys.tenant_key(tenant_id);
+        let tenant_key = self.resolve_tenant_mask_key(tenant_id)?;
 
         for node in nodes.iter_mut() {
             let mut masks = BTreeMap::new();
@@ -1102,6 +1102,7 @@ where
                 mask_json_properties(&mut node.properties, &masks, &tenant_key);
             }
         }
+        Ok(())
     }
 
     async fn tool_reset_dev_subgraph(

@@ -40,6 +40,7 @@ use axpoint_domain::studio::doc::{
 };
 use axpoint_domain::topology::BlueNode;
 use axpoint_domain::{AppError, FusedHit, RecallChannel};
+use axpoint_security::masking::MaskKeyRing;
 use axpoint_security::{AuditWriter, AuthPrincipal, CredentialKeyring};
 use chrono::Utc;
 use tokio::sync::Mutex;
@@ -595,6 +596,7 @@ impl HarnessStack {
                 publisher.clone(),
                 Some(audit_writer.clone()),
             )
+            .with_mask_keys(Arc::new(MaskKeyRing::dev_default()))
             .with_builder_ports(
                 Some(dashboard_port),
                 Some(sandbox_port),
@@ -1166,6 +1168,24 @@ impl AgentRepository for MockStep09Store {
             return Ok(None);
         };
         conv.status = status;
+        conv.updated_at = Utc::now();
+        Ok(Some(conv.clone()))
+    }
+
+    async fn claim_waiting_approval_conversation(
+        &self,
+        tenant_id: &str,
+        conversation_id: Uuid,
+    ) -> Result<Option<ConversationRecord>, AppError> {
+        let mut guard = self.inner.lock().await;
+        let Some(conv) = guard.conversations.iter_mut().find(|c| {
+            c.tenant_id == tenant_id
+                && c.id == conversation_id
+                && c.status == ConversationStatus::WaitingApproval
+        }) else {
+            return Ok(None);
+        };
+        conv.status = ConversationStatus::Active;
         conv.updated_at = Utc::now();
         Ok(Some(conv.clone()))
     }

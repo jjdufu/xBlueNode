@@ -21,7 +21,7 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { getAccessToken } from "@/lib/api/auth";
+import { getAccessToken, subscribeAuthChange } from "@/lib/api/auth";
 import { analyticsApi, type MetricDef } from "@/lib/api/analytics";
 import { listAgents, type AgentRecord } from "@/lib/api/axagent";
 import { axhubApi, type Dataset } from "@/lib/api/axhub";
@@ -341,10 +341,20 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const { isZh, toggleLocale, tx } = useI18n();
   const { toggleTheme } = useTheme();
   const [query, setQuery] = useState("");
+  const [authEpoch, setAuthEpoch] = useState(0);
   const [liveAssets, setLiveAssets] = useState<LiveAssetSnapshot | null>(
     () => cachedAssets
   );
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const prevOpenRef = useRef(false);
+
+  useEffect(() => {
+    return subscribeAuthChange(() => {
+      cachedAssets = null;
+      setLiveAssets(null);
+      setAuthEpoch((prev) => prev + 1);
+    });
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -361,11 +371,19 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   }, [open, onOpenChange]);
 
   useEffect(() => {
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
     if (!open) return;
-    setQuery("");
-    requestAnimationFrame(() => inputRef.current?.focus());
+    if (justOpened) {
+      setQuery("");
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
 
-    if (!getAccessToken()) return;
+    if (!getAccessToken()) {
+      cachedAssets = null;
+      setLiveAssets(null);
+      return;
+    }
     if (cachedAssets && Date.now() - cachedAssets.fetchedAt < CACHE_TTL_MS) {
       setLiveAssets(cachedAssets);
       return;
@@ -443,7 +461,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, authEpoch]);
 
   const domainModelEntries = useMemo<readonly PaletteEntry[]>(() => {
     if (!liveAssets) return [];

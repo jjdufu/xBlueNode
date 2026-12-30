@@ -303,19 +303,29 @@ export function UploadDropzone({
     }
   };
 
-  useEffect(() => {
-    const activeIds = uploads
-      .filter((u) => u.status === "PENDING" || u.status === "PARSED")
-      .map((u) => u.id);
+  const onCommittedRef = useRef(onCommitted);
+  onCommittedRef.current = onCommitted;
 
-    if (activeIds.length === 0) {
+  const activePollKey = uploads
+    .filter((u) => u.status === "PENDING" || u.status === "PARSED")
+    .map((u) => u.id)
+    .sort()
+    .join(",");
+
+  useEffect(() => {
+    if (!activePollKey) {
       return;
     }
 
+    const activeIds = activePollKey.split(",");
     let cancelled = false;
+    let consecutiveErrors = 0;
+    const MAX_POLL_ERRORS = 5;
+
     const timer = window.setInterval(() => {
       void (async () => {
         let newlyCommitted = false;
+        let lastErr: unknown = null;
         const updatedMap = new Map<string, UploadRecord>();
 
         for (const id of activeIds) {
@@ -325,19 +335,33 @@ export function UploadDropzone({
             if (latest.status === "COMMITTED") {
               newlyCommitted = true;
             }
-          } catch {
-            // Keep polling until terminal state
+          } catch (err) {
+            lastErr = err;
           }
         }
 
-        if (cancelled || updatedMap.size === 0) return;
+        if (cancelled) return;
 
+        if (updatedMap.size === 0) {
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= MAX_POLL_ERRORS) {
+            window.clearInterval(timer);
+            setErrorMsg(
+              lastErr instanceof Error
+                ? lastErr.message
+                : tx("上传状态轮询失败", "Upload status polling failed")
+            );
+          }
+          return;
+        }
+
+        consecutiveErrors = 0;
         setUploads((prev) =>
           prev.map((item) => updatedMap.get(item.id) ?? item)
         );
 
-        if (newlyCommitted && onCommitted) {
-          await onCommitted();
+        if (newlyCommitted && onCommittedRef.current) {
+          await onCommittedRef.current();
         }
       })();
     }, 1200);
@@ -346,7 +370,7 @@ export function UploadDropzone({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [uploads, onCommitted]);
+  }, [activePollKey, tx]);
 
   const refreshSingle = async (id: string) => {
     try {

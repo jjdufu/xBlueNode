@@ -42,28 +42,35 @@ fi
 PY_BIN="python3"
 [[ -x "$ROOT/axpoint-parser/.venv/bin/python" ]] && PY_BIN="$ROOT/axpoint-parser/.venv/bin/python"
 
-# Compute RFC 9106 Argon2id (v=19, m=19456, t=2, p=1) PHC hash via Python or openssl/argon2 fallback.
-PHC_HASH="$(
+# Compute RFC 9106 Argon2id (v=19, m=19456, t=2, p=1) PHC hash via argon2-cffi or Core API fallback on ImportError.
+PHC_HASH=""
+PY_RC=0
+if PHC_HASH="$(
   AXP_PW="$PASSWORD" "$PY_BIN" - <<'PY'
-import base64
-import hashlib
 import os
+import sys
 
-pw = os.environ["AXP_PW"].encode("utf-8")
-salt = os.urandom(16)
 try:
     from argon2.low_level import Type, hash_secret
-    raw = hash_secret(pw, salt, time_cost=2, memory_cost=19456, parallelism=1, hash_len=32, type=Type.ID)
-    print(raw.decode("ascii"))
-except Exception:
-    # Standard library hashlib.scrypt is not argon2id; check cryptography / passlib or raise clear error
-    import ctypes, ctypes.util
-    raise SystemExit("argon2-cffi or Core /api/axguard/users required; fallback via Core API")
-PY
-2>/dev/null || true
-)"
+except ImportError as exc:
+    print(f"create-admin: argon2-cffi unavailable ({exc})", file=sys.stderr)
+    raise SystemExit(3)
 
-if [[ -z "$PHC_HASH" && -n "${CORE_BASE_URL:-}" && -n "${AXPOINT_DEV_TOKEN:-}" ]]; then
+pw = os.environ["AXP_PW"].encode("utf-8")
+raw = hash_secret(pw, os.urandom(16), time_cost=2, memory_cost=19456, parallelism=1, hash_len=32, type=Type.ID)
+print(raw.decode("ascii"))
+PY
+)"; then
+  PY_RC=0
+else
+  PY_RC=$?
+fi
+
+if [[ "$PY_RC" -ne 0 && "$PY_RC" -ne 3 ]]; then
+  exit "$PY_RC"
+fi
+
+if [[ "$PY_RC" -eq 3 && -n "${CORE_BASE_URL:-}" && -n "${AXPOINT_DEV_TOKEN:-}" ]]; then
   PAYLOAD="$(jq -nc --arg u "$USERNAME" --arg p "$PASSWORD" '{
     username: $u,
     display_name: $u,

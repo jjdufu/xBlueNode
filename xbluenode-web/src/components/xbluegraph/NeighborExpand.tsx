@@ -8,6 +8,7 @@ import {
   type TraversalDirection,
 } from "@/lib/api/xblue";
 import {
+  AlertBanner,
   Badge,
   Button,
   Input,
@@ -218,9 +219,9 @@ export function NeighborExpand({
       </div>
 
       {errorMsg && (
-        <div className="rounded border border-foreground/30 bg-muted px-2.5 py-1.5">
+        <AlertBanner variant="error" className="px-2.5 py-1.5">
           {errorMsg}
-        </div>
+        </AlertBanner>
       )}
 
       {resultSummary && (

@@ -469,7 +469,10 @@ def _decode_mysql_cell(
         year = val >> 9
         if year == 0 or month == 0 or day == 0:
             return None, pos
-        return date(year, month, day), pos
+        try:
+            return date(year, month, day), pos
+        except ValueError:
+            return None, pos
     if ctype == MYSQL_TYPE_TIMESTAMP:
         sec = struct.unpack("<I", buf[pos : pos + 4])[0]
         pos += 4
@@ -491,16 +494,21 @@ def _decode_mysql_cell(
         month, day = divmod(rem, 100)
         hour, rem_t = divmod(t_part, 10_000)
         minute, second = divmod(rem_t, 100)
-        dt_val = datetime(
-            int(year),
-            int(month),
-            int(day),
-            int(hour),
-            int(minute),
-            int(second),
-            tzinfo=UTC,
-        )
-        return dt_val, pos
+        if year == 0 or month == 0 or day == 0:
+            return None, pos
+        try:
+            dt_val = datetime(
+                int(year),
+                int(month),
+                int(day),
+                int(hour),
+                int(minute),
+                int(second),
+                tzinfo=UTC,
+            )
+            return dt_val, pos
+        except ValueError:
+            return None, pos
     if ctype == MYSQL_TYPE_DATETIME2:
         packed = int.from_bytes(buf[pos : pos + 5], "big")
         pos += 5
@@ -516,7 +524,10 @@ def _decode_mysql_cell(
         second = val & 0x3F
         if year == 0 or month == 0 or day == 0:
             return None, pos
-        return datetime(year, month, day, hour, minute, second, usec, tzinfo=UTC), pos
+        try:
+            return datetime(year, month, day, hour, minute, second, usec, tzinfo=UTC), pos
+        except ValueError:
+            return None, pos
     if ctype == MYSQL_TYPE_TIME:
         val = int.from_bytes(buf[pos : pos + 3], "little", signed=True)
         pos += 3

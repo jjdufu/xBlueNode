@@ -188,7 +188,7 @@ function StudioRelationshipEdge({
               className={cn(
                 "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-mono-tech shadow-xs backdrop-blur-xs transition-colors cursor-pointer whitespace-nowrap",
                 selected
-                  ? "border-xblue bg-xblue text-white"
+                  ? "border-primary bg-primary text-primary-foreground"
                   : highlighted
                     ? "border-xblue bg-xblue-soft text-xblue font-semibold"
                     : spec.maturity === "PROPOSED"
@@ -1276,11 +1276,11 @@ function StudioCanvasInner({
         <>
           {/* Quick Create Node Popover */}
           {quickAddNodeOpen && canEdit && (
-            <div className="absolute top-14 left-2.5 z-20 w-80 rounded-md border border-border bg-card p-3 shadow-md space-y-2 text-xs">
+            <div className="absolute top-14 left-2.5 right-2.5 sm:right-auto z-20 w-[min(20rem,calc(100%-1.25rem))] rounded-md border border-border bg-card p-3 shadow-md space-y-2 text-xs">
               <div className="font-medium">
                 {tx("新建节点类型", "New Node Type")}
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 <Input
                   data-testid="quick-node-name-input"
                   placeholder="Factory"
@@ -1317,11 +1317,11 @@ function StudioCanvasInner({
 
           {/* Quick Create Edge Popover */}
           {quickAddEdgeOpen && canEdit && (
-            <div className="absolute top-14 left-2.5 z-20 w-96 rounded-md border border-border bg-card p-3 shadow-md space-y-2 text-xs">
+            <div className="absolute top-14 left-2.5 right-2.5 sm:right-auto z-20 w-[min(24rem,calc(100%-1.25rem))] rounded-md border border-border bg-card p-3 shadow-md space-y-2 text-xs">
               <div className="font-medium">
                 {tx("新建关系类型", "New Relation Type")}
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                 <Select
                   value={newEdgeSrc}
                   onChange={(e) => setNewEdgeSrc(e.target.value)}

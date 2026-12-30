@@ -451,6 +451,7 @@ export function ScienceOperatorConfigSection({
                 type="button"
                 variant="outline"
                 size="sm"
+                aria-label={tx("添加因果边", "Add DAG edge")}
                 className="h-7 px-2"
                 onClick={() => {
                   const s = newEdgeSrc.trim();

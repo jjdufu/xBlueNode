@@ -388,6 +388,10 @@ pub(super) async fn llm_egress_preview_handler(
         return Err(HttpError(AppError::NotFound("ROUTE_NOT_FOUND")));
     }
     principal.require(Permission::GuardAdmin)?;
-    let resp = axpoint_llm::router::preview_egress_filter(&req.text, &principal.tenant_id);
+    let resp = axpoint_llm::router::preview_egress_filter_with_key(
+        &req.text,
+        &principal.tenant_id,
+        &state.mask_keys,
+    );
     Ok(Json(resp))
 }

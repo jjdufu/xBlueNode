@@ -512,12 +512,59 @@ fn scan_string_literal_for_secret(file_path: &str, text: &str) -> Result<(), Pac
 ///
 /// # Errors
 /// Returns [`PackExportError::SecretLeakGuardTripped`] if any entry trips the secret scanner, or
-/// [`PackExportError::Domain`] (`404 SUBGRAPH_NOT_FOUND`, DB errors).
+/// [`PackExportError::Domain`] (`404 SUBGRAPH_NOT_FOUND`, DB errors, or invalid `AXPOINT_MASK_KEYS`).
 pub async fn export_subgraph_pack<S>(
     store: &S,
     tenant_id: &str,
     viewer_user_id: Uuid,
     req: &PackExportRequest,
+) -> Result<ExportedPackArchive, PackExportError>
+where
+    S: StudioRepository
+        + ConnectionRepository
+        + DatasetRepository
+        + AnalyticsRepository
+        + FlowRepository
+        + ViewRepository
+        + AgentRepository
+        + GraphStorePort
+        + Sync,
+{
+    export_subgraph_pack_inner(store, tenant_id, viewer_user_id, req, None).await
+}
+
+/// Same as [`export_subgraph_pack`] using an explicitly injected [`MaskKeyRing`].
+///
+/// # Errors
+/// Returns [`PackExportError::SecretLeakGuardTripped`] if any entry trips the secret scanner, or
+/// [`PackExportError::Domain`] (`404 SUBGRAPH_NOT_FOUND`, DB errors).
+pub async fn export_subgraph_pack_with_keys<S>(
+    store: &S,
+    tenant_id: &str,
+    viewer_user_id: Uuid,
+    req: &PackExportRequest,
+    mask_keys: &MaskKeyRing,
+) -> Result<ExportedPackArchive, PackExportError>
+where
+    S: StudioRepository
+        + ConnectionRepository
+        + DatasetRepository
+        + AnalyticsRepository
+        + FlowRepository
+        + ViewRepository
+        + AgentRepository
+        + GraphStorePort
+        + Sync,
+{
+    export_subgraph_pack_inner(store, tenant_id, viewer_user_id, req, Some(mask_keys)).await
+}
+
+async fn export_subgraph_pack_inner<S>(
+    store: &S,
+    tenant_id: &str,
+    viewer_user_id: Uuid,
+    req: &PackExportRequest,
+    mask_keys: Option<&MaskKeyRing>,
 ) -> Result<ExportedPackArchive, PackExportError>
 where
     S: StudioRepository
@@ -555,7 +602,8 @@ where
     if req.include_sample_rows {
         let max_rows = req.max_sample_rows.clamp(1, 5_000);
         let samples =
-            collect_masked_sample_nodes(store, tenant_id, slug, &schema_doc, max_rows).await?;
+            collect_masked_sample_nodes(store, tenant_id, slug, &schema_doc, max_rows, mask_keys)
+                .await?;
         raw_files.push((
             String::from("samples/nodes.json"),
             to_json(&samples, "samples/nodes.json")?,
@@ -871,10 +919,13 @@ async fn collect_masked_sample_nodes<S: GraphStorePort + ?Sized>(
     subgraph_slug: &str,
     schema_doc: &SchemaDoc,
     max_rows: u32,
+    mask_keys: Option<&MaskKeyRing>,
 ) -> Result<Vec<MaskedSampleNode>, AppError> {
-    let tenant_key = MaskKeyRing::from_env()
-        .unwrap_or_else(|_| MaskKeyRing::dev_default())
-        .tenant_key(tenant_id);
+    let tenant_key = if let Some(ring) = mask_keys {
+        ring.tenant_key(tenant_id)
+    } else {
+        MaskKeyRing::from_env()?.tenant_key(tenant_id)
+    };
     let page = store
         .list_nodes(
             tenant_id,

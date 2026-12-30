@@ -8,7 +8,6 @@ use axpoint_domain::enums::JobKind;
 use axpoint_domain::platform::{BoxFuture, JobHandler, LeasedJob, NewJob};
 use axpoint_domain::ports::{JobQueuePort as _, MetricStorePort as _};
 use chrono::Utc;
-use sqlx::Row as _;
 use tokio::time::MissedTickBehavior;
 
 const ROLLUP_POLL_INTERVAL: Duration = Duration::from_secs(60);
@@ -55,22 +54,12 @@ pub(crate) async fn run_rollup_scheduler(
 }
 
 async fn try_enqueue_periodic_rollups(store: &PgStore) -> Result<(), AppError> {
-    let mut conn = store
-        .pool()
-        .acquire()
-        .await
-        .map_err(|err| AppError::Database(format!("rollup scheduler acquire failed: {err}")))?;
-
-    let locked: bool = sqlx::query("SELECT pg_try_advisory_lock($1)")
-        .bind(ROLLUP_ADVISORY_LOCK_KEY)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|err| AppError::Database(format!("rollup advisory lock failed: {err}")))?
-        .get(0);
-
-    if !locked {
+    let Some(lock_guard) =
+        crate::workers::AdvisoryLockGuard::try_acquire_int(store.pool(), ROLLUP_ADVISORY_LOCK_KEY)
+            .await?
+    else {
         return Ok(());
-    }
+    };
 
     let minute_key = Utc::now().format("%Y-%m-%dT%H:%M").to_string();
     let tenants = store.list_rollup_tenants().await?;
@@ -85,11 +74,7 @@ async fn try_enqueue_periodic_rollups(store: &PgStore) -> Result<(), AppError> {
         }
     }
 
-    if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1)")
-        .bind(ROLLUP_ADVISORY_LOCK_KEY)
-        .execute(&mut *conn)
-        .await
-    {
+    if let Err(err) = lock_guard.unlock().await {
         tracing::warn!(error = %err, "rollup scheduler pg_advisory_unlock failed");
     }
 

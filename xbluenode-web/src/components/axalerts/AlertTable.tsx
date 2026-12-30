@@ -274,15 +274,15 @@ export function AlertTable({
         {/* Batch ACK Bar */}
         {canAck && openAlertIds.length > 0 && (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/40 px-3 py-2"
             data-testid="batch-ack-bar"
           >
             <span className="text-xs text-foreground">
               {tx("已选待确认告警", "Selected open alerts")}{" "}
-              <span className="font-mono-tech font-semibold text-xblue">
+              <span className="font-mono-tech tabular-nums font-semibold text-xblue">
                 {validSelectedIds.length}
               </span>{" "}
-              / {openAlertIds.length}
+              / <span className="font-mono-tech tabular-nums">{openAlertIds.length}</span>
             </span>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -380,9 +380,16 @@ export function AlertTable({
                   <tr
                     key={alert.id}
                     data-testid={`alert-row-${alert.id}`}
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectAlert(alert.id);
+                      }
+                    }}
                     onClick={() => onSelectAlert(alert.id)}
                     className={cn(
-                      "transition-colors cursor-pointer hover:bg-hover-bg",
+                      "transition-colors cursor-pointer hover:bg-hover-bg focus-visible:outline-none focus-visible:bg-hover-bg",
                       isSelectedRow && "bg-xblue-soft/50"
                     )}
                   >
@@ -404,7 +411,6 @@ export function AlertTable({
                     <td className="py-3 px-3 align-top whitespace-nowrap">
                       <div className="flex flex-col items-start gap-1.5">
                         <span
-                          title={tEnum(alert.severity)}
                           className={cn(
                             "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-mono-tech font-medium",
                             getSeverityBadgeClass(alert.severity)
@@ -415,7 +421,6 @@ export function AlertTable({
                         </span>
                         <span
                           data-testid={`alert-status-${alert.id}`}
-                          title={alert.status}
                           className={cn(
                             "inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-sans font-semibold",
                             getStatusBadgeClass(alert.status)
@@ -457,7 +462,7 @@ export function AlertTable({
                       </div>
                     </td>
 
-                    <td className="py-3 px-3 align-top font-mono-tech whitespace-nowrap">
+                    <td className="py-3 px-3 align-top font-mono-tech tabular-nums whitespace-nowrap">
                       <div className="text-foreground font-medium">
                         {alert.last_value !== null
                           ? fmtNum(alert.last_value, 4)
@@ -468,7 +473,7 @@ export function AlertTable({
                       </div>
                     </td>
 
-                    <td className="py-3 px-3 align-top font-mono-tech text-[11px] text-muted-foreground whitespace-nowrap">
+                    <td className="py-3 px-3 align-top font-mono-tech tabular-nums text-[11px] text-muted-foreground whitespace-nowrap">
                       <div>{fmtTime(alert.last_seen_at)}</div>
                       <div className="text-[10px] opacity-80 mt-0.5">
                         {tx("首见", "First")} {fmtTime(alert.first_seen_at, true)}

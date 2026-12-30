@@ -28,8 +28,9 @@ import {
   useCopilotBridge,
 } from "@/lib/copilotBridge";
 import { usePrincipal } from "@/lib/permissions";
+import { isImeComposing } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
-import { Badge, Button, IconButton, Select, Textarea } from "./primitives";
+import { AlertBanner, Badge, Button, IconButton, Select, Textarea } from "./primitives";
 import { StudioCopilotPanel } from "../xbluestudio/StudioCopilotPanel";
 
 const STORAGE_KEY = "axpoint.floating_ai.sessions.v1";
@@ -1061,7 +1062,7 @@ export function FloatingAiCopilot({
                       className={cn(
                         "rounded-lg px-3 py-2 space-y-1.5",
                         msg.role === "user"
-                          ? "bg-xblue text-white ml-8"
+                          ? "bg-primary text-primary-foreground ml-8"
                           : "bg-muted/45 border border-border mr-4"
                       )}
                     >
@@ -1114,9 +1115,9 @@ export function FloatingAiCopilot({
               </div>
 
               {errorMsg && (
-                <div className="shrink-0 rounded border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-600 dark:text-red-400">
+                <AlertBanner variant="error" className="shrink-0 px-2.5 py-1.5 text-[11px]">
                   {errorMsg}
-                </div>
+                </AlertBanner>
               )}
 
               {/* Input Footer */}
@@ -1129,6 +1130,7 @@ export function FloatingAiCopilot({
                   onChange={(e) => setInputText(e.target.value)}
                   onKeyDown={(e) => {
                     if (
+                      !isImeComposing(e) &&
                       e.key === "Enter" &&
                       (e.metaKey || e.ctrlKey || !e.shiftKey)
                     ) {

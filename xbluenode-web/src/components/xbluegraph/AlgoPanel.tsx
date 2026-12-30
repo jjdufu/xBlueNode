@@ -9,7 +9,7 @@ import {
   type TraversalDirection,
 } from "@/lib/api/xblue";
 import type { GraphAlgo } from "@/lib/api/enums";
-import { Badge, Button, Input, Select, Switch } from "@/components/ui/primitives";
+import { AlertBanner, Badge, Button, Input, Select, Switch } from "@/components/ui/primitives";
 
 const ALGO_OPTIONS: readonly {
   value: GraphAlgo;
@@ -539,9 +539,9 @@ export function AlgoPanel({
         )}
 
         {errorMsg && (
-          <div className="rounded border border-foreground/30 bg-muted px-2.5 py-1.5">
+          <AlertBanner variant="error" className="px-2.5 py-1.5">
             {errorMsg}
-          </div>
+          </AlertBanner>
         )}
 
         <Button

@@ -170,7 +170,7 @@ export function TemporalWindowSlider({
               }}
               aria-label={tx("起始时间", "Window Start")}
               data-testid="temporal-window-start-range"
-              className="w-20 sm:w-24 accent-[#2563eb] cursor-pointer"
+              className="w-20 sm:w-24 accent-primary cursor-pointer"
             />
             <span className="text-muted-foreground">–</span>
             <input
@@ -185,7 +185,7 @@ export function TemporalWindowSlider({
               }}
               aria-label={tx("截止时间", "Window End")}
               data-testid="temporal-window-end-range"
-              className="w-20 sm:w-24 accent-[#2563eb] cursor-pointer"
+              className="w-20 sm:w-24 accent-primary cursor-pointer"
             />
             <span className="font-mono-tech text-[11px] text-muted-foreground tabular-nums">
               {formatShortDate(windowEndMs)}

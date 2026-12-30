@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use axpoint_db::PgStore;
 use axpoint_domain::AppError;
-use sqlx::Row as _;
 use tokio::time::MissedTickBehavior;
 
 const PARTITION_MAINTENANCE_INTERVAL: Duration = Duration::from_hours(24);
@@ -32,31 +31,19 @@ pub(crate) async fn run_partition_worker(
 }
 
 async fn try_maintain_partitions(store: &PgStore) -> Result<(), AppError> {
-    let mut conn = store
-        .pool()
-        .acquire()
-        .await
-        .map_err(|err| AppError::Database(format!("partition worker acquire failed: {err}")))?;
-
-    let locked: bool = sqlx::query("SELECT pg_try_advisory_lock($1)")
-        .bind(PARTITION_ADVISORY_LOCK_KEY)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|err| AppError::Database(format!("partition advisory lock failed: {err}")))?
-        .get(0);
-
-    if !locked {
+    let Some(lock_guard) = crate::workers::AdvisoryLockGuard::try_acquire_int(
+        store.pool(),
+        PARTITION_ADVISORY_LOCK_KEY,
+    )
+    .await?
+    else {
         return Ok(());
-    }
+    };
 
     let ensure_res = store.ensure_metric_partitions(24, 3).await;
     let drop_res = store.drop_expired_metric_partitions().await;
 
-    if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1)")
-        .bind(PARTITION_ADVISORY_LOCK_KEY)
-        .execute(&mut *conn)
-        .await
-    {
+    if let Err(err) = lock_guard.unlock().await {
         tracing::warn!(error = %err, "partition worker pg_advisory_unlock failed");
     }
 

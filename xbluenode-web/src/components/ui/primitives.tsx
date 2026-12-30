@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -96,7 +96,7 @@ export function Button({
 
 export interface IconButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  size?: "sm" | "md";
+  size?: "xs" | "sm" | "md";
   active?: boolean;
 }
 
@@ -111,7 +111,11 @@ export function IconButton({
       type="button"
       className={cn(
         "inline-flex items-center justify-center rounded-lg transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:transition-transform [&_svg]:duration-150 hover:[&_svg]:scale-108 active:scale-[0.94] disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
-        size === "sm" ? "h-7 w-7" : "h-8 w-8",
+        size === "xs"
+          ? "h-6 w-6 rounded-md"
+          : size === "sm"
+            ? "h-7 w-7"
+            : "h-8 w-8",
         active
           ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover"
           : "text-foreground/78 hover:text-foreground hover:bg-hover-bg active:bg-active-bg",
@@ -119,6 +123,175 @@ export function IconButton({
       )}
       {...props}
     />
+  );
+}
+
+export type AlertBannerVariant = "error" | "warning" | "success" | "info";
+
+export interface AlertBannerProps extends React.HTMLAttributes<HTMLDivElement> {
+  variant?: AlertBannerVariant;
+  action?: React.ReactNode;
+}
+
+export function AlertBanner({
+  variant = "error",
+  action,
+  className,
+  children,
+  ...props
+}: AlertBannerProps) {
+  const isUrgent = variant === "error" || variant === "warning";
+  return (
+    <div
+      role={isUrgent ? "alert" : "status"}
+      className={cn(
+        "flex items-center justify-between gap-2.5 rounded-md border px-3 py-2 text-xs",
+        variant === "error" &&
+          "border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)]",
+        variant === "warning" &&
+          "border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)]",
+        variant === "success" &&
+          "border-[var(--status-ok-border)] bg-[var(--status-ok-bg)] text-[var(--status-ok-fg)]",
+        variant === "info" &&
+          "border-xblue/35 bg-xblue-soft text-foreground",
+        className
+      )}
+      {...props}
+    >
+      <div className="min-w-0 flex-1 break-words">{children}</div>
+      {action ? <div className="shrink-0">{action}</div> : null}
+    </div>
+  );
+}
+
+export interface TooltipProps {
+  content: React.ReactNode;
+  children: React.ReactNode;
+  side?: "top" | "bottom" | "left" | "right";
+  delayMs?: number;
+  disabled?: boolean;
+  className?: string;
+}
+
+export function Tooltip({
+  content,
+  children,
+  side = "top",
+  delayMs = 380,
+  disabled = false,
+  className,
+}: TooltipProps) {
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const tipId = useId();
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const updatePosition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el || typeof window === "undefined") return;
+    const rect = el.getBoundingClientRect();
+    const gap = 6;
+    let top = rect.top - gap;
+    let left = rect.left + rect.width / 2;
+    if (side === "bottom") {
+      top = rect.bottom + gap;
+    } else if (side === "left") {
+      top = rect.top + rect.height / 2;
+      left = rect.left - gap;
+    } else if (side === "right") {
+      top = rect.top + rect.height / 2;
+      left = rect.right + gap;
+    }
+    const clampedLeft = Math.max(12, Math.min(window.innerWidth - 12, left));
+    const clampedTop = Math.max(12, Math.min(window.innerHeight - 12, top));
+    setCoords({ top: clampedTop, left: clampedLeft });
+  }, [side]);
+
+  const scheduleOpen = useCallback(
+    (immediate = false) => {
+      if (disabled || !content) return;
+      clearTimer();
+      if (immediate) {
+        updatePosition();
+        setOpen(true);
+        return;
+      }
+      timerRef.current = window.setTimeout(() => {
+        updatePosition();
+        setOpen(true);
+      }, delayMs);
+    },
+    [clearTimer, content, delayMs, disabled, updatePosition]
+  );
+
+  const close = useCallback(() => {
+    clearTimer();
+    setOpen(false);
+  }, [clearTimer]);
+
+  useEffect(() => clearTimer, [clearTimer]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") close();
+    };
+    const onScrollOrResize = () => close();
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [open, close]);
+
+  const transformClass =
+    side === "bottom"
+      ? "-translate-x-1/2"
+      : side === "left"
+        ? "-translate-x-full -translate-y-1/2"
+        : side === "right"
+          ? "-translate-y-1/2"
+          : "-translate-x-1/2 -translate-y-full";
+
+  return (
+    <span
+      ref={triggerRef}
+      className={cn("inline-flex", className)}
+      aria-describedby={open ? tipId : undefined}
+      onMouseEnter={() => scheduleOpen(false)}
+      onMouseLeave={close}
+      onFocus={() => scheduleOpen(true)}
+      onBlur={close}
+    >
+      {children}
+      {open && coords && typeof document !== "undefined"
+        ? createPortal(
+            <span
+              id={tipId}
+              role="tooltip"
+              style={{ top: coords.top, left: coords.left }}
+              className={cn(
+                "pointer-events-none fixed z-[80] max-w-[260px] rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-lg whitespace-normal break-words",
+                transformClass
+              )}
+            >
+              {content}
+            </span>,
+            document.body
+          )
+        : null}
+    </span>
   );
 }
 
@@ -328,11 +501,6 @@ export function PasswordInput({
         tabIndex={-1}
         onClick={() => setVisible((v) => !v)}
         aria-label={
-          visible
-            ? tx("隐藏口令", "Hide password")
-            : tx("显示口令", "Show password")
-        }
-        title={
           visible
             ? tx("隐藏口令", "Hide password")
             : tx("显示口令", "Show password")
@@ -943,6 +1111,7 @@ export function NumberInput({
   "aria-label"?: string;
   "data-testid"?: string;
 }) {
+  const { tx } = useI18n();
   const clamp = (n: number): number => {
     let next = n;
     if (min !== undefined && next < min) next = min;
@@ -961,6 +1130,7 @@ export function NumberInput({
       <button
         type="button"
         tabIndex={-1}
+        aria-label={tx("减少", "Decrease")}
         disabled={disabled || (min !== undefined && value <= min)}
         onClick={() => onChange(clamp(Number((value - step).toFixed(6))))}
         className="inline-flex h-full w-5 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
@@ -987,6 +1157,7 @@ export function NumberInput({
       <button
         type="button"
         tabIndex={-1}
+        aria-label={tx("增加", "Increase")}
         disabled={disabled || (max !== undefined && value >= max)}
         onClick={() => onChange(clamp(Number((value + step).toFixed(6))))}
         className="inline-flex h-full w-5 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
@@ -1084,7 +1255,7 @@ export function PageHeader({
         )}
       </div>
       {actions && (
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0">
           {actions}
         </div>
       )}
@@ -1229,7 +1400,7 @@ export function SegmentedControl<K extends string>({
     <div
       role="tablist"
       className={cn(
-        "inline-flex h-8 items-center gap-0.5 rounded-lg border border-border-subtle bg-muted/85 p-0.5",
+        "inline-flex h-8 max-w-full overflow-x-auto items-center gap-0.5 rounded-lg border border-border-subtle bg-muted/85 p-0.5",
         className
       )}
     >
@@ -1320,23 +1491,122 @@ export function Pagination({
   );
 }
 
-function useOverlayEscapeAndLock(open: boolean, onClose: () => void): void {
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "textarea:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
+
+let overlayScrollLockCount = 0;
+let savedBodyOverflow = "";
+const activeOverlayStack: symbol[] = [];
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => {
+      if (el.getAttribute("aria-hidden") === "true") return false;
+      const style = window.getComputedStyle(el);
+      return style.visibility !== "hidden" && style.display !== "none";
+    }
+  );
+}
+
+function useOverlayEscapeAndLock(
+  open: boolean,
+  onClose: () => void,
+  containerRef: React.RefObject<HTMLElement | null>
+): void {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+
+    const token = Symbol("overlay");
+    activeOverlayStack.push(token);
+
+    if (overlayScrollLockCount === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    overlayScrollLockCount += 1;
+
+    const previousFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const container = containerRef.current;
+      if (!container) return;
+      const active = document.activeElement;
+      if (active instanceof Node && container.contains(active)) return;
+      const focusables = getFocusableElements(container);
+      const firstTarget = focusables[0] ?? container;
+      try {
+        firstTarget.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus errors in headless or detached contexts
+      }
+    });
+
     const onKey = (ev: KeyboardEvent) => {
+      if (activeOverlayStack[activeOverlayStack.length - 1] !== token) return;
       if (ev.key === "Escape") {
         ev.stopPropagation();
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+      if (ev.key === "Tab") {
+        const container = containerRef.current;
+        if (!container) return;
+        const focusables = getFocusableElements(container);
+        if (focusables.length === 0) {
+          ev.preventDefault();
+          container.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement;
+        if (ev.shiftKey) {
+          if (active === first || !(active instanceof Node) || !container.contains(active)) {
+            ev.preventDefault();
+            last.focus({ preventScroll: true });
+          }
+        } else if (active === last || !(active instanceof Node) || !container.contains(active)) {
+          ev.preventDefault();
+          first.focus({ preventScroll: true });
+        }
       }
     };
+
     window.addEventListener("keydown", onKey);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      window.cancelAnimationFrame(rafId);
       window.removeEventListener("keydown", onKey);
+      const stackIdx = activeOverlayStack.lastIndexOf(token);
+      if (stackIdx !== -1) {
+        activeOverlayStack.splice(stackIdx, 1);
+      }
+      overlayScrollLockCount = Math.max(0, overlayScrollLockCount - 1);
+      if (overlayScrollLockCount === 0) {
+        document.body.style.overflow = savedBodyOverflow;
+      }
+      if (previousFocused && previousFocused.isConnected) {
+        window.requestAnimationFrame(() => {
+          try {
+            if (previousFocused.isConnected) {
+              previousFocused.focus({ preventScroll: true });
+            }
+          } catch {
+            // Ignore focus restoration errors
+          }
+        });
+      }
     };
-  }, [open, onClose]);
+  }, [open, containerRef]);
 }
 
 export function Modal({
@@ -1359,38 +1629,47 @@ export function Modal({
   closeTestId?: string;
 }) {
   const { tx } = useI18n();
-  useOverlayEscapeAndLock(open, onClose);
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useOverlayEscapeAndLock(open, onClose, panelRef);
   if (!open || typeof document === "undefined") return null;
 
   return createPortal(
     <div
       role="dialog"
       aria-modal="true"
+      aria-labelledby={titleId}
       data-testid={testId}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px] p-4"
     >
-      <Card
+      <div
+        ref={panelRef}
+        tabIndex={-1}
         className={cn(
-          "w-full max-h-[88vh] rounded-xl flex flex-col overflow-hidden shadow-xl",
+          "w-full max-h-[88vh] rounded-xl border border-border bg-card text-card-foreground shadow-xl dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.055)] flex flex-col overflow-hidden outline-none",
           maxWidthClass
         )}
       >
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 shrink-0">
-          <div className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate">
+          <div
+            id={titleId}
+            className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate"
+          >
             {title}
           </div>
-          <IconButton
-            size="sm"
-            onClick={onClose}
-            data-testid={closeTestId}
-            aria-label={tx("关闭", "Close")}
-            title={tx("关闭", "Close")}
-          >
-            <X className="h-4 w-4" />
-          </IconButton>
+          <Tooltip content={tx("关闭", "Close")} side="bottom">
+            <IconButton
+              size="sm"
+              onClick={onClose}
+              data-testid={closeTestId}
+              aria-label={tx("关闭", "Close")}
+            >
+              <X className="h-4 w-4" />
+            </IconButton>
+          </Tooltip>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
           {children}
@@ -1400,7 +1679,7 @@ export function Modal({
             {footer}
           </div>
         )}
-      </Card>
+      </div>
     </div>,
     document.body
   );
@@ -1413,6 +1692,7 @@ export function Drawer({
   footer,
   children,
   widthClass = "max-w-xl",
+  side = "right",
   testId,
   closeTestId,
   closeAriaLabel,
@@ -1423,12 +1703,15 @@ export function Drawer({
   footer?: React.ReactNode;
   children: React.ReactNode;
   widthClass?: string;
+  side?: "left" | "right";
   testId?: string;
   closeTestId?: string;
   closeAriaLabel?: string;
 }) {
   const { tx } = useI18n();
-  useOverlayEscapeAndLock(open, onClose);
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useOverlayEscapeAndLock(open, onClose, panelRef);
   if (!open || typeof document === "undefined") return null;
   const closeLabel = closeAriaLabel ?? tx("关闭", "Close");
 
@@ -1436,31 +1719,44 @@ export function Drawer({
     <div
       role="dialog"
       aria-modal="true"
+      aria-labelledby={titleId}
       data-testid={testId}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[1px]"
+      className={cn(
+        "fixed inset-0 z-50 flex bg-black/45 backdrop-blur-[1px]",
+        side === "left" ? "justify-start" : "justify-end"
+      )}
     >
       <div
+        ref={panelRef}
+        tabIndex={-1}
         className={cn(
-          "w-full h-full bg-card text-card-foreground border-l border-border-subtle flex flex-col shadow-2xl",
+          "w-full h-full bg-card text-card-foreground flex flex-col shadow-2xl outline-none",
+          side === "left"
+            ? "border-r border-border-subtle"
+            : "border-l border-border-subtle",
           widthClass
         )}
       >
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 shrink-0">
-          <div className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate">
+          <div
+            id={titleId}
+            className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate"
+          >
             {title}
           </div>
-          <IconButton
-            size="sm"
-            onClick={onClose}
-            data-testid={closeTestId}
-            aria-label={closeLabel}
-            title={closeLabel}
-          >
-            <X className="h-4 w-4" />
-          </IconButton>
+          <Tooltip content={closeLabel} side="bottom">
+            <IconButton
+              size="sm"
+              onClick={onClose}
+              data-testid={closeTestId}
+              aria-label={closeLabel}
+            >
+              <X className="h-4 w-4" />
+            </IconButton>
+          </Tooltip>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
           {children}
@@ -1527,7 +1823,7 @@ export function Popover({
         <div
           data-testid={contentTestId}
           className={cn(
-            "absolute top-full mt-1.5 z-50 rounded-lg border border-border bg-card text-card-foreground shadow-xl",
+            "absolute top-full mt-1.5 z-50 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-card text-card-foreground shadow-xl",
             align === "right" ? "right-0" : "left-0",
             contentClassName
           )}
@@ -1569,7 +1865,7 @@ export function ConfirmDialog({
           <AlertTriangle
             className={cn(
               "h-4 w-4 shrink-0",
-              danger ? "text-red-500" : "text-amber-500"
+              danger ? "text-[var(--status-err-fg)]" : "text-[var(--status-warn-fg)]"
             )}
           />
           <span>{title}</span>

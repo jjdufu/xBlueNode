@@ -25,7 +25,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::pack_archive::{
-    PackExportError, export_subgraph_pack, import_subgraph_pack_bytes, sha256_hex_bytes,
+    PackExportError, export_subgraph_pack, export_subgraph_pack_with_keys,
+    import_subgraph_pack_bytes, sha256_hex_bytes,
 };
 
 /// Request payload for `POST /api/axops/registry/subscriptions/{id}/query`.
@@ -101,6 +102,31 @@ pub async fn publish_shared_listing(
     principal: &AuthPrincipal,
     req: CreateSharedListingRequest,
 ) -> Result<SharedListingRecord, PackExportError> {
+    publish_shared_listing_inner(store, data_root, None, principal, req).await
+}
+
+/// Same as [`publish_shared_listing`] using an explicitly injected [`MaskKeyRing`].
+///
+/// # Errors
+/// Returns [`PackExportError::SecretLeakGuardTripped`] if an `APP_PACK` trips the zero-secret guard,
+/// or [`PackExportError::Domain`] on permission denial, invalid target reference, or duplicate slug.
+pub async fn publish_shared_listing_with_keys(
+    store: &PgStore,
+    data_root: &Path,
+    mask_keys: &MaskKeyRing,
+    principal: &AuthPrincipal,
+    req: CreateSharedListingRequest,
+) -> Result<SharedListingRecord, PackExportError> {
+    publish_shared_listing_inner(store, data_root, Some(mask_keys), principal, req).await
+}
+
+async fn publish_shared_listing_inner(
+    store: &PgStore,
+    data_root: &Path,
+    mask_keys: Option<&MaskKeyRing>,
+    principal: &AuthPrincipal,
+    req: CreateSharedListingRequest,
+) -> Result<SharedListingRecord, PackExportError> {
     principal.enforce_no_prod_mutation()?;
     if !principal.has(Permission::StudioPublish) && !principal.has(Permission::OpsAdmin) {
         return Err(AppError::Forbidden("PERMISSION_DENIED").into());
@@ -112,8 +138,15 @@ pub async fn publish_shared_listing(
     let (target_ref, target_version, manifest_json, bundle_relpath, bundle_sha256) =
         match req.asset_kind {
             SharedAssetKind::AppPack => {
-                prepare_app_pack_bundle(store, data_root, principal, listing_id, &req.target_ref)
-                    .await?
+                prepare_app_pack_bundle(
+                    store,
+                    data_root,
+                    mask_keys,
+                    principal,
+                    listing_id,
+                    &req.target_ref,
+                )
+                .await?
             }
             SharedAssetKind::LiveAgent => {
                 prepare_live_agent_listing(store, &principal.tenant_id, &req.target_ref).await?
@@ -155,6 +188,7 @@ pub async fn publish_shared_listing(
 async fn prepare_app_pack_bundle(
     store: &PgStore,
     data_root: &Path,
+    mask_keys: Option<&MaskKeyRing>,
     principal: &AuthPrincipal,
     listing_id: Uuid,
     raw_subgraph_slug: &str,
@@ -176,17 +210,23 @@ async fn prepare_app_pack_bundle(
         )
         .into());
     }
-    let exported = export_subgraph_pack(
-        store,
-        &principal.tenant_id,
-        principal.user_id,
-        &PackExportRequest {
-            subgraph_slug: String::from(subgraph_slug),
-            include_sample_rows: true,
-            max_sample_rows: 100,
-        },
-    )
-    .await?;
+    let pack_req = PackExportRequest {
+        subgraph_slug: String::from(subgraph_slug),
+        include_sample_rows: true,
+        max_sample_rows: 100,
+    };
+    let exported = if let Some(keys) = mask_keys {
+        export_subgraph_pack_with_keys(
+            store,
+            &principal.tenant_id,
+            principal.user_id,
+            &pack_req,
+            keys,
+        )
+        .await?
+    } else {
+        export_subgraph_pack(store, &principal.tenant_id, principal.user_id, &pack_req).await?
+    };
 
     let registry_dir = data_root.join("registry");
     std::fs::create_dir_all(&registry_dir)
@@ -365,9 +405,10 @@ pub async fn execute_subscribed_query(
             })
         }
         SharedAssetKind::LiveAgent => {
-            let answer =
-                execute_subscribed_live_agent(store, llm_router, principal, &listing, query_text)
-                    .await?;
+            let answer = execute_subscribed_live_agent(
+                store, llm_router, mask_keys, principal, &listing, query_text,
+            )
+            .await?;
             Ok(SubscribedCapabilityQueryResponse {
                 subscription_id: sub.id,
                 listing_id: listing.id,
@@ -421,6 +462,7 @@ fn mask_subscribed_knowledge_rows(
 async fn execute_subscribed_live_agent(
     store: &PgStore,
     llm_router: &LlmRouter,
+    mask_keys: &MaskKeyRing,
     principal: &AuthPrincipal,
     listing: &SharedListingRecord,
     raw_prompt: &str,
@@ -475,9 +517,7 @@ async fn execute_subscribed_live_agent(
         .await
     {
         Ok(routed) => {
-            let tenant_key = MaskKeyRing::from_env()
-                .unwrap_or_else(|_| MaskKeyRing::dev_default())
-                .tenant_key(&principal.tenant_id);
+            let tenant_key = mask_keys.tenant_key(&principal.tenant_id);
             Ok(egress_session.restore_text(&routed.turn.content, false, &tenant_key))
         }
         Err(AppError::Llm(_) | AppError::Timeout(_)) => Ok(format!(

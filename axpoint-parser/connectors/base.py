@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import orjson
@@ -88,6 +88,10 @@ class BaseConnector(ABC):
         stream_offsets: dict[str, str] | None = None,
     ) -> Iterator[ReadBatch]:
         """Stream source records in Arrow RecordBatches."""
+
+    def commit_offsets(self) -> None:
+        """Acknowledge / commit stream offsets after durable DuckLake write succeeds."""
+        return None
 
     def close(self) -> None:
         """Release any open network connections or sessions."""
@@ -180,6 +184,98 @@ def format_cursor_value(val: Any) -> str | None:
     if isinstance(val, date):
         return val.isoformat()
     return str(val)
+
+
+_NONFINITE_CURSOR_TOKENS = frozenset(
+    {
+        "nan",
+        "snan",
+        "+nan",
+        "-nan",
+        "inf",
+        "+inf",
+        "-inf",
+        "infinity",
+        "+infinity",
+        "-infinity",
+    }
+)
+
+
+def _parse_cursor_key(val: Any) -> tuple[int, Any]:
+    """Parse cursor value as (kind_rank, key): -1=non-finite, 0=str, 1=datetime, 2=numeric."""
+    if isinstance(val, bool):
+        return (0, str(val))
+    if isinstance(val, int):
+        return (2, Decimal(val))
+    if isinstance(val, Decimal):
+        if val.is_finite():
+            return (2, val)
+        return (-1, str(val).lower())
+    if isinstance(val, float):
+        if math.isfinite(val):
+            return (2, Decimal(str(val)))
+        return (-1, str(val).lower())
+    if isinstance(val, datetime):
+        dt = val.astimezone(UTC) if val.tzinfo is not None else val.replace(tzinfo=UTC)
+        return (1, dt)
+    if isinstance(val, date):
+        return (1, datetime(val.year, val.month, val.day, tzinfo=UTC))
+    if isinstance(val, str):
+        s = val.strip()
+        if s:
+            low = s.lower()
+            if low in _NONFINITE_CURSOR_TOKENS:
+                return (-1, low)
+            try:
+                dec = Decimal(s)
+                if dec.is_finite():
+                    return (2, dec)
+                return (-1, low)
+            except InvalidOperation:
+                pass
+            norm = s[:-1] + "+00:00" if s.endswith(("Z", "z")) else s
+            try:
+                dt = datetime.fromisoformat(norm)
+                dt_utc = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+                return (1, dt_utc)
+            except ValueError:
+                pass
+        return (0, str(val))
+    return (0, str(val))
+
+
+def compare_cursor_values(a: Any, b: Any) -> int:
+    """Compare two cursor values across non-finite, str, datetime, and numeric ranks."""
+    ka = _parse_cursor_key(a)
+    kb = _parse_cursor_key(b)
+    if ka[0] != kb[0]:
+        return -1 if ka[0] < kb[0] else 1
+    if ka[1] < kb[1]:
+        return -1
+    if ka[1] > kb[1]:
+        return 1
+    return 0
+
+
+def max_cursor_value(values: Iterable[Any]) -> Any:
+    """Return the max non-None cursor value, ignoring non-finite tokens if valid ones exist."""
+    best: Any = None
+    best_rank = -2
+    for val in values:
+        if val is None:
+            continue
+        rank, _key = _parse_cursor_key(val)
+        if best_rank >= 0 and rank < 0:
+            continue
+        if best_rank < 0 and rank >= 0:
+            best = val
+            best_rank = rank
+            continue
+        if best_rank == -2 or compare_cursor_values(val, best) > 0:
+            best = val
+            best_rank = rank
+    return best
 
 
 def build_select_sql(

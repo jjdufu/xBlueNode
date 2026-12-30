@@ -18,7 +18,16 @@ import {
   type EventDraft,
   type GoalDraft,
 } from "@/components/axsim/EventQueueEditor";
-import { Badge, Button, Card, Input, Select } from "@/components/ui/primitives";
+import {
+  AlertBanner,
+  Badge,
+  Button,
+  Card,
+  IconButton,
+  Input,
+  SegmentedControl,
+  Select,
+} from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { usePrincipal } from "@/lib/permissions";
 
@@ -358,9 +367,7 @@ export function ActionList({
       </div>
 
       {errorMsg && (
-        <div className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-          {errorMsg}
-        </div>
+        <AlertBanner variant="error">{errorMsg}</AlertBanner>
       )}
 
       <form
@@ -384,7 +391,7 @@ export function ActionList({
               <div
                 key={row.id}
                 data-testid={`action-row-${idx}`}
-                className="rounded-md border border-border bg-muted/20 p-3 space-y-2"
+                className="rounded-lg bg-muted/35 p-3 space-y-2"
               >
                 <div className="grid grid-cols-1 @[340px]:grid-cols-2 @[540px]:grid-cols-12 gap-2.5 items-end">
                   <div className="@[340px]:col-span-2 @[540px]:col-span-7 min-w-0 space-y-1">
@@ -491,10 +498,10 @@ export function ActionList({
                         data-testid={`action-step-input-${idx}`}
                       />
                     </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      className="h-8 px-2 shrink-0 text-muted-foreground hover:text-red-600"
+                    <IconButton
+                      size="md"
+                      className="shrink-0 text-muted-foreground hover:text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]"
+                      aria-label={tx("删除干预", "Remove action")}
                       onClick={() => removeActionRow(row.id)}
                       disabled={
                         !canSimRun ||
@@ -504,7 +511,7 @@ export function ActionList({
                       }
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                    </IconButton>
                   </div>
                 </div>
 
@@ -546,37 +553,27 @@ export function ActionList({
         />
 
         {/* Simulation Params */}
-        <div className="rounded-md border border-border p-3 space-y-3 bg-muted/10">
+        <div className="rounded-lg bg-muted/30 p-3 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium">
               {tx("传导求解参数", "Propagation Settings")}
             </span>
-            <div className="inline-flex rounded-md border border-border bg-background p-0.5">
-              <button
-                type="button"
-                onClick={() => setSimMode("STEADY")}
-                className={`rounded-md px-2.5 py-1 text-xs cursor-pointer ${
-                  simMode === "STEADY"
-                    ? "bg-muted font-medium text-foreground"
-                    : "text-muted-foreground"
-                }`}
-                data-testid="sim-mode-steady"
-              >
-                {tx("稳态收敛", "Steady-State")}
-              </button>
-              <button
-                type="button"
-                onClick={() => setSimMode("STEPPED")}
-                className={`rounded-md px-2.5 py-1 text-xs cursor-pointer ${
-                  simMode === "STEPPED"
-                    ? "bg-muted font-medium text-foreground"
-                    : "text-muted-foreground"
-                }`}
-                data-testid="sim-mode-stepped"
-              >
-                {tx("分步演化", "Time-Stepped")}
-              </button>
-            </div>
+            <SegmentedControl<SimMode>
+              value={simMode}
+              onChange={setSimMode}
+              items={[
+                {
+                  key: "STEADY",
+                  label: tx("稳态收敛", "Steady-State"),
+                  testId: "sim-mode-steady",
+                },
+                {
+                  key: "STEPPED",
+                  label: tx("分步演化", "Time-Stepped"),
+                  testId: "sim-mode-stepped",
+                },
+              ]}
+            />
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">

@@ -108,7 +108,7 @@ pub struct McpServerHub<R> {
     pub(crate) template_sandbox: Option<Arc<dyn TemplateSandboxPort>>,
     pub(crate) builder_harness: Option<Arc<dyn BuilderHarnessPort>>,
     pub(crate) public_host: Option<String>,
-    pub(crate) mask_keys: MaskKeyRing,
+    pub(crate) mask_keys: Option<Arc<MaskKeyRing>>,
     sessions: Cache<String, Arc<McpSession>>,
 }
 
@@ -125,7 +125,6 @@ impl<R> McpServerHub<R> {
             .max_capacity(8_192)
             .time_to_idle(Duration::from_secs(MCP_IDLE_TTL_SECS))
             .build();
-        let mask_keys = MaskKeyRing::from_env().unwrap_or_else(|_| MaskKeyRing::dev_default());
         Self {
             store,
             capability,
@@ -135,7 +134,7 @@ impl<R> McpServerHub<R> {
             template_sandbox: None,
             builder_harness: None,
             public_host: None,
-            mask_keys,
+            mask_keys: None,
             sessions,
         }
     }
@@ -165,11 +164,19 @@ impl<R> McpServerHub<R> {
         self
     }
 
-    /// Overrides the [`MaskKeyRing`] used for deterministic `HMAC_HASH` `PII` masking.
+    /// Injects the startup [`MaskKeyRing`] used for deterministic `HMAC_HASH` `PII` masking.
     #[must_use]
-    pub fn with_mask_keys(mut self, mask_keys: MaskKeyRing) -> Self {
-        self.mask_keys = mask_keys;
+    pub fn with_mask_keys(mut self, mask_keys: Arc<MaskKeyRing>) -> Self {
+        self.mask_keys = Some(mask_keys);
         self
+    }
+
+    pub(crate) fn resolve_tenant_mask_key(&self, tenant_id: &str) -> Result<[u8; 32], AppError> {
+        if let Some(ref ring) = self.mask_keys {
+            Ok(ring.tenant_key(tenant_id))
+        } else {
+            Ok(MaskKeyRing::from_env()?.tenant_key(tenant_id))
+        }
     }
 }
 

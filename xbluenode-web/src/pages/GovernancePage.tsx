@@ -16,8 +16,12 @@ import {
 } from "@/lib/api/axagent";
 import { ProviderTable } from "@/components/axagent/ProviderTable";
 import { UserLlmPreferencesBar } from "@/components/axagent/UserLlmPreferencesBar";
-import { PageHeader } from "@/components/ui/primitives";
-import { cn } from "@/lib/utils";
+import {
+  AlertBanner,
+  Button,
+  PageHeader,
+  SegmentedControl,
+} from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { MODULE_META } from "@/modules/meta";
 import { AxGuardPage } from "@/pages/AxGuardPage";
@@ -109,44 +113,28 @@ function resolveSettingsGroup(
 }
 
 function SettingsModelChannelsPanel() {
+  const { tx } = useI18n();
   const queryClient = useQueryClient();
   const [usageFrom, setUsageFrom] = useState("");
   const [usageTo, setUsageTo] = useState("");
 
   const providersQuery = useQuery({
     queryKey: ["axagent", "providers"],
-    queryFn: async () => {
-      try {
-        return await listLlmProviders();
-      } catch {
-        return [];
-      }
-    },
+    queryFn: () => listLlmProviders(),
   });
 
   const llmPreferencesQuery = useQuery({
     queryKey: ["axagent", "llm-preferences"],
-    queryFn: async () => {
-      try {
-        return await getUserLlmPreferences();
-      } catch {
-        return [];
-      }
-    },
+    queryFn: () => getUserLlmPreferences(),
   });
 
   const usageQuery = useQuery({
     queryKey: ["axagent", "usage", usageFrom, usageTo],
-    queryFn: async () => {
-      try {
-        return await fetchLlmUsage({
-          ...(usageFrom ? { from: usageFrom } : {}),
-          ...(usageTo ? { to: usageTo } : {}),
-        });
-      } catch {
-        return [];
-      }
-    },
+    queryFn: () =>
+      fetchLlmUsage({
+        ...(usageFrom ? { from: usageFrom } : {}),
+        ...(usageTo ? { to: usageTo } : {}),
+      }),
   });
 
   const refreshModels = useCallback(async () => {
@@ -157,8 +145,32 @@ function SettingsModelChannelsPanel() {
     ]);
   }, [queryClient]);
 
+  const panelError =
+    providersQuery.error ?? llmPreferencesQuery.error ?? usageQuery.error;
+
   return (
     <div className="space-y-5" data-testid="settings-models-panel">
+      {panelError && (
+        <AlertBanner
+          variant="error"
+          data-testid="governance-models-error"
+          className="p-3"
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void refreshModels()}
+            >
+              {tx("重试", "Retry")}
+            </Button>
+          }
+        >
+          {panelError instanceof Error
+            ? panelError.message
+            : tx("加载模型配置失败", "Failed to load model settings")}
+        </AlertBanner>
+      )}
       <UserLlmPreferencesBar
         providers={providersQuery.data ?? []}
         preferences={llmPreferencesQuery.data ?? []}
@@ -244,35 +256,19 @@ export function GovernancePage() {
       <PageHeader
         title={tx(MODULE_META.governance.label, MODULE_META.governance.enLabel)}
         badges={
-          <nav
-            role="tablist"
-            aria-label={tx("系统设置分区", "Settings sections")}
-            className="inline-flex h-8 items-center gap-0.5 rounded-md border border-border bg-muted/50 p-0.5 overflow-x-auto max-w-full"
-          >
-            {navItems.map((item) => {
+          <SegmentedControl<SettingsGroup>
+            value={group}
+            onChange={handleGroupChange}
+            items={navItems.map((item) => {
               const Icon = item.icon;
-              const active = group === item.key;
-              return (
-                <button
-                  key={item.key}
-                  role="tab"
-                  type="button"
-                  aria-selected={active}
-                  data-testid={item.testId}
-                  onClick={() => handleGroupChange(item.key)}
-                  className={cn(
-                    "inline-flex h-full items-center gap-1.5 rounded-[5px] px-2.5 text-xs whitespace-nowrap shrink-0 transition-colors cursor-pointer",
-                    active
-                      ? "bg-xblue-soft text-xblue font-semibold shadow-2xs"
-                      : "font-medium text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{item.label}</span>
-                </button>
-              );
+              return {
+                key: item.key,
+                label: item.label,
+                icon: <Icon className="h-3.5 w-3.5 shrink-0" />,
+                testId: item.testId,
+              };
             })}
-          </nav>
+          />
         }
       />
 

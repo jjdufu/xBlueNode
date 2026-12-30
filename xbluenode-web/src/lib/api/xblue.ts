@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { getAccessToken } from "./auth";
-import { ApiError, ApiErrorBodySchema, requestJson } from "./client";
+import { requestJson, requestResponse } from "./client";
 import type {
   ActionSideEffectTier,
   AggFn,
@@ -2544,38 +2543,8 @@ function subgraphQs(subgraph?: string): string {
 }
 
 async function fetchGraphqlSdlResilient(): Promise<GraphqlSdlResponse> {
-  const headers = new Headers();
-  const token = getAccessToken();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  const resp = await fetch("/api/xblue/graphql/sdl", { headers });
+  const resp = await requestResponse("/api/xblue/graphql/sdl");
   const rawText = await resp.text();
-  if (!resp.ok) {
-    const trimmed = rawText.trim();
-    if (trimmed.length > 0) {
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        const validated = ApiErrorBodySchema.safeParse(parsed);
-        if (validated.success) {
-          throw new ApiError({
-            status: resp.status,
-            errorCode: validated.data.error_code,
-            message: validated.data.message,
-            traceId: validated.data.trace_id,
-          });
-        }
-      } catch (err) {
-        if (err instanceof ApiError) throw err;
-      }
-    }
-    throw new ApiError({
-      status: resp.status,
-      errorCode: `HTTP_${resp.status}`,
-      message: trimmed || resp.statusText || `HTTP ${resp.status}`,
-      traceId: resp.headers.get("x-request-id") ?? "",
-    });
-  }
 
   const trimmed = rawText.trim();
   if (!trimmed) {

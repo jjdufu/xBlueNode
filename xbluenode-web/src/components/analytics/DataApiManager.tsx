@@ -740,7 +740,7 @@ export function DataApiManager({ seedSql, onClearSeedSql }: DataApiManagerProps)
                     {tx("最近调用计量日志", "Recent Metered Calls")} ({callLogs.length})
                   </div>
                   <div className="max-h-40 overflow-auto">
-                    <table className="w-full table-fixed text-left text-[11px] font-mono-tech">
+                    <table className="w-full table-fixed text-left text-[11px] font-mono-tech tabular-nums">
                       <thead className="border-b border-border text-muted-foreground">
                         <tr>
                           <th className="py-1.5 pr-3 w-24 whitespace-nowrap">Time</th>

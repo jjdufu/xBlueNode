@@ -301,7 +301,7 @@ export function ReplayTimeline({
                 setPlaying(false);
                 setStepIdx(Number.parseInt(e.target.value, 10) || 0);
               }}
-              className="w-full accent-[#2563eb] cursor-pointer"
+              className="w-full accent-primary cursor-pointer"
               data-testid="replay-step-slider"
             />
             <div className="overflow-x-auto pb-1">

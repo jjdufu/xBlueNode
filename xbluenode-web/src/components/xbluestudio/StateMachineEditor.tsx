@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Lock, Plus, Trash2, Workflow } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { isEnterSubmit } from "@/lib/keyboard";
 import { usePrincipal } from "@/lib/permissions";
 import type {
   NodeTypeSpec,
@@ -306,7 +307,7 @@ export function StateMachineEditor({
                   value={newStateToken}
                   onChange={(e) => setNewStateToken(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") {
+                    if (isEnterSubmit(e, { allowShift: true })) {
                       e.preventDefault();
                       handleAddState();
                     }

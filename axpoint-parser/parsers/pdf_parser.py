@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import io
-import os
+import logging
 import re
 import tempfile
 from dataclasses import dataclass
@@ -20,6 +20,8 @@ from parsers.staging import write_rows_to_staging
 from schemas import ExtractedTable
 from security import SidecarError
 from settings import get_model_path, get_pdf_max_pages, is_ocr_enabled
+
+logger = logging.getLogger(__name__)
 
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".tiff", ".tif"})
 _VALID_PARSER_ENGINES = frozenset({"AUTO", "PYMUPDF", "MINERU", "DOCLING"})
@@ -373,7 +375,9 @@ class PdfAndImageParser:
                     "ENGINE_NOT_INSTALLED",
                     "DOCLING parser engine is not installed in this deployment tier",
                 )
-            res = self._try_docling(data, suffix, stem, ctx, do_ocr=ocr_allowed)
+            res = self._try_docling(
+                data, suffix, stem, ctx, do_ocr=ocr_allowed, raise_on_error=True
+            )
             if res is not None:
                 return res
             raise SidecarError(502, "UPSTREAM_PARSER", "DOCLING failed to parse raster image")
@@ -385,16 +389,29 @@ class PdfAndImageParser:
                     "ENGINE_NOT_INSTALLED",
                     "MINERU parser engine is not installed in this deployment tier",
                 )
-            res = self._try_mineru(data, suffix=suffix, stem=stem, ctx=ctx)
+            res = self._try_mineru(data, suffix=suffix, stem=stem, ctx=ctx, raise_on_error=True)
             if res is not None:
                 return res
             raise SidecarError(502, "UPSTREAM_PARSER", "MINERU failed to parse raster image")
 
+        explicit_ocr_engine = ctx.options.get("ocr_engine", "").strip().upper()
         if ocr_allowed:
-            docling_res = self._try_docling(data, suffix, stem, ctx, do_ocr=True)
+            docling_res = self._try_docling(
+                data,
+                suffix,
+                stem,
+                ctx,
+                do_ocr=True,
+                raise_on_error=(explicit_ocr_engine == "DOCLING"),
+            )
             if docling_res is not None:
                 return docling_res
-            easy_res = self._try_easyocr_image(data, stem, ctx)
+            easy_res = self._try_easyocr_image(
+                data,
+                stem,
+                ctx,
+                raise_on_error=(explicit_ocr_engine == "EASYOCR"),
+            )
             if easy_res is not None:
                 return easy_res
 
@@ -435,7 +452,9 @@ class PdfAndImageParser:
                     "ENGINE_NOT_INSTALLED",
                     "DOCLING parser engine is not installed in this deployment tier",
                 )
-            docling_res = self._try_docling(data, suffix, stem, ctx, do_ocr=ocr_allowed)
+            docling_res = self._try_docling(
+                data, suffix, stem, ctx, do_ocr=ocr_allowed, raise_on_error=True
+            )
             if docling_res is None:
                 raise SidecarError(502, "UPSTREAM_PARSER", "DOCLING failed to parse PDF document")
             return docling_res
@@ -447,19 +466,35 @@ class PdfAndImageParser:
                     "ENGINE_NOT_INSTALLED",
                     "MINERU parser engine is not installed in this deployment tier",
                 )
-            mineru_res = self._try_mineru(data, suffix=suffix, stem=stem, ctx=ctx)
+            mineru_res = self._try_mineru(
+                data, suffix=suffix, stem=stem, ctx=ctx, raise_on_error=True
+            )
             if mineru_res is None:
                 raise SidecarError(502, "UPSTREAM_PARSER", "MINERU failed to parse PDF document")
             return mineru_res
 
         # AUTO routing: inspect PDF text coverage & image density via PyMuPDF
+        explicit_ocr_engine = ctx.options.get("ocr_engine", "").strip().upper()
         inspection = _inspect_pdf_layout(data)
         if inspection is not None:
             if inspection.is_scanned_or_formula_dense and ocr_allowed:
-                mineru_res = self._try_mineru_if_ready(data, suffix=suffix, stem=stem, ctx=ctx)
+                mineru_res = self._try_mineru_if_ready(
+                    data,
+                    suffix=suffix,
+                    stem=stem,
+                    ctx=ctx,
+                    raise_on_error=(explicit_ocr_engine == "MINERU"),
+                )
                 if mineru_res is not None:
                     return mineru_res
-                docling_res = self._try_docling(data, suffix, stem, ctx, do_ocr=True)
+                docling_res = self._try_docling(
+                    data,
+                    suffix,
+                    stem,
+                    ctx,
+                    do_ocr=True,
+                    raise_on_error=(explicit_ocr_engine == "DOCLING"),
+                )
                 if docling_res is not None:
                     return docling_res
 
@@ -472,7 +507,14 @@ class PdfAndImageParser:
                 )
 
         if ocr_allowed:
-            docling_res = self._try_docling(data, suffix, stem, ctx, do_ocr=True)
+            docling_res = self._try_docling(
+                data,
+                suffix,
+                stem,
+                ctx,
+                do_ocr=True,
+                raise_on_error=(explicit_ocr_engine == "DOCLING"),
+            )
             if docling_res is not None:
                 return docling_res
 
@@ -658,11 +700,14 @@ class PdfAndImageParser:
         suffix: str,
         stem: str,
         ctx: ParseContext,
+        raise_on_error: bool = False,
     ) -> ParseResult | None:
         model_root = get_model_path() / "mineru"
         if not model_root.is_dir():
             return None
-        return self._try_mineru(data, suffix=suffix, stem=stem, ctx=ctx)
+        return self._try_mineru(
+            data, suffix=suffix, stem=stem, ctx=ctx, raise_on_error=raise_on_error
+        )
 
     def _try_mineru(
         self,
@@ -671,6 +716,7 @@ class PdfAndImageParser:
         suffix: str,
         stem: str,
         ctx: ParseContext,
+        raise_on_error: bool = False,
     ) -> ParseResult | None:
         try:
             from mineru.cli.common import do_parse
@@ -679,11 +725,6 @@ class PdfAndImageParser:
 
         try:
             max_pages = get_pdf_max_pages()
-            mineru_models = get_model_path() / "mineru"
-            if mineru_models.is_dir():
-                os.environ.setdefault("MINERU_MODEL_SOURCE", "local")
-            os.environ.setdefault("HF_HUB_OFFLINE", "1")
-
             with tempfile.TemporaryDirectory() as tmp_str:
                 out_dir = Path(tmp_str)
                 do_parse(
@@ -707,6 +748,10 @@ class PdfAndImageParser:
                 )
                 md_files = sorted(out_dir.rglob("*.md"))
                 if not md_files:
+                    logger.warning("MinerU produced no markdown output for %s", ctx.filename)
+                    ctx.add_warning("OCR_LOW_CONFIDENCE", "MINERU produced no markdown output")
+                    if raise_on_error:
+                        raise SidecarError(502, "UPSTREAM_PARSER", "MINERU produced no output")
                     return None
                 md_text = md_files[0].read_text(encoding="utf-8", errors="replace").strip()
 
@@ -731,7 +776,15 @@ class PdfAndImageParser:
                 markdown="\n\n".join(md_sections),
                 tables=tables,
             )
-        except Exception:
+        except SidecarError:
+            raise
+        except Exception as exc:
+            logger.warning("MinerU OCR/parse failed for %s: %s", ctx.filename, exc)
+            ctx.add_warning("OCR_LOW_CONFIDENCE", f"MINERU failed: {exc}")
+            if raise_on_error:
+                raise SidecarError(
+                    502, "UPSTREAM_PARSER", f"MINERU failed to parse document: {exc}"
+                ) from exc
             return None
 
     def _try_docling(
@@ -742,6 +795,7 @@ class PdfAndImageParser:
         ctx: ParseContext,
         *,
         do_ocr: bool,
+        raise_on_error: bool = False,
     ) -> ParseResult | None:
         try:
             from docling.datamodel.base_models import InputFormat
@@ -809,10 +863,25 @@ class PdfAndImageParser:
                 markdown=md_text,
                 tables=tables,
             )
-        except Exception:
+        except SidecarError:
+            raise
+        except Exception as exc:
+            logger.warning("Docling OCR/parse failed for %s: %s", ctx.filename, exc)
+            ctx.add_warning("OCR_LOW_CONFIDENCE", f"DOCLING failed: {exc}")
+            if raise_on_error:
+                raise SidecarError(
+                    502, "UPSTREAM_PARSER", f"DOCLING failed to parse document: {exc}"
+                ) from exc
             return None
 
-    def _try_easyocr_image(self, data: bytes, stem: str, ctx: ParseContext) -> ParseResult | None:
+    def _try_easyocr_image(
+        self,
+        data: bytes,
+        stem: str,
+        ctx: ParseContext,
+        *,
+        raise_on_error: bool = False,
+    ) -> ParseResult | None:
         try:
             import easyocr
         except ImportError:
@@ -845,5 +914,13 @@ class PdfAndImageParser:
                 markdown=md,
                 tables=[],
             )
-        except Exception:
+        except SidecarError:
+            raise
+        except Exception as exc:
+            logger.warning("EasyOCR failed for %s: %s", ctx.filename, exc)
+            ctx.add_warning("OCR_LOW_CONFIDENCE", f"EASYOCR failed: {exc}")
+            if raise_on_error:
+                raise SidecarError(
+                    502, "UPSTREAM_PARSER", f"EASYOCR failed to parse image: {exc}"
+                ) from exc
             return None

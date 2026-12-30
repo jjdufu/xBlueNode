@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import threading
 import time
@@ -12,6 +13,8 @@ from typing import Any
 import orjson
 
 from parsers.json_parser import flatten_json_records
+
+logger = logging.getLogger(__name__)
 
 MQTT_RING_BUFFER_MAXLEN = 50_000
 DEFAULT_MQTT_IDLE_TTL_SECONDS = 600.0
@@ -84,6 +87,7 @@ class DurableMqttSubscription:
         )
         self._seq = 0
         self._dropped_overflow = 0
+        self._last_error: str | None = None
         self._closed = False
         now = time.monotonic() if now_monotonic is None else now_monotonic
         self.last_accessed_at = now
@@ -98,12 +102,28 @@ class DurableMqttSubscription:
         with self._cond:
             return self._closed
 
+    @property
+    def last_error(self) -> str | None:
+        with self._cond:
+            return self._last_error
+
     def on_connect(self, client: Any, *_args: Any) -> None:
         """Re-subscribe automatically on initial connect and any broker reconnect."""
         try:
             client.subscribe(self.topic_filter, qos=self.qos)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                "MQTT on_connect subscribe failed (tenant=%s, client_id=%s, topic=%s): %s",
+                self.tenant_id,
+                self.client_id,
+                self.topic_filter,
+                exc,
+            )
+            with self._cond:
+                self._last_error = str(exc)
+        else:
+            with self._cond:
+                self._last_error = None
 
     def on_message(self, _client: Any, _userdata: Any, message: Any) -> None:
         """Buffer incoming broker messages between polling intervals without loss."""
@@ -327,8 +347,15 @@ class MqttSubscriberPool:
         cli.on_connect = sub.on_connect
         cli.on_message = sub.on_message
         cli.connect(host, int(port), keepalive=max(int(keepalive), 5))
-        cli.subscribe(topic_filter, qos=eff_qos)
-        cli.loop_start()
+        try:
+            cli.subscribe(topic_filter, qos=eff_qos)
+            cli.loop_start()
+        except Exception:
+            try:
+                cli.disconnect()
+            except Exception:
+                pass
+            raise
 
         race_loser: DurableMqttSubscription | None = None
         with self._lock:

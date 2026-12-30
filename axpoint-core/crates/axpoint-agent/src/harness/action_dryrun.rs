@@ -121,7 +121,7 @@ where
                 resolved_draft_id,
                 std::slice::from_mut(out_node),
             )
-            .await;
+            .await?;
         }
 
         to_json_val(&resp, "InvokeObjectActionResponse")

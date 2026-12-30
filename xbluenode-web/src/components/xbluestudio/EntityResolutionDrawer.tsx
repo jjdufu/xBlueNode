@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { isEnterSubmit } from "@/lib/keyboard";
 import { translateV7StudioGraphEnum } from "@/i18n/v7StudioGraph";
 import { axhubApi, type Dataset } from "@/lib/api/axhub";
 import type { ErDecision, ErMode } from "@/lib/api/enums";
@@ -562,7 +563,7 @@ export function EntityResolutionDrawer({
               value={customDatasetInput}
               onChange={(e) => setCustomDatasetInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") {
+                if (isEnterSubmit(e, { allowShift: true })) {
                   e.preventDefault();
                   handleAddCustomDataset();
                 }
@@ -612,7 +613,7 @@ export function EntityResolutionDrawer({
               value={newBlockingRule}
               onChange={(e) => setNewBlockingRule(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") {
+                if (isEnterSubmit(e, { allowShift: true })) {
                   e.preventDefault();
                   handleAddBlockingRule();
                 }

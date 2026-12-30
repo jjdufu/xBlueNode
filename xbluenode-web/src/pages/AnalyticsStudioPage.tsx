@@ -52,6 +52,7 @@ import { SqlEditor } from "@/components/analytics/SqlEditor";
 import { TransformWizard } from "@/components/analytics/TransformWizard";
 import { ResizableWorkspace } from "@/components/ui/ResizableWorkspace";
 import {
+  AlertBanner,
   Button,
   Card,
   Input,
@@ -160,6 +161,7 @@ export function AnalyticsStudioPage() {
   const [metrics, setMetrics] = useState<MetricDef[]>([]);
   const [savedQueries, setSavedQueries] = useState<SavedQuery[]>([]);
   const [historyEntries, setHistoryEntries] = useState<QueryHistoryEntry[]>([]);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   // SQL workspace state
   const [sqlText, setSqlText] = useState("");
@@ -223,6 +225,7 @@ export function AnalyticsStudioPage() {
 
   const loadCatalog = useCallback(async () => {
     setCatalogLoading(true);
+    setWorkspaceError(null);
     try {
       const res = await analyticsApi.getCatalog();
       const normalized: AnalyticsCatalogResponse = {
@@ -241,32 +244,60 @@ export function AnalyticsStudioPage() {
       if (normalized.datasets[0]) {
         setSelectedPivotDataset((prev) => prev || normalized.datasets[0]!.name);
       }
-    } catch {
+    } catch (err) {
       setCatalog(EMPTY_CATALOG);
+      setWorkspaceError(
+        err instanceof Error
+          ? err.message
+          : tx("加载数据目录失败", "Failed to load catalog")
+      );
     } finally {
       setCatalogLoading(false);
     }
-  }, []);
+  }, [tx]);
 
   const loadMetrics = useCallback(async () => {
     try {
       const res = await analyticsApi.listMetrics();
       setMetrics(Array.isArray(res) ? res : []);
-    } catch {
+    } catch (err) {
       setMetrics([]);
+      setWorkspaceError(
+        err instanceof Error
+          ? err.message
+          : tx("加载指标列表失败", "Failed to load metrics")
+      );
     }
-  }, []);
+  }, [tx]);
 
   const loadSavedAndHistory = useCallback(async () => {
-    const [savedRes, histRes] = await Promise.all([
-      analyticsApi.listSavedQueries().catch(() => []),
-      analyticsApi
-        .listHistory({ limit: 30 })
-        .catch(() => ({ items: [], next_cursor: null })),
+    const [savedRes, histRes] = await Promise.allSettled([
+      analyticsApi.listSavedQueries(),
+      analyticsApi.listHistory({ limit: 30 }),
     ]);
-    setSavedQueries(Array.isArray(savedRes) ? savedRes : []);
-    setHistoryEntries(Array.isArray(histRes?.items) ? histRes.items : []);
-  }, []);
+    if (savedRes.status === "fulfilled") {
+      setSavedQueries(Array.isArray(savedRes.value) ? savedRes.value : []);
+    } else {
+      setSavedQueries([]);
+      setWorkspaceError(
+        savedRes.reason instanceof Error
+          ? savedRes.reason.message
+          : tx("加载已保存查询失败", "Failed to load saved queries")
+      );
+    }
+    if (histRes.status === "fulfilled") {
+      setHistoryEntries(
+        Array.isArray(histRes.value?.items) ? histRes.value.items : []
+      );
+    } else {
+      setHistoryEntries([]);
+      setWorkspaceError(
+        histRes.reason instanceof Error
+          ? histRes.reason.message
+          : tx("加载查询历史失败", "Failed to load query history")
+      );
+    }
+  }, [tx]);
 
   useEffect(() => {
     void loadCatalog();
@@ -523,7 +554,7 @@ export function AnalyticsStudioPage() {
           MODULE_META.axanalytics.enLabel
         )}
         actions={
-          <div data-testid="analytics-tabs">
+          <div data-testid="analytics-tabs" className="max-w-full overflow-x-auto">
             <SegmentedControl<StudioTab>
               value={activeTab}
               onChange={handleSwitchTab}
@@ -587,6 +618,30 @@ export function AnalyticsStudioPage() {
           </div>
         }
       />
+
+      {workspaceError && (
+        <AlertBanner
+          variant="error"
+          data-testid="analytics-load-error-banner"
+          className="shrink-0"
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void loadCatalog();
+                void loadMetrics();
+                void loadSavedAndHistory();
+              }}
+            >
+              {tx("重试", "Retry")}
+            </Button>
+          }
+        >
+          {workspaceError}
+        </AlertBanner>
+      )}
 
       {activeTab === "ask" ? (
         <AxQueryPage
@@ -695,15 +750,16 @@ export function AnalyticsStudioPage() {
                                   </div>
                                 )}
                                 {sqlError && (
-                                  <Card
-                                    className="shrink-0 border-red-500/30 bg-red-500/5 p-3 text-xs text-red-600 dark:text-red-400"
+                                  <AlertBanner
+                                    variant="error"
+                                    className="shrink-0 p-3"
                                     data-testid="sql-error-card"
                                   >
                                     <span className="font-mono-tech font-semibold">
                                       {tx("执行异常：", "Query error: ")}
                                     </span>
                                     {sqlError}
-                                  </Card>
+                                  </AlertBanner>
                                 )}
                               </div>
                             ),

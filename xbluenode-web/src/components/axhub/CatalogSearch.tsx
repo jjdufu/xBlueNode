@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { BookOpen, Database, Plus, Search, Trash2 } from "lucide-react";
+import { BookOpen, Database, Plus, Search, Trash2, X } from "lucide-react";
 import { useI18n } from "@/i18n";
 import {
   axhubApi,
@@ -9,6 +9,7 @@ import {
 import type { SourceKind } from "@/lib/api/enums";
 import { usePrincipal } from "@/lib/permissions";
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
@@ -59,8 +60,8 @@ export function CatalogSearch({ onSelectDataset }: CatalogSearchProps) {
     try {
       const res = await axhubApi.listGlossary();
       setGlossary(Array.isArray(res?.items) ? res.items : []);
-    } catch {
-      // Non-blocking
+    } catch (err) {
+      setErrorMsg((prev) => prev ?? (err instanceof Error ? err.message : String(err)));
     }
   }, []);
 
@@ -129,12 +130,25 @@ export function CatalogSearch({ onSelectDataset }: CatalogSearchProps) {
   return (
     <div className="space-y-4" data-testid="catalog-search-panel">
       {errorMsg && (
-        <div
-          className="rounded border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-600 dark:text-red-400"
+        <AlertBanner
+          variant="error"
           data-testid="catalog-error-banner"
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void executeSearch(query);
+                void loadGlossary();
+              }}
+            >
+              {tx("重试", "Retry")}
+            </Button>
+          }
         >
           {errorMsg}
-        </div>
+        </AlertBanner>
       )}
 
       {/* Catalog Full-Text Search */}
@@ -150,13 +164,29 @@ export function CatalogSearch({ onSelectDataset }: CatalogSearchProps) {
           )}
         </div>
 
-        <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="demo_orders / warehouse_code / supply_chain"
-            data-testid="catalog-search-input"
-          />
+        <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[200px]">
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="demo_orders / warehouse_code / supply_chain"
+              className="pr-8"
+              data-testid="catalog-search-input"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  void executeSearch("");
+                }}
+                aria-label={tx("清空搜索", "Clear search")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
           <Button
             type="submit"
             disabled={searching}

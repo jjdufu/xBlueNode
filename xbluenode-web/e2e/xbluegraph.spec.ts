@@ -527,7 +527,7 @@ test("xBlueGraph /graph locates 华东仓 (W-1), expands 1-hop neighbors on doub
     await expect(level1).toContainText("weight=0.8");
   }
 
-  // Also verify PathFinder & AlgoPanel tabs execute without errors
+  // Also verify PathPanel & AlgoPanel tabs execute without errors
   await page.getByTestId("side-tab-path").click();
   await page.getByTestId("path-find-submit").click();
   await expect(page.getByTestId("path-result-box")).toBeVisible();

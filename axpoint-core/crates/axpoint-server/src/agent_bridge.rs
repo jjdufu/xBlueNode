@@ -44,7 +44,7 @@ use axpoint_domain::view::{
 };
 use axpoint_domain::{AppError, FusedHit};
 use axpoint_llm::{EmbeddingConfig, LlmConfig, LlmRouter};
-use axpoint_security::masking::mask_json_properties;
+use axpoint_security::masking::{MaskKeyRing, mask_json_properties};
 use axpoint_security::{AuditWriter, AuthPrincipal, CredentialKeyring, NetGuard};
 use axpoint_server::view::ai_gen::{validate_dashboard_slug, validate_widget_position};
 use axpoint_server::view::deps::compute_widget_deps;
@@ -97,10 +97,11 @@ impl FlowCredentialUnsealPort for KeyringSecretUnsealer {
     }
 }
 
-/// Builds a tenant-aware [`LlmRouter`] wired to `PgStore`, `CredentialKeyring`, and `NetGuard`.
+/// Builds a tenant-aware [`LlmRouter`] wired to `PgStore`, `CredentialKeyring`, [`MaskKeyRing`], and `NetGuard`.
 pub(crate) fn build_llm_router(
     store: &PgStore,
     keyring: &Arc<CredentialKeyring>,
+    mask_keys: &Arc<MaskKeyRing>,
     default_llm: LlmConfig,
     default_embed: EmbeddingConfig,
 ) -> Arc<LlmRouter> {
@@ -115,7 +116,8 @@ pub(crate) fn build_llm_router(
             .with_default_embed(default_embed)
             .with_store(provider_store)
             .with_cred_unsealer(unsealer)
-            .with_url_guard(url_guard),
+            .with_url_guard(url_guard)
+            .with_mask_keys(Arc::clone(mask_keys)),
     )
 }
 
@@ -136,6 +138,7 @@ pub(crate) fn build_axagent_services(
     store: &PgStore,
     llm_router: &Arc<LlmRouter>,
     keyring: &Arc<CredentialKeyring>,
+    mask_keys: &Arc<MaskKeyRing>,
     audit: &AuditWriter,
     sim_port: Option<Arc<dyn SimExecutionPort>>,
 ) -> Arc<AxAgentServices> {
@@ -191,6 +194,7 @@ pub(crate) fn build_axagent_services(
             Arc::clone(&publisher),
             Some(audit.clone()),
         )
+        .with_mask_keys(Arc::clone(mask_keys))
         .with_builder_ports(Some(dash_port), Some(sandbox_port), public_host.clone())
         .with_harness_port(Some(harness_port)),
     );

@@ -744,6 +744,43 @@ pub(super) async fn update_conversation_status_impl(
     Ok(rec)
 }
 
+pub(super) async fn claim_waiting_approval_conversation_impl(
+    store: &PgStore,
+    tenant_id: &str,
+    conversation_id: Uuid,
+) -> Result<Option<ConversationRecord>, AppError> {
+    let mut tx = begin_tenant_tx(&store.pool, tenant_id).await?;
+    let row_opt = sqlx::query(
+        "UPDATE ax_conversations
+            SET status     = 'ACTIVE',
+                updated_at = NOW()
+          WHERE tenant_id = $1
+            AND id = $2
+            AND status = 'WAITING_APPROVAL'
+         RETURNING *",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| {
+        AppError::Database(format!(
+            "claim waiting_approval ax_conversations failed: {e}"
+        ))
+    })?;
+
+    let rec = match row_opt {
+        Some(ref r) => Some(decode_conversation_row(r)?),
+        None => None,
+    };
+    tx.commit().await.map_err(|e| {
+        AppError::Database(format!(
+            "commit claim_waiting_approval_conversation tx: {e}"
+        ))
+    })?;
+    Ok(rec)
+}
+
 pub(super) async fn delete_conversation_impl(
     store: &PgStore,
     tenant_id: &str,

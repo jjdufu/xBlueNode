@@ -27,6 +27,7 @@ import {
   Drawer,
   Input,
   Modal,
+  SegmentedControl,
   Select,
   StatusBadge,
   Textarea,
@@ -351,36 +352,24 @@ export function WorkItemBoard() {
       <Card className="p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5 text-xs">
-              <button
-                type="button"
-                data-testid="workitem-view-kanban"
-                onClick={() => setViewMode("kanban")}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium cursor-pointer",
-                  viewMode === "kanban"
-                    ? "bg-background text-foreground border border-border"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <Kanban className="h-3.5 w-3.5 text-xblue" />
-                {tx("看板", "Kanban")}
-              </button>
-              <button
-                type="button"
-                data-testid="workitem-view-list"
-                onClick={() => setViewMode("list")}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium cursor-pointer",
-                  viewMode === "list"
-                    ? "bg-background text-foreground border border-border"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <List className="h-3.5 w-3.5 text-xblue" />
-                {tx("列表", "List")}
-              </button>
-            </div>
+            <SegmentedControl<WorkItemViewMode>
+              value={viewMode}
+              onChange={setViewMode}
+              items={[
+                {
+                  key: "kanban",
+                  label: tx("看板", "Kanban"),
+                  icon: <Kanban className="h-3.5 w-3.5" />,
+                  testId: "workitem-view-kanban",
+                },
+                {
+                  key: "list",
+                  label: tx("列表", "List"),
+                  icon: <List className="h-3.5 w-3.5" />,
+                  testId: "workitem-view-list",
+                },
+              ]}
+            />
           </div>
 
           <div className="flex items-center gap-2">
@@ -568,10 +557,10 @@ export function WorkItemBoard() {
                   }
                 }}
                 className={cn(
-                  "rounded-md border p-2.5 space-y-2.5 min-h-[340px] flex flex-col transition-colors",
+                  "rounded-xl p-2.5 space-y-2.5 min-h-[340px] flex flex-col transition-colors",
                   isOver && canWrite
-                    ? "border-xblue bg-xblue-soft/30"
-                    : "border-border bg-muted/20"
+                    ? "ring-2 ring-xblue/60 bg-xblue-soft/30"
+                    : "bg-muted/35"
                 )}
               >
                 <div className="flex items-center justify-between px-1 pb-1.5 border-b border-border/70">
@@ -630,14 +619,22 @@ export function WorkItemBoard() {
                             setDraggingItemId(null);
                             setDragOverColumn(null);
                           }}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setSelectedId(item.id);
+                            }
+                          }}
                           onClick={() => setSelectedId(item.id)}
                           className={cn(
-                            "p-2.5 space-y-2 cursor-pointer hover:border-xblue/60 transition-all bg-card",
+                            "p-2.5 space-y-2 cursor-pointer hover:border-xblue/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 transition-all bg-card",
                             isBeingDragged && "opacity-50 scale-[0.98]"
                           )}
                         >
                           <div className="flex items-center justify-between gap-1.5">
-                            <span className="font-mono-tech text-[11px] font-semibold text-xblue">
+                            <span className="font-mono-tech tabular-nums text-[11px] font-semibold text-xblue">
                               {code}
                             </span>
                             <span
@@ -777,10 +774,17 @@ export function WorkItemBoard() {
                       <tr
                         key={item.id}
                         data-testid={`workitem-row-${code}`}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelectedId(item.id);
+                          }
+                        }}
                         onClick={() => setSelectedId(item.id)}
-                        className="hover:bg-hover-bg cursor-pointer"
+                        className="hover:bg-hover-bg focus-visible:outline-none focus-visible:bg-hover-bg cursor-pointer"
                       >
-                        <td className="py-2.5 px-3 font-mono-tech font-semibold text-xblue whitespace-nowrap">
+                        <td className="py-2.5 px-3 font-mono-tech tabular-nums font-semibold text-xblue whitespace-nowrap">
                           {code}
                         </td>
                         <td className="py-2.5 px-3">
@@ -856,7 +860,7 @@ export function WorkItemBoard() {
                             )}
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 font-mono-tech text-[11px] text-muted-foreground whitespace-nowrap">
+                        <td className="py-2.5 px-3 font-mono-tech tabular-nums text-[11px] text-muted-foreground whitespace-nowrap">
                           {fmtTime(item.updated_at, true)}
                         </td>
                       </tr>

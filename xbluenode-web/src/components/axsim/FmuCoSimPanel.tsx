@@ -29,6 +29,7 @@ import {
   Textarea,
 } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
+import { getChartPalette, getChartSurfaceTokens } from "@/lib/chartTheme";
 import {
   PHYSICS_ENGINE_KINDS,
   V7_SIM_FLOW_LABELS,
@@ -479,11 +480,14 @@ export function FmuCoSimPanel({
     if (!chart || chart.isDisposed() || !fmuResult || outputSeriesNames.length === 0) {
       return;
     }
-    const fgColor = isDark ? "#fafafa" : "#09090b";
-    const mutedColor = isDark ? "#a1a1aa" : "#71717a";
-    const gridBorder = isDark ? "#27272a" : "#e4e4e7";
-    const cardBg = isDark ? "#18181b" : "#ffffff";
-    const palette = ["#2563eb", "#0ea5e9", "#10b981", "#f59e0b", "#6366f1"];
+    const surface = getChartSurfaceTokens(isDark);
+    const palette = getChartPalette(isDark);
+    const fgColor = surface.text;
+    const mutedColor = surface.subtext;
+    const gridBorder = surface.axisLine;
+    const splitBorder = surface.splitLine;
+    const cardBg = surface.tooltipBg;
+    const tooltipBorder = surface.tooltipBorder;
 
     const xLabels = (fmuResult.timestamps ?? []).map((t) =>
       Number.isFinite(t) ? t.toFixed(2) : String(t)
@@ -519,7 +523,7 @@ export function FmuCoSimPanel({
         tooltip: {
           trigger: "axis",
           backgroundColor: cardBg,
-          borderColor: gridBorder,
+          borderColor: tooltipBorder,
           textStyle: { color: fgColor, fontSize: 11 },
         },
         xAxis: {
@@ -530,7 +534,7 @@ export function FmuCoSimPanel({
         },
         yAxis: {
           type: "value",
-          splitLine: { lineStyle: { color: gridBorder, type: "dashed" } },
+          splitLine: { lineStyle: { color: splitBorder, type: "dashed" } },
           axisLabel: { color: mutedColor, fontSize: 10 },
         },
         series,
